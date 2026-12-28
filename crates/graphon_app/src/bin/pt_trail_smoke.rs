@@ -642,7 +642,11 @@ fn main() {
 
     let scene_path = std::env::var("GRAPHON_SCENE").unwrap_or_else(|_| DEFAULT_SCENE.to_string());
     let registry = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let scene = SceneData::load(&graphon_app::gltf::resolve_asset_path(&scene_path).to_string_lossy(), &registry).expect("сцена не парсится");
+    let scene = SceneData::load(
+        &graphon_app::gltf::resolve_asset_path(&scene_path).to_string_lossy(),
+        &registry,
+    )
+    .expect("сцена не парсится");
 
     run_config(
         "user",

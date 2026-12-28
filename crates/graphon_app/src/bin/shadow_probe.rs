@@ -509,13 +509,7 @@ fn cpu_replay(
     let sh = snapshot.shadows.validated();
     let far_shadow = FAR.min(sh.max_distance.max(NEAR + 1.0));
     let splits = sh.split_distances_for(far_shadow);
-    let csm = fit_cascades(
-        &cam,
-        sun,
-        &splits,
-        sh.near_pad,
-        sh.tile_size(),
-    );
+    let csm = fit_cascades(&cam, sun, &splits, sh.near_pad, sh.tile_size());
     let sample = |uv_tile: glam::Vec2| -> f32 {
         let x = ((uv_tile.x * atlas_size as f32) as usize).clamp(0, atlas_size - 1);
         let y = ((uv_tile.y * atlas_size as f32) as usize).clamp(0, atlas_size - 1);

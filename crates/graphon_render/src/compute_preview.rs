@@ -406,7 +406,9 @@ fn bind_group1(
                 SgResourceSource::UserTexture => BindingResource::TextureView(
                     user_views.get(&r.resource.name).expect("карта полная"),
                 ),
-                SgResourceSource::UserSampler => BindingResource::Sampler(frame.free_graph_sampler(&r.resource.name)),
+                SgResourceSource::UserSampler => {
+                    BindingResource::Sampler(frame.free_graph_sampler(&r.resource.name))
+                }
                 SgResourceSource::UserComparisonSampler => {
                     BindingResource::Sampler(&frame.comparison_sampler)
                 }

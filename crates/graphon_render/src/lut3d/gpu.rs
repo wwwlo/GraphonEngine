@@ -1,5 +1,5 @@
 use super::CubeLut;
-use crate::optical_mix::{OpticalViews, SLOTS, Samples};
+use crate::optical_mix::{OpticalViews, Samples, SLOTS};
 use std::sync::atomic::{AtomicU32, Ordering};
 use wgpu::{util::DeviceExt, *};
 

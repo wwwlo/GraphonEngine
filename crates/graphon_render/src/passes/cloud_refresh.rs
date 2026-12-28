@@ -23,6 +23,9 @@ mod tests {
         let edited = [(1, 1), (3, 1)];
         assert_eq!(shutter_lanes(edited, Some(&old)), edited);
         assert_eq!(shutter_lanes(next, None), next);
-        assert_eq!(shutter_lanes([(5, 0), (7, 0)], Some(&old)), [(5, 0), (7, 0)]);
+        assert_eq!(
+            shutter_lanes([(5, 0), (7, 0)], Some(&old)),
+            [(5, 0), (7, 0)]
+        );
     }
 }

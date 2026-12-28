@@ -136,7 +136,7 @@ pub(crate) fn point_sg_vp_index(face: usize) -> usize {
 }
 
 pub fn run(ctx: &mut FrameContext) {
-    let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
+    let has_sun = ctx.snapshot.direct_sun().is_some();
     if !has_sun {
         ctx.note_skip("нет солнца");
         return; // без солнца атлас не нужен (volume_count = 0 — списки пусты)

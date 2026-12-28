@@ -814,3 +814,21 @@ mod tests {
         );
     }
 }
+
+/// The legacy compass is a public authored-scene convention, including at the zenith.
+#[cfg(test)]
+#[test]
+fn time_of_day_manual_axes() {
+    for (azimuth, elevation, expected) in [
+        (0.0, 0.0, Vec3::NEG_Z),
+        (90.0, 0.0, Vec3::X),
+        (180.0, 0.0, Vec3::Z),
+        (270.0, 0.0, Vec3::NEG_X),
+        (213.0, 90.0, Vec3::Y),
+    ] {
+        let direction = sun_dir_from_angles(azimuth, elevation);
+        assert!(direction.abs_diff_eq(expected, 1e-5));
+        let (az, el) = sun_angles(direction);
+        assert!(sun_dir_from_angles(az, el).abs_diff_eq(expected, 1e-5));
+    }
+}

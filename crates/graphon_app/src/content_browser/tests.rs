@@ -2503,15 +2503,26 @@ fn mesh_tile_lazy_loads_asset_for_preview() {
             run(&mut world, &mut session);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        assert!(world.meshes.id_of(key).is_some(), "visible file mesh loaded for preview");
-        let count = |s: &EditorSession| s.browser.preview_requests.iter()
-            .filter(|(_, requested)| requested == key).count();
+        assert!(
+            world.meshes.id_of(key).is_some(),
+            "visible file mesh loaded for preview"
+        );
+        let count = |s: &EditorSession| {
+            s.browser
+                .preview_requests
+                .iter()
+                .filter(|(_, requested)| requested == key)
+                .count()
+        };
         let before = count(&session);
         assert!(before > 0, "renderer received a preview request");
         run(&mut world, &mut session);
-        assert_eq!(count(&session), before + 1, "retry once while preview is absent");
+        assert_eq!(
+            count(&session),
+            before + 1,
+            "retry once while preview is absent"
+        );
     });
-
 }
 
 #[test]

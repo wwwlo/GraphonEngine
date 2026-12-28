@@ -27,7 +27,10 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("трассировщик выключен (копия истории глубины всё равно идёт)");
     }
     if tracer_active {
-        if !pt_mode { ctx.side_effects.indirect_frame_sky = Some((ctx.frame_index, ctx.resources.sky_plan.source)); }
+        if !pt_mode {
+            ctx.side_effects.indirect_frame_sky =
+                Some((ctx.frame_index, ctx.resources.sky_plan.source));
+        }
         // Паритет истории: чётный кадр пишет B (читая A), нечётный — наоборот.
         let parity = (ctx.frame_index % 2) as u32;
         let (w, h) = ctx.target_size;
@@ -78,11 +81,10 @@ pub fn run(ctx: &mut FrameContext) {
                 });
             c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
             c.set_bind_group(1, ctx.resources.pt_group(parity), &[]);
-            c.set_pipeline(
-                ctx.resources
-                    .pt_trace_pipeline
-                    .get_for(ctx.snapshot.ray_backend.uses_triangles(), ctx.resources.terrain_sdf_published),
-            );
+            c.set_pipeline(ctx.resources.pt_trace_pipeline.get_for(
+                ctx.snapshot.ray_backend.uses_triangles(),
+                ctx.resources.terrain_sdf_published,
+            ));
             if let Some(native) = &ctx.resources.native_rt {
                 c.set_bind_group(2, &native.group, &[]);
             }
@@ -175,7 +177,10 @@ pub fn run(ctx: &mut FrameContext) {
     // resolve'у она становится «прошлой». Копия безусловная: пока трассировщик
     // выключен (SSRTGI/Off), история глубины не застаивается.
     if tracer_active {
-        if !pt_mode { ctx.side_effects.indirect_frame_sky = Some((ctx.frame_index, ctx.resources.sky_plan.source)); }
+        if !pt_mode {
+            ctx.side_effects.indirect_frame_sky =
+                Some((ctx.frame_index, ctx.resources.sky_plan.source));
+        }
         ctx.note_pass("depth history copy");
     }
     ctx.encoder.copy_texture_to_texture(

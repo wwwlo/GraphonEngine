@@ -929,7 +929,11 @@ impl CpuMesh {
             }),
             index_count: self.indices.len() as u32,
             // Prove the maximum fixed-function fetch once per upload, never per camera/frame.
-            bounded_vertex_bytes: self.indices.iter().copied().max()
+            bounded_vertex_bytes: self
+                .indices
+                .iter()
+                .copied()
+                .max()
                 .filter(|&idx| (idx as usize) < self.vertices.len())
                 .map(|idx| (u64::from(idx) + 1) * size_of::<[f32; 16]>() as u64),
             edge_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

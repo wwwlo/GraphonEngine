@@ -150,24 +150,41 @@ fn indexed_png_sponza_shading_map_cooks_with_original_settings() {
         (gtex.width, gtex.height, gtex.levels.len()),
         (1024, 1024, 11)
     );
-    assert_eq!(gtex.format, GtexFormat::Bc3);
+    assert_eq!(settings.quality, "none");
+    assert_eq!(gtex.format, GtexFormat::Rgba8);
     assert!(!gtex.srgb);
     let SourcePixels::U8 { rgba, w, h } = decode_source(&path).unwrap() else {
         panic!("expected RGBA8")
     };
     assert_eq!((w, h), (1024, 1024));
     assert!(rgba.chunks_exact(4).all(|p| p == [0, 255, 1, 255]));
-    for (mip, level) in gtex.levels.iter().enumerate() {
-        assert_eq!((level.width, level.height), (w >> mip, h >> mip));
-        let decoded = decode_level_rgba8(gtex.format, level);
-        assert_eq!(decoded.len(), (level.width * level.height * 4) as usize);
-        // BC3 can quantize blue 1 to 0; roughness G and alpha must be exact.
-        assert!(
-            decoded
-                .chunks_exact(4)
-                .all(|p| p[0] == 0 && p[1] == 255 && p[2].abs_diff(1) <= 1 && p[3] == 255),
-            "mip {mip}"
-        );
+    // Keep the compressed regression case independent of the authored sidecar.
+    let compressed = build_gtex(
+        &path,
+        &TextureSettings {
+            quality: "normal".into(),
+            ..settings
+        },
+    )
+    .unwrap();
+    assert_eq!(compressed.format, GtexFormat::Bc3);
+    assert!(!compressed.srgb);
+    assert_eq!(compressed.levels.len(), gtex.levels.len());
+    for (image, blue_tolerance) in [(&gtex, 0), (&compressed, 1)] {
+        for (mip, level) in image.levels.iter().enumerate() {
+            assert_eq!((level.width, level.height), (w >> mip, h >> mip));
+            let decoded = decode_level_rgba8(image.format, level);
+            assert_eq!(decoded.len(), (level.width * level.height * 4) as usize);
+            // Only BC3 can quantize blue 1 to 0.
+            assert!(
+                decoded.chunks_exact(4).all(|p| p[0] == 0
+                    && p[1] == 255
+                    && p[2].abs_diff(1) <= blue_tolerance
+                    && p[3] == 255),
+                "{:?} mip {mip}",
+                image.format
+            );
+        }
     }
 }
 

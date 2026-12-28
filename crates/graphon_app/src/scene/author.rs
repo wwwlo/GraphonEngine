@@ -677,7 +677,8 @@ impl SceneData {
         self.post_volumes
             .iter()
             .map(|v| crate::world::PostVolumeNode {
-                shape:v.shape, profile:v.profile.clone(),
+                shape: v.shape,
+                profile: v.profile.clone(),
                 id: v.id,
                 name: v.name.clone(),
                 tags: v.tags.clone(),
@@ -972,8 +973,10 @@ impl SceneData {
         self.sao = src.sao;
         self.occlusion = src.occlusion;
         self.sky_mode = src.sky_mode;
+        self.time_of_day.clone_from(&src.time_of_day);
         self.atmosphere = src.atmosphere;
-        self.cloud_thickness_map.clone_from(&src.cloud_thickness_map);
+        self.cloud_thickness_map
+            .clone_from(&src.cloud_thickness_map);
         self.sky_env_rel = src.sky_env_rel.clone();
         self.sky_graph_rel = src.sky_graph_rel.clone();
         self.sky_env_intensity = src.sky_env_intensity;
@@ -1160,6 +1163,7 @@ impl SceneData {
             // и uid графа восстанавливаются при открытии (world/load.rs).
             sky_mode: world.sky_mode(),
             atmosphere: world.atmosphere,
+            time_of_day: world.time_of_day.clone(),
             cloud_thickness_map: world.cloud_thickness.selected.clone(),
             sky_env_rel: world.sky_hdri_path().map(str::to_owned),
             sky_graph_rel: world.sky_graph_path().map(str::to_owned),
@@ -1384,6 +1388,7 @@ pub(crate) fn content_scene(
         shadows: ShadowSettings::default(),
         sky_mode: crate::world::SkyMode::default(),
         atmosphere: Default::default(),
+        time_of_day: Default::default(),
         cloud_thickness_map: None,
         sky_env_rel: None,
         sky_graph_rel: None,
@@ -1401,7 +1406,7 @@ pub(crate) fn content_scene(
         exposure: 1.0,
         post_graphs: Vec::new(),
         advanced_post: Default::default(),
-            post_effect_order: Default::default(),
+        post_effect_order: Default::default(),
         post_params: BTreeMap::new(),
         compute_graphs: Vec::new(),
         compute_params: BTreeMap::new(),
@@ -2067,7 +2072,8 @@ pub(crate) fn author_post_volume(world: &World, idx: usize) -> Option<ScenePostV
     let v = world.post_volumes.get(idx)?;
     let (pos, rot, scale) = decompose_trs(v.local);
     Some(ScenePostVolume {
-        shape:v.shape, profile:v.profile.clone(),
+        shape: v.shape,
+        profile: v.profile.clone(),
         id: v.id,
         name: v.name.clone(),
         tags: v.tags.clone(),

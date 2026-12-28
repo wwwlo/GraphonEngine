@@ -761,43 +761,89 @@ pub(super) fn retarget_live_camera_stacks(
     old: &str,
     new: &str,
 ) {
-    let remap_ref = |item:&mut Option<crate::scene::GesRef>|{
-        if let Some(asset)=item {
-            let from=if asset.uid==0 {Some(asset.path.as_str())} else {world.assets.path_of(asset.uid)};
-            if let Some((path,_))=from.and_then(|p|remap_ref_string(p,old,new)){asset.path=path;}
+    let remap_ref = |item: &mut Option<crate::scene::GesRef>| {
+        if let Some(asset) = item {
+            let from = if asset.uid == 0 {
+                Some(asset.path.as_str())
+            } else {
+                world.assets.path_of(asset.uid)
+            };
+            if let Some((path, _)) = from.and_then(|p| remap_ref_string(p, old, new)) {
+                asset.path = path;
+            }
         }
     };
-    let remap_state=|s:&mut crate::scene::AdvancedPost|{remap_ref(&mut s.lut_asset);remap_ref(&mut s.dirt_mask);};
+    let remap_state = |s: &mut crate::scene::AdvancedPost| {
+        remap_ref(&mut s.lut_asset);
+        remap_ref(&mut s.dirt_mask);
+    };
     remap_ref(&mut world.scene_lut.selected);
     remap_ref(&mut world.scene_dirt.selected);
-    for loaded in &mut session.scenes {remap_state(&mut loaded.source.advanced_post);}
-    for cmd in session.undo.iter_mut().chain(&mut session.redo){cmd.remap_post_assets(&remap_ref);}
-    if let Some(snapshot)=&mut session.play_snapshot {remap_ref(&mut snapshot.scene_lut.selected);remap_ref(&mut snapshot.scene_dirt.selected);}
-    if let Some(ret)=&mut session.play_return {
-        remap_ref(&mut ret.snap.scene_lut.selected);remap_ref(&mut ret.snap.scene_dirt.selected);
-        for loaded in &mut ret.scenes {remap_state(&mut loaded.source.advanced_post);}
+    for loaded in &mut session.scenes {
+        remap_state(&mut loaded.source.advanced_post);
+    }
+    for cmd in session.undo.iter_mut().chain(&mut session.redo) {
+        cmd.remap_post_assets(&remap_ref);
+    }
+    if let Some(snapshot) = &mut session.play_snapshot {
+        remap_ref(&mut snapshot.scene_lut.selected);
+        remap_ref(&mut snapshot.scene_dirt.selected);
+    }
+    if let Some(ret) = &mut session.play_return {
+        remap_ref(&mut ret.snap.scene_lut.selected);
+        remap_ref(&mut ret.snap.scene_dirt.selected);
+        for loaded in &mut ret.scenes {
+            remap_state(&mut loaded.source.advanced_post);
+        }
     }
     let remap = |entries: &mut [crate::scene::CameraPostEntry]| {
         remap_camera_stack(entries, old, new, &world.assets);
     };
     let remap_volume = |resource: &mut crate::scene::LocalPostResources| {
-        for input in [&mut resource.lut_asset,&mut resource.dirt_mask].into_iter().flatten() {
-            if let Some(asset)=input.asset_mut() {
-                let mut value=Some(asset.clone());
+        for input in [&mut resource.lut_asset, &mut resource.dirt_mask]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(asset) = input.asset_mut() {
+                let mut value = Some(asset.clone());
                 remap_ref(&mut value);
-                if let Some(next)=value{*asset=next;}
+                if let Some(next) = value {
+                    *asset = next;
+                }
             }
         }
         remap(&mut resource.post_stack);
     };
-    for v in &mut world.post_volumes {remap_volume(&mut v.profile.resources);}
-    for loaded in &mut session.scenes {for v in &mut loaded.source.post_volumes {remap_volume(&mut v.profile.resources);}}
-    for cmd in session.undo.iter_mut().chain(&mut session.redo){cmd.remap_local_post_assets(&remap_volume);}
-    for item in &mut session.copied {if let crate::editor::CopiedEntity::PostVolume(v)=item {remap_volume(&mut v.profile.resources);}}
-    if let Some(snapshot)=&mut session.play_snapshot {for v in &mut snapshot.post_volumes {remap_volume(&mut v.profile.resources);}}
-    if let Some(ret)=&mut session.play_return {
-        for v in &mut ret.snap.post_volumes {remap_volume(&mut v.profile.resources);}
-        for loaded in &mut ret.scenes {for v in &mut loaded.source.post_volumes {remap_volume(&mut v.profile.resources);}}
+    for v in &mut world.post_volumes {
+        remap_volume(&mut v.profile.resources);
+    }
+    for loaded in &mut session.scenes {
+        for v in &mut loaded.source.post_volumes {
+            remap_volume(&mut v.profile.resources);
+        }
+    }
+    for cmd in session.undo.iter_mut().chain(&mut session.redo) {
+        cmd.remap_local_post_assets(&remap_volume);
+    }
+    for item in &mut session.copied {
+        if let crate::editor::CopiedEntity::PostVolume(v) = item {
+            remap_volume(&mut v.profile.resources);
+        }
+    }
+    if let Some(snapshot) = &mut session.play_snapshot {
+        for v in &mut snapshot.post_volumes {
+            remap_volume(&mut v.profile.resources);
+        }
+    }
+    if let Some(ret) = &mut session.play_return {
+        for v in &mut ret.snap.post_volumes {
+            remap_volume(&mut v.profile.resources);
+        }
+        for loaded in &mut ret.scenes {
+            for v in &mut loaded.source.post_volumes {
+                remap_volume(&mut v.profile.resources);
+            }
+        }
     }
     for camera in &mut world.cameras {
         remap(&mut camera.post_stack);
@@ -1212,7 +1258,7 @@ pub(crate) fn transfer_assets_in(
         world.refresh_camera_post_assets();
         world.reload_scene_lut_in(root);
         world.reload_scene_dirt_in(root);
-        world.sync_local_post_inputs_in(root,Some("*"));
+        world.sync_local_post_inputs_in(root, Some("*"));
         session.browser.invalidate();
     } else if report.errors.iter().any(|e| e.contains("ОШИБКИ ОТКАТА")) {
         world.assets.rescan(root);
@@ -1469,7 +1515,9 @@ fn camera_ref_field<'a>(ext: &str, parent: &str, key: &'a str) -> (&'a str, bool
         match (parent, key) {
             ("post_volume", "profile") => return ("@local-profile", false),
             ("@local-profile", "resources") => return ("@local-resources", false),
-            ("advanced_post" | "@local-resources", "lut_asset" | "dirt_mask") => return ("@scene-optics-asset", true),
+            ("advanced_post" | "@local-resources", "lut_asset" | "dirt_mask") => {
+                return ("@scene-optics-asset", true)
+            }
             ("camera" | "@local-resources", "post_stack") => return ("@camera-stack", false),
             ("@camera-stack", "graph") => return ("@camera-graph", true),
             ("@camera-stack", "params") => return ("@camera-params", false),
@@ -1538,9 +1586,10 @@ fn rewrite_ref_yaml(
                 if map_keys_are_assets {
                     changed |=
                         rewrite_ref_yaml(&mut key, root, document_ext, old, new, field, true)?;
-                } else if field != "@camera-params" && key
-                    .as_str()
-                    .is_some_and(|key| remap_ref_string(key, old, new).is_some())
+                } else if field != "@camera-params"
+                    && key
+                        .as_str()
+                        .is_some_and(|key| remap_ref_string(key, old, new).is_some())
                 {
                     return Err(format!("Неизвестный ключ ссылки: {key_name}"));
                 }

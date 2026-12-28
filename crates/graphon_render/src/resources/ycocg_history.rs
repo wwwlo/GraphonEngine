@@ -1,7 +1,7 @@
 //! Compact, signed HDR SSRTGI history. The existing irradiance texture is
 //! scratch for the fresh trace, then the decoded output for every RGB consumer.
 //! Neither bank stores a full-resolution RGB signal.
-use super::{RenderTargets, frame_init::fullscreen_vertex_state, rt_texture, shader};
+use super::{frame_init::fullscreen_vertex_state, rt_texture, shader, RenderTargets};
 use wgpu::*;
 
 pub(crate) struct YcocgHistory {
@@ -145,10 +145,7 @@ impl YcocgHistory {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("GI YCoCg decode planes"),
                 layout: &decode.get_bind_group_layout(1),
-                entries: &[
-                    view_entry(5, &b.luma),
-                    view_entry(7, &b.chroma),
-                ],
+                entries: &[view_entry(5, &b.luma), view_entry(7, &b.chroma)],
             })
         });
         Self {

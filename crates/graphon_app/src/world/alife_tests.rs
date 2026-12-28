@@ -491,12 +491,10 @@ fn scene_owned_scatter_keeps_fallback_variant_and_noise_textures_live() {
     let fallback_name = "textures/scene_scatter_fallback";
     let variant_name = "textures/scene_scatter_variant";
     let noise_name = "textures/scene_scatter_noise";
-    let fallback =
-        Arc::make_mut(&mut world.textures).push(fallback_name.into(), &[255; 4], 1, 1);
+    let fallback = Arc::make_mut(&mut world.textures).push(fallback_name.into(), &[255; 4], 1, 1);
     let variant =
         Arc::make_mut(&mut world.textures_data).push(variant_name.into(), &[255; 4], 1, 1);
-    let noise =
-        Arc::make_mut(&mut world.textures).push(noise_name.into(), &[127; 4], 1, 1);
+    let noise = Arc::make_mut(&mut world.textures).push(noise_name.into(), &[127; 4], 1, 1);
     let unused = "textures/scene_scatter_unused";
     Arc::make_mut(&mut world.textures).push(unused.into(), &[255; 4], 1, 1);
     let key = world.new_scatter_field();

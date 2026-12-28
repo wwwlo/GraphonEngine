@@ -5,10 +5,10 @@
 
 use super::*;
 
-mod post_order;
-mod fog;
 mod advanced_post;
+mod fog;
 mod post_materials;
+mod post_order;
 
 use graphon_gfx::{OutputDepth, VSync};
 use graphon_render::raytracing::RayTracingBackend;
@@ -147,7 +147,10 @@ pub(crate) fn docked_window_ui_with_saved_size(
             ui.set_min_size(ui.available_size());
             body(ui);
         });
-        return Some(DockOutcome { shown, persist_size: fallback });
+        return Some(DockOutcome {
+            shown,
+            persist_size: fallback,
+        });
     }
     let avail_before = ui.available_rect_before_wrap().size()[axis];
     let good_key = egui::Id::new(cfg.panel_id).with("dock_good_size");
@@ -500,7 +503,11 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
         .show(ui, |ui| main_body_scroll_ui(ui, world, session));
 }
 
-fn ssrtgi_quality_ui(ui: &mut egui::Ui, mode: crate::world::GiMode, quality: &mut graphon_render::snapshot::SsrtgiSettings) {
+fn ssrtgi_quality_ui(
+    ui: &mut egui::Ui,
+    mode: crate::world::GiMode,
+    quality: &mut graphon_render::snapshot::SsrtgiSettings,
+) {
     use graphon_render::snapshot::SsrtgiSettings;
 
     ui.strong(mode.name_ru());
@@ -834,7 +841,10 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                 if ui.button("Сброс качества GI").clicked() {
                     *quality = Default::default();
                 }
-            } else if matches!(world.gi_mode, crate::world::GiMode::Ssrtgi | crate::world::GiMode::SsrtgiYcocg) {
+            } else if matches!(
+                world.gi_mode,
+                crate::world::GiMode::Ssrtgi | crate::world::GiMode::SsrtgiYcocg
+            ) {
                 // Capture reads these preferences each frame. Touching the
                 // scene here would also reset raw history on apply-only edits.
                 ssrtgi_quality_ui(ui, world.gi_mode, &mut world.ssrtgi);
@@ -2290,8 +2300,14 @@ mod tests {
             let _ = run(&mut world, &mut session, vec![]);
         }
         let texts = run(&mut world, &mut session, vec![]);
-        for needle in ["Global Fog", "Local Fog", "Дальность тумана", "Туман на небе", "Ветер", "+ Слой"]
-        {
+        for needle in [
+            "Global Fog",
+            "Local Fog",
+            "Дальность тумана",
+            "Туман на небе",
+            "Ветер",
+            "+ Слой",
+        ] {
             assert!(
                 texts.iter().any(|(t, _)| t.contains(needle)),
                 "док (секция открыта): «{needle}» пропала: {texts:?}"
@@ -2373,8 +2389,14 @@ mod tests {
             let _ = run(&mut world, &mut session, vec![]);
         }
         let texts = run(&mut world, &mut session, vec![]);
-        for needle in ["Global Fog", "Local Fog", "Дальность тумана", "Туман на небе", "Ветер", "+ Слой"]
-        {
+        for needle in [
+            "Global Fog",
+            "Local Fog",
+            "Дальность тумана",
+            "Туман на небе",
+            "Ветер",
+            "+ Слой",
+        ] {
             assert!(
                 texts.iter().any(|(t, _)| t.contains(needle)),
                 "плавающее окно (секция открыта): «{needle}» пропала: {texts:?}"
@@ -2542,8 +2564,13 @@ mod tests {
                         .collect();
                 }
                 let shows = |needle: &str| texts.iter().any(|text| text.contains(needle));
-                let rgb = matches!(mode, crate::world::GiMode::Ssrtgi | crate::world::GiMode::SsrtgiYcocg);
-                if rgb { assert!(shows(mode.name_ru()), "active SSRTGI heading missing"); }
+                let rgb = matches!(
+                    mode,
+                    crate::world::GiMode::Ssrtgi | crate::world::GiMode::SsrtgiYcocg
+                );
+                if rgb {
+                    assert!(shows(mode.name_ru()), "active SSRTGI heading missing");
+                }
                 for label in [
                     "GI Resolution",
                     "Rays per Texel",
@@ -2662,7 +2689,9 @@ mod tests {
         assert!(world.ssrtgi.world_cascade);
         click(&mut world.ssrtgi, &mut time, "Ambient Cube GI");
         assert!(world.ssrtgi.ambient_cube && world.ssrtgi.world_cascade);
-        assert!(draw(&ctx, &mut world.ssrtgi, &mut time, vec![]).iter().any(|(s,_)|s=="SSRTGI Near"));
+        assert!(draw(&ctx, &mut world.ssrtgi, &mut time, vec![])
+            .iter()
+            .any(|(s, _)| s == "SSRTGI Near"));
         click(&mut world.ssrtgi, &mut time, "Limit Proxy Distance");
         assert_eq!(
             world.ssrtgi.proxy_trace_distance,

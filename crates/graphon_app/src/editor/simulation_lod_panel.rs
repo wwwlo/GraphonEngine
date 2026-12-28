@@ -150,6 +150,7 @@ fn add(ui: &mut egui::Ui, doc: &mut SceneAlifeAuthoring, state: &mut PanelState)
                         predator_pressure: 0.0,
                         active_window: None,
                         season_days: None,
+                        calendar_season: None,
                     },
                 }));
             ui.close();

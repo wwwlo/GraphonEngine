@@ -1930,17 +1930,39 @@ fn fs() -> @location(0) vec4f {
     fn stock_normal_consumers_lower_to_the_data_descriptor() {
         for (root, source, uses) in [
             ("mesh", include_str!("../../../../shaders/mesh.wgsl"), 1),
-            ("mesh_forward", include_str!("../../../../shaders/mesh_forward.wgsl"), 1),
-            ("mesh_forward_fill", include_str!("../../../../shaders/mesh_forward_fill.wgsl"), 1),
+            (
+                "mesh_forward",
+                include_str!("../../../../shaders/mesh_forward.wgsl"),
+                1,
+            ),
+            (
+                "mesh_forward_fill",
+                include_str!("../../../../shaders/mesh_forward_fill.wgsl"),
+                1,
+            ),
             ("decal", include_str!("../../../../shaders/decal.wgsl"), 1),
-            ("particles", include_str!("../../../../shaders/particles.wgsl"), 2),
-            ("triangle query", include_str!("../../../../shaders/ssr_fallback.wgsl"), 2),
+            (
+                "particles",
+                include_str!("../../../../shaders/particles.wgsl"),
+                2,
+            ),
+            (
+                "triangle query",
+                include_str!("../../../../shaders/ssr_fallback.wgsl"),
+                2,
+            ),
         ] {
             let resolved = crate::resources::resolve_imports(source);
-            let (rewritten, _, _) = rewrite_typed_material_calls(&resolved, NativeMaterialPass::Frame)
-                .unwrap_or_else(|| panic!("normal material lowering: {root}"));
-            assert!(rewritten.matches("graphon_native_normal(1u, material_data_tex").count() >= uses,
-                "{root}: normal reads must carry the data role and current logical layer");
+            let (rewritten, _, _) =
+                rewrite_typed_material_calls(&resolved, NativeMaterialPass::Frame)
+                    .unwrap_or_else(|| panic!("normal material lowering: {root}"));
+            assert!(
+                rewritten
+                    .matches("graphon_native_normal(1u, material_data_tex")
+                    .count()
+                    >= uses,
+                "{root}: normal reads must carry the data role and current logical layer"
+            );
         }
     }
 

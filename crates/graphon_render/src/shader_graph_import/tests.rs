@@ -380,7 +380,7 @@ fn round_trip_all_repo_gsg_assets() {
         .nth(2)
         .unwrap()
         .join("assets/shader_graphs");
-    let _fn_map = repo_fn_map();
+    let functions = repo_fn_map();
     let Ok(read) = std::fs::read_dir(&root) else {
         panic!("нет {} — прогони: cargo run --bin gsgdump", root.display());
     };
@@ -404,8 +404,8 @@ fn round_trip_all_repo_gsg_assets() {
             continue;
         }
         let (tpl, _) = shader_graph::template_for(g.kind).unwrap();
-        let src = fragment_source_export(tpl, &g, &repo_fn_map()).unwrap();
-        let imported = match wgsl_to_graph(&src) {
+        let src = fragment_source_export(tpl, &g, &functions).unwrap();
+        let (imported, bodies) = match wgsl_to_graph_full(&src) {
             Ok(g) => g,
             Err(e) => panic!(
                 "{}: {e}
@@ -414,7 +414,19 @@ fn round_trip_all_repo_gsg_assets() {
                 path.display()
             ),
         };
-        let back = fragment_source_export(tpl, &imported, &repo_fn_map()).unwrap();
+        if src.starts_with(shader_graph::SG_EXPORT_HEADER) {
+            // Metadata must retain the graph's wires, including inlined texture handles.
+            assert_eq!(g.edges, imported.edges, "{}", path.display());
+            assert_eq!(g.params, imported.params, "{}", path.display());
+        }
+        // A standalone export must regenerate without borrowing the original .gsf files.
+        let recovered = shader_graph::FnMap(
+            bodies
+                .into_iter()
+                .map(|g| ((0, format!("fn:{}", g.name)), g))
+                .collect(),
+        );
+        let back = fragment_source_export(tpl, &imported, &recovered).unwrap();
         assert_eq!(
             sorted_norm(&src),
             sorted_norm(&back),

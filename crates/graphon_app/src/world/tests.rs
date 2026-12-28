@@ -256,9 +256,16 @@ fn grass_field_expands_to_blade_instances() {
     // Состояние поверхности не является состоянием сценового поля.
     let mut world = world;
     world.instances[0].enabled = false;
-    let independent=world.extract(1.0,50.0,0.1,80.0);
-    assert_eq!(independent.instances.iter().filter(|i|i.mesh==blade).count(),2);
-    world.scene_scatter[0].owner.enabled=false;
+    let independent = world.extract(1.0, 50.0, 0.1, 80.0);
+    assert_eq!(
+        independent
+            .instances
+            .iter()
+            .filter(|i| i.mesh == blade)
+            .count(),
+        2
+    );
+    world.scene_scatter[0].owner.enabled = false;
     let snap = world.extract(1.0, 50.0, 0.1, 80.0);
     assert!(
         snap.instances.iter().all(|i| i.mesh != blade),
@@ -6398,7 +6405,11 @@ fn sg_texture_param_override_changes_layer_in_extract() {
         .iter()
         .find(|g| g.uid == suid && g.params_page[0] == tex_a as f32)
         .expect("запись графа со слоем текстуры A");
-    assert_eq!(entry_a.params_page[1].floor(), 0.0, "цветная библиотека — не data");
+    assert_eq!(
+        entry_a.params_page[1].floor(),
+        0.0,
+        "цветная библиотека — не data"
+    );
     assert_eq!(entry_a.params_page[1].fract(), 0.25, "typed Texture2D tag");
     // Рисуемая секция объекта несёт страницу именно этой записи.
     let key_a = snap_a.instances[0].material.sg_params_key;
@@ -7412,8 +7423,8 @@ fn ycocg_is_an_independent_persisted_gi_mode() {
     let saved = serde_yaml_ng::to_string(&world.render_prefs()).unwrap();
     let mut reopened = World::from_scene_in(&SceneData::empty(), &world.assets);
     reopened.apply_render_prefs(&serde_yaml_ng::from_str(&saved).unwrap());
-    assert_eq!(reopened.gi_mode,m);
-    assert!(reopened.extract(1.0,50.0,0.1,80.0).ssrtgi_ycocg_enabled);
+    assert_eq!(reopened.gi_mode, m);
+    assert!(reopened.extract(1.0, 50.0, 0.1, 80.0).ssrtgi_ycocg_enabled);
 }
 
 #[test]
@@ -7429,7 +7440,8 @@ fn unified_sampler_world_reopens_array_asset_and_revalidates_reimport() {
     write(2, &[0x34, 0x12, 0xcd, 0xab]);
 
     let graph_path = dir.0.join("array.gsg");
-    let graph_yaml = format!(r#"version: 3
+    let graph_yaml = format!(
+        r#"version: 3
 kind: surface
 name: array
 params:
@@ -7442,7 +7454,8 @@ nodes:
 edges:
   - {{from_node: 3, from_port: 0, to_node: 4, to_port: 0}}
   - {{from_node: 4, from_port: 0, to_node: 2, to_port: 0}}
-"#);
+"#
+    );
     std::fs::write(&graph_path, graph_yaml).unwrap();
     let mut world = World::from_scene(&crate::scene::SceneData::empty());
     let uid = world

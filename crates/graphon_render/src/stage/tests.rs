@@ -1,15 +1,15 @@
 //! Тесты stage: pt_scene_tests (ключи сцен) + tests_41c (блоки кастомных параметров) (этап R6: механический вынос без изменения логики).
 
-mod fog_phase_gpu;
 mod compact_skin_consumers;
+mod compact_skin_gpu;
+mod fog_phase_gpu;
+mod fog_slice_depth;
 mod ibl_bake;
 mod post_chain_acceptance;
 mod proxy_bvh;
-mod ycocg_switch;
-mod transparency_debug;
-mod compact_skin_gpu;
 mod smaa;
-mod fog_slice_depth;
+mod transparency_debug;
+mod ycocg_switch;
 
 #[test]
 fn camera_lod_changes_invalidate_only_affected_instance_records() {
@@ -384,6 +384,7 @@ mod pt_scene_tests {
             time_s: 0.0,
             compute_graphs: Vec::new(),
             volume_graphs: Vec::new(),
+            celestial: Default::default(),
             sky_source: crate::snapshot::SkySource::Procedural,
             fn_graphs: Vec::new(),
             material_pipelines: Vec::new(),
@@ -592,35 +593,48 @@ mod pt_scene_tests {
     /// а не мерцание от полного сброса.
     #[test]
     fn fog_sources_are_independent_and_temporal_inputs_invalidate() {
-        let mut s=snap_with_cube(Mat4::IDENTITY);
-        s.fog_enabled=false; s.local_fog_enabled=false;
+        let mut s = snap_with_cube(Mat4::IDENTITY);
+        s.fog_enabled = false;
+        s.local_fog_enabled = false;
         assert!(!s.has_froxel_fog());
-        let a=super::super::fog_scene_key(&s,(256,256));
-        s.local_fog_enabled=true;
+        let a = super::super::fog_scene_key(&s, (256, 256));
+        s.local_fog_enabled = true;
         assert!(!s.has_froxel_fog()); // SG and empty Local never dispatch scatter.
-        s.fog_media.push(crate::snapshot::FogMediumSnapshot { id:1, world_to_uvw:Mat4::IDENTITY, tint:Vec3::ONE, density:1., edge:0., noise_strength:0., field:None });
+        s.fog_media.push(crate::snapshot::FogMediumSnapshot {
+            id: 1,
+            world_to_uvw: Mat4::IDENTITY,
+            tint: Vec3::ONE,
+            density: 1.,
+            edge: 0.,
+            noise_strength: 0.,
+            field: None,
+        });
         assert!(s.has_froxel_fog());
-        let b=super::super::fog_scene_key(&s,(256,256));
-        assert_ne!(a,b);
-        s.fog_media[0].world_to_uvw=Mat4::from_scale(Vec3::splat(2.));
-        assert_ne!(b,super::super::fog_scene_key(&s,(256,256)));
-        s.local_fog_enabled=false;
+        let b = super::super::fog_scene_key(&s, (256, 256));
+        assert_ne!(a, b);
+        s.fog_media[0].world_to_uvw = Mat4::from_scale(Vec3::splat(2.));
+        assert_ne!(b, super::super::fog_scene_key(&s, (256, 256)));
+        s.local_fog_enabled = false;
         assert!(!s.has_froxel_fog());
-        s.fog_enabled=true;
+        s.fog_enabled = true;
         assert!(s.has_froxel_fog());
     }
 
     #[test]
     fn fog_noise_mode_resolves_optional_mask_and_resets_history() {
         use crate::snapshot::FogNoiseMode;
-        for (mode, with_mask) in [(FogNoiseMode::Auto, 1.),(FogNoiseMode::Volume3d, 0.),(FogNoiseMode::Masked3d, 2.)] {
+        for (mode, with_mask) in [
+            (FogNoiseMode::Auto, 1.),
+            (FogNoiseMode::Volume3d, 0.),
+            (FogNoiseMode::Masked3d, 2.),
+        ] {
             assert_eq!(mode.shader_mode(false), 0.);
             assert_eq!(mode.shader_mode(true), with_mask);
         }
-        let mut s=snap_with_cube(Mat4::IDENTITY);
-        let auto=super::super::fog_scene_key(&s,(256,256));
-        s.fog.noise_mode=FogNoiseMode::Masked3d;
-        assert_ne!(auto, super::super::fog_scene_key(&s,(256,256)));
+        let mut s = snap_with_cube(Mat4::IDENTITY);
+        let auto = super::super::fog_scene_key(&s, (256, 256));
+        s.fog.noise_mode = FogNoiseMode::Masked3d;
+        assert_ne!(auto, super::super::fog_scene_key(&s, (256, 256)));
     }
 
     #[test]
@@ -1337,7 +1351,11 @@ mod pt_scene_tests {
         let sh_key = gi_sh_scene_key(&s);
         let original = (s.camera.view, s.camera.proj);
         s.camera.view = Mat4::from_translation(Vec3::new(0.25, 0.0, 0.0));
-        assert_eq!(gi_scene_key(&s), base_key, "RGB velocity + guide handles pan");
+        assert_eq!(
+            gi_scene_key(&s),
+            base_key,
+            "RGB velocity + guide handles pan"
+        );
         s.camera.proj *= Mat4::from_scale(Vec3::splat(1.2));
         assert_ne!(gi_scene_key(&s), base_key, "projection changes reset RGB");
         (s.camera.view, s.camera.proj) = original;
@@ -1345,7 +1363,10 @@ mod pt_scene_tests {
         // Old settings must be backwards compatible: opt-in, finite units, no implicit proxy enable.
         assert!(!d.ambient_cube);
         assert_eq!(d.ambient_cube_near, 3.0);
-        let invalid = crate::snapshot::SsrtgiSettings { ambient_cube_near: f32::NAN, ..d };
+        let invalid = crate::snapshot::SsrtgiSettings {
+            ambient_cube_near: f32::NAN,
+            ..d
+        };
         assert_eq!(invalid.sanitized().ambient_cube_near, 3.0);
         for quality in [
             SsrtgiSettings {
@@ -2590,7 +2611,11 @@ mod skin_history_tests {
             vec![pose_a],
             "движение сравнивается с прошлой позой"
         );
-        assert_eq!(history[&77].block, vec![pose_b], "текущая поза стала историей");
+        assert_eq!(
+            history[&77].block,
+            vec![pose_b],
+            "текущая поза стала историей"
+        );
 
         let stopped = resolve_previous_skin_palette(&snapshot, true, &mut history);
         assert_eq!(
@@ -2626,3 +2651,5 @@ mod skin_history_tests {
         assert_eq!(resolved, vec![pose_a, pose_b]);
     }
 }
+
+mod time_of_day;

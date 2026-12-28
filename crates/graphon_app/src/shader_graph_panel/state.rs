@@ -1058,7 +1058,11 @@ impl PanelState {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
-            post_stage: if self.kind == SgKind::Post { self.post_stage } else { Default::default() },
+            post_stage: if self.kind == SgKind::Post {
+                self.post_stage
+            } else {
+                Default::default()
+            },
             render_state: self.render_state,
             probe: self.probe,
         };

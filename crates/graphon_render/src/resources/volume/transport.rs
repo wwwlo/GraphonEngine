@@ -268,7 +268,7 @@ impl SegmentCache {
         // Atlas content may change with geometry, skinning, particles, foliage
         // or draw order. Do not equate an unchanged light transform with unchanged visibility.
         if footprint(size).is_none()
-            || (snap.shadows_enabled && snap.sun.is_some_and(|s| s.intensity > 0.0))
+            || (snap.shadows_enabled && snap.direct_sun().is_some())
             || snap
                 .lights
                 .iter()

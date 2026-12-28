@@ -2,7 +2,11 @@
 use super::*;
 
 pub(crate) fn point_lights_binding(lights: &Buffer) -> BindingResource<'_> {
-    BindingResource::Buffer(BufferBinding { buffer: lights, offset: 0, size: BufferSize::new(LIGHTS_UNIFORM_SIZE) })
+    BindingResource::Buffer(BufferBinding {
+        buffer: lights,
+        offset: 0,
+        size: BufferSize::new(LIGHTS_UNIFORM_SIZE),
+    })
 }
 
 impl FrameResources {
@@ -1010,10 +1014,22 @@ impl FrameResources {
                         binding: 7,
                         resource: BindingResource::Sampler(linear),
                     },
-                    BindGroupEntry { binding: 8, resource: tex(fog_fields[0]) },
-                    BindGroupEntry { binding: 9, resource: tex(fog_fields[1]) },
-                    BindGroupEntry { binding: 12, resource: tex(fog_fields[2]) },
-                    BindGroupEntry { binding: 13, resource: tex(fog_fields[3]) },
+                    BindGroupEntry {
+                        binding: 8,
+                        resource: tex(fog_fields[0]),
+                    },
+                    BindGroupEntry {
+                        binding: 9,
+                        resource: tex(fog_fields[1]),
+                    },
+                    BindGroupEntry {
+                        binding: 12,
+                        resource: tex(fog_fields[2]),
+                    },
+                    BindGroupEntry {
+                        binding: 13,
+                        resource: tex(fog_fields[3]),
+                    },
                     // История: паритетный том прошлого кадра.
                     BindGroupEntry {
                         binding: 10,
@@ -1331,63 +1347,68 @@ impl FrameResources {
                 },
             ],
         });
-        let make_taa = |current: &TextureView, history: &TextureView| device.create_bind_group(&BindGroupDescriptor {
-            label: Some("taa inputs"),
-            layout: taa,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: tex(current),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: tex(history),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::Sampler(linear),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: tex(&rt.depth),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: tex(&rt.velocity),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: tex(&rt.taa_depth_hist),
-                },
-                BindGroupEntry {
-                    binding: 6,
-                    resource: tex(&rt.taa_id_hist),
-                },
-                BindGroupEntry {
-                    binding: 7,
-                    resource: tex(&rt.mask),
-                },
-                BindGroupEntry {
-                    binding: 8,
-                    resource: tex(&rt.gbuffer1),
-                },
-                BindGroupEntry {
-                    binding: 9,
-                    resource: fog_params_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 10,
-                    resource: tex(&rt.fog_mask),
-                },
-                BindGroupEntry {
-                    binding: 11,
-                    resource: tex(&rt.transparent_motion.view),
-                },
-            ],
-        });
+        let make_taa = |current: &TextureView, history: &TextureView| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("taa inputs"),
+                layout: taa,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: tex(current),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: tex(history),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(linear),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: tex(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: tex(&rt.velocity),
+                    },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: tex(&rt.taa_depth_hist),
+                    },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: tex(&rt.taa_id_hist),
+                    },
+                    BindGroupEntry {
+                        binding: 7,
+                        resource: tex(&rt.mask),
+                    },
+                    BindGroupEntry {
+                        binding: 8,
+                        resource: tex(&rt.gbuffer1),
+                    },
+                    BindGroupEntry {
+                        binding: 9,
+                        resource: fog_params_buffer.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 10,
+                        resource: tex(&rt.fog_mask),
+                    },
+                    BindGroupEntry {
+                        binding: 11,
+                        resource: tex(&rt.transparent_motion.view),
+                    },
+                ],
+            })
+        };
         let taa_a = make_taa(&rt.fogged, &rt.taa_a);
         let taa_b = make_taa(&rt.fogged, &rt.taa_b);
-        let taa_pre = [make_taa(&rt.post_a, &rt.taa_a), make_taa(&rt.post_a, &rt.taa_b)];
+        let taa_pre = [
+            make_taa(&rt.post_a, &rt.taa_a),
+            make_taa(&rt.post_a, &rt.taa_b),
+        ];
         #[allow(clippy::too_many_arguments)]
         fn composite_entry<'a>(
             view: &'a TextureView,
@@ -1683,42 +1704,46 @@ impl FrameResources {
                 ],
             })
         });
-        let make_blit = |view: &TextureView| device.create_bind_group(&BindGroupDescriptor {
-            label: Some("blit group"),
-            layout: blit_layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: tex(view),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Sampler(linear),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: tex(&rt.overlay),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: tex(&rt.ui_overlay),
-                },
-            ],
-        });
-        let make_easu = |view: &TextureView| device.create_bind_group(&BindGroupDescriptor {
-            label: Some("easu group"),
-            layout: easu,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: tex(view),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Sampler(linear),
-                },
-            ],
-        });
+        let make_blit = |view: &TextureView| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("blit group"),
+                layout: blit_layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: tex(view),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::Sampler(linear),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: tex(&rt.overlay),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: tex(&rt.ui_overlay),
+                    },
+                ],
+            })
+        };
+        let make_easu = |view: &TextureView| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("easu group"),
+                layout: easu,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: tex(view),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::Sampler(linear),
+                    },
+                ],
+            })
+        };
         let blit = make_blit(&rt.sharpened);
         let easu = make_easu(&rt.sharpened);
         let blit_fallback = make_blit(&rt.intermediate);
@@ -2322,8 +2347,14 @@ impl FrameResources {
             label: Some("gi trace group"),
             layout,
             entries: &[
-                BindGroupEntry { binding: 82, resource: BindingResource::TextureView(sky) },
-                BindGroupEntry { binding: 83, resource: BindingResource::Sampler(linear) },
+                BindGroupEntry {
+                    binding: 82,
+                    resource: BindingResource::TextureView(sky),
+                },
+                BindGroupEntry {
+                    binding: 83,
+                    resource: BindingResource::Sampler(linear),
+                },
                 BindGroupEntry {
                     binding: 13,
                     resource: rt.world_cascade.table.as_entire_binding(),
@@ -2568,8 +2599,8 @@ impl FrameResources {
         planar_reflect: &TextureView,
     ) -> BindGroup {
         let mut entries = vec![
-                sky_entries(sky, linear)[0].clone(),
-                sky_entries(sky, linear)[1].clone(),
+            sky_entries(sky, linear)[0].clone(),
+            sky_entries(sky, linear)[1].clone(),
             BindGroupEntry {
                 binding: 0,
                 resource: instances.as_entire_binding(),
@@ -2830,8 +2861,14 @@ impl FrameResources {
             label: Some("planar glass group"),
             layout,
             entries: &[
-                BindGroupEntry { binding: 82, resource: BindingResource::TextureView(sky) },
-                BindGroupEntry { binding: 83, resource: BindingResource::Sampler(linear) },
+                BindGroupEntry {
+                    binding: 82,
+                    resource: BindingResource::TextureView(sky),
+                },
+                BindGroupEntry {
+                    binding: 83,
+                    resource: BindingResource::Sampler(linear),
+                },
                 BindGroupEntry {
                     binding: 0,
                     resource: instances.as_entire_binding(),
@@ -3061,9 +3098,19 @@ impl FrameResources {
             resource: BindingResource::TextureView(cloud_shadow_view),
         });
         entries.push(BindGroupEntry {
+            binding: CELESTIAL_BINDING,
+            resource: BindingResource::Buffer(BufferBinding {
+                buffer: lights,
+                offset: CELESTIAL_OFFSET,
+                size: BufferSize::new(CELESTIAL_BYTES),
+            }),
+        });
+        entries.push(BindGroupEntry {
             binding: CLOUD_PROJECTION_BINDING,
             resource: BindingResource::Buffer(BufferBinding {
-                buffer: lights, offset: LIGHTS_UNIFORM_SIZE, size: BufferSize::new(CLOUD_PROJECTION_BYTES),
+                buffer: lights,
+                offset: LIGHTS_UNIFORM_SIZE,
+                size: BufferSize::new(CLOUD_PROJECTION_BYTES),
             }),
         });
         if native_descriptors.material_enabled() {
@@ -3131,9 +3178,19 @@ impl FrameResources {
             resource: BindingResource::TextureView(cloud_shadow_view),
         });
         entries.push(BindGroupEntry {
+            binding: CELESTIAL_BINDING,
+            resource: BindingResource::Buffer(BufferBinding {
+                buffer: lights,
+                offset: CELESTIAL_OFFSET,
+                size: BufferSize::new(CELESTIAL_BYTES),
+            }),
+        });
+        entries.push(BindGroupEntry {
             binding: CLOUD_PROJECTION_BINDING,
             resource: BindingResource::Buffer(BufferBinding {
-                buffer: lights, offset: LIGHTS_UNIFORM_SIZE, size: BufferSize::new(CLOUD_PROJECTION_BYTES),
+                buffer: lights,
+                offset: LIGHTS_UNIFORM_SIZE,
+                size: BufferSize::new(CLOUD_PROJECTION_BYTES),
             }),
         });
         if native_descriptors.material_enabled() {
@@ -3161,8 +3218,14 @@ impl FrameResources {
             label: Some("glass group"),
             layout,
             entries: &[
-                BindGroupEntry { binding: 82, resource: BindingResource::TextureView(sky) },
-                BindGroupEntry { binding: 83, resource: BindingResource::Sampler(linear) },
+                BindGroupEntry {
+                    binding: 82,
+                    resource: BindingResource::TextureView(sky),
+                },
+                BindGroupEntry {
+                    binding: 83,
+                    resource: BindingResource::Sampler(linear),
+                },
                 BindGroupEntry {
                     binding: 0,
                     resource: instances.as_entire_binding(),
@@ -3679,9 +3742,16 @@ impl FrameResources {
     /// буфера и ресайзе). Возвращает (история A, история B). Единственное
     /// место сборки PT-биндингов — раскладка bgl_pt и shaders/pathtrace.wgsl.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn build_sky_miss_group(device: &Device, layout: &BindGroupLayout, sky: &TextureView, sampler: &Sampler) -> BindGroup {
+    pub(crate) fn build_sky_miss_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        sky: &TextureView,
+        sampler: &Sampler,
+    ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
-            label: Some("selected sky for misses"), layout, entries: &sky_entries(sky, sampler)
+            label: Some("selected sky for misses"),
+            layout,
+            entries: &sky_entries(sky, sampler),
         })
     }
 
@@ -3704,8 +3774,14 @@ impl FrameResources {
                 label: Some(label),
                 layout,
                 entries: &[
-                BindGroupEntry { binding: 82, resource: BindingResource::TextureView(sky) },
-                BindGroupEntry { binding: 83, resource: BindingResource::Sampler(linear) },
+                    BindGroupEntry {
+                        binding: 82,
+                        resource: BindingResource::TextureView(sky),
+                    },
+                    BindGroupEntry {
+                        binding: 83,
+                        resource: BindingResource::Sampler(linear),
+                    },
                     BindGroupEntry {
                         binding: 0,
                         resource: hist.as_entire_binding(),
@@ -3810,13 +3886,33 @@ impl FrameResources {
         // страницы параметров (SG8), offset выбирает draw пост-цепочки;
         // b3/b5 — цветной и линейный массивы (ParamTexture по знаку слоя).
         // An unavailable scene history is black, never a texture from another world.
-        let empty_history = device.create_texture(&TextureDescriptor {
-            label: Some("sky empty scene history"),
-            size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-            mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8Unorm, usage: TextureUsages::TEXTURE_BINDING, view_formats: &[],
-        }).create_view(&Default::default());
-        [&rt.taa_b, &rt.taa_a, &rt.post_a, &rt.post_b, &empty_history, &rt.fogged, &rt.intermediate, &rt.sharpened].map(|src| {
+        let empty_history = device
+            .create_texture(&TextureDescriptor {
+                label: Some("sky empty scene history"),
+                size: Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        [
+            &rt.taa_b,
+            &rt.taa_a,
+            &rt.post_a,
+            &rt.post_b,
+            &empty_history,
+            &rt.fogged,
+            &rt.intermediate,
+            &rt.sharpened,
+        ]
+        .map(|src| {
             let mut entries = vec![
                 BindGroupEntry {
                     binding: 0,

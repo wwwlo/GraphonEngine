@@ -1115,9 +1115,7 @@ fn ssr_fallback_preserves_roughness_lobe() {
     }
     assert!(
         fallback.contains("let r_base = reflect(-v, n);")
-            && fallback.contains(
-                "r = select(r_base, r_sample, valid_dir);"
-            )
+            && fallback.contains("r = select(r_base, r_sample, valid_dir);")
             && fallback.contains(
                 "if (trace_enabled && (!SSR_VNDF || valid_dir)) {\n        let hit = hit_proxies"
             ),
@@ -1272,12 +1270,10 @@ fn probe_code_mask_bits_plumbed() {
             "{path}: id объекта обязан оставаться сдвинутым (биты 1..24, потребители делают >> 1u)"
         );
     }
-    for (path, src) in [
-        (
-            "ssr_fallback.wgsl",
-            include_str!("../../../../shaders/ssr_fallback.wgsl"),
-        ),
-    ] {
+    for (path, src) in [(
+        "ssr_fallback.wgsl",
+        include_str!("../../../../shaders/ssr_fallback.wgsl"),
+    )] {
         assert!(
             src.contains("MASK_PROBE_SHIFT"),
             "{path}: код пробы обязан читаться из mask"

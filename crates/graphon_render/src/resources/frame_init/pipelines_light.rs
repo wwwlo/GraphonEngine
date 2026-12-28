@@ -92,32 +92,41 @@ impl LightPipelines {
             cache: None,
         });
 
-        let make_sky = |probe: bool| device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some(if probe { "probe sky" } else { "sky" }),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_sky)],
-            )),
-            vertex: fullscreen_vertex_state(&sky_shader),
-            fragment: Some(FragmentState {
-                module: &sky_shader,
-                entry_point: Some(if probe { "fs_probe_sky" } else { "fs_sky" }),
-                targets: &[Some(ColorTargetState {
-                    format: if probe { TextureFormat::Rgba16Float } else { gbuffer_spec::light_buffer_format() },
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: probe.then_some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT, depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::Always), stencil: Default::default(), bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make_sky = |probe: bool| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(if probe { "probe sky" } else { "sky" }),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_sky)],
+                )),
+                vertex: fullscreen_vertex_state(&sky_shader),
+                fragment: Some(FragmentState {
+                    module: &sky_shader,
+                    entry_point: Some(if probe { "fs_probe_sky" } else { "fs_sky" }),
+                    targets: &[Some(ColorTargetState {
+                        format: if probe {
+                            TextureFormat::Rgba16Float
+                        } else {
+                            gbuffer_spec::light_buffer_format()
+                        },
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: probe.then_some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let sky_pipeline = make_sky(false);
         let probe_sky_pipeline = make_sky(true);
 

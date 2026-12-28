@@ -3,12 +3,12 @@
 //! Usage: hybrid_refraction_bench MODE SETTINGS_COPY OUT [BOOKMARK=3] [W=2560] [H=1440]
 //!        [WARMUP=24] [FRAMES=60] [BUDGET_MIB=256] [WDDM_HOLD_MS=0].
 use graphon_app::{
-    asset_ids::{ASSETS_ROOT, AssetRegistry},
+    asset_ids::{AssetRegistry, ASSETS_ROOT},
     editor_settings::EditorSettings,
     scene::SceneData,
     world::World,
 };
-use graphon_render::{DebugView, Renderer, snapshot::TransparencyMode};
+use graphon_render::{snapshot::TransparencyMode, DebugView, Renderer};
 use std::{
     fmt::Write as _,
     fs,

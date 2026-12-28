@@ -606,7 +606,8 @@ impl EditorSession {
                     node.blend_radius = v.blend_radius;
                     node.blend_weight = v.blend_weight;
                     node.overrides = v.settings.clone();
-                    node.shape=v.shape; node.profile=v.profile.clone();
+                    node.shape = v.shape;
+                    node.profile = v.profile.clone();
                     let idx = world.post_volumes.len();
                     world.preload_camera_post_stack(&node.profile.resources.post_stack);
                     world.post_volumes.push(node.clone());
@@ -630,16 +631,38 @@ impl EditorSession {
                     node.radius = v.radius;
                     node.tint = v.tint;
                     node.density = v.density;
-                    node.medium=v.medium.clone();
-                    node.tags=v.tags.clone();
-                    node.shape=if v.shape=="box" {graphon_render::snapshot::VolumeShape::Box} else {graphon_render::snapshot::VolumeShape::Sphere};
-                    node.half_extents=Vec3::from_array(v.box_half_extents);
-                    node.shader_rel=v.shader.clone();
-                    node.shader=v.shader.as_deref().and_then(|rel|world.load_shader_graph(rel).ok()).filter(|&uid|world.shader_kind_of(uid)==Some(graphon_render::SgKind::Volume)).unwrap_or(0);
-                    node.texture=v.texture.clone();node.atlas=v.atlas;node.steps=v.steps;node.shadow_steps=v.shadow_steps;node.shadow_distance=v.shadow_distance;
+                    node.medium = v.medium.clone();
+                    node.tags = v.tags.clone();
+                    node.shape = if v.shape == "box" {
+                        graphon_render::snapshot::VolumeShape::Box
+                    } else {
+                        graphon_render::snapshot::VolumeShape::Sphere
+                    };
+                    node.half_extents = Vec3::from_array(v.box_half_extents);
+                    node.shader_rel = v.shader.clone();
+                    node.shader = v
+                        .shader
+                        .as_deref()
+                        .and_then(|rel| world.load_shader_graph(rel).ok())
+                        .filter(|&uid| {
+                            world.shader_kind_of(uid) == Some(graphon_render::SgKind::Volume)
+                        })
+                        .unwrap_or(0);
+                    node.texture = v.texture.clone();
+                    node.atlas = v.atlas;
+                    node.steps = v.steps;
+                    node.shadow_steps = v.shadow_steps;
+                    node.shadow_distance = v.shadow_distance;
                     // Reuse an already loaded immutable field; its input marker will still
                     // become stale for the shifted copy.
-                    if node.medium.bake.baked_uid!=0 {node.field=world.fog_volume_nodes.iter().filter_map(|v|v.field.as_ref()).find(|f|f.uid==node.medium.bake.baked_uid).cloned();}
+                    if node.medium.bake.baked_uid != 0 {
+                        node.field = world
+                            .fog_volume_nodes
+                            .iter()
+                            .filter_map(|v| v.field.as_ref())
+                            .find(|f| f.uid == node.medium.bake.baked_uid)
+                            .cloned();
+                    }
                     let idx = world.fog_volume_nodes.len();
                     world.fog_volume_nodes.push(node.clone());
                     cmds.push(Command::FogVolumeAdd { idx, node });

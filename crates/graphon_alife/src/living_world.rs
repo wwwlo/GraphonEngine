@@ -1059,6 +1059,23 @@ impl LivingWorld {
         E: JobExecutor,
         F: Fn(&EvaluationJob) -> Action + Send + Sync + 'static,
     {
+        self.advance_with_calendar(dt, executor, evaluate, reports, |_| None)
+    }
+
+    /// The optional season provider observes *each committed tick*, never wall time or
+    /// uncommitted clock debt. Worlds without calendar rules do not invoke it.
+    pub fn advance_with_calendar<E, F>(
+        &mut self,
+        dt: Duration,
+        executor: &mut E,
+        evaluate: F,
+        reports: &mut Vec<TickReport>,
+        mut season_at_micros: impl FnMut(u128) -> Option<CalendarSeason>,
+    ) -> Result<(), WorldSimulationError>
+    where
+        E: JobExecutor,
+        F: Fn(&EvaluationJob) -> Action + Send + Sync + 'static,
+    {
         let travel = &mut self.system.navigation.travel;
         let navigation = &mut self.system.navigation.graph;
         let spatial = &mut self.spatial;
@@ -1218,6 +1235,12 @@ impl LivingWorld {
                     details: format!("work_budget={work_budget}"),
                 });
                 let strategy_start = std::time::Instant::now();
+                if strategic.population.has_calendar_rules() {
+                    let elapsed = u128::from(tick.get()) * u128::from(quantum);
+                    strategic
+                        .population
+                        .set_calendar_season(season_at_micros(elapsed));
+                }
                 match strategic.tick(
                     tick,
                     quantum,

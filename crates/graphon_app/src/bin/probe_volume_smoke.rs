@@ -446,7 +446,11 @@ fn bake_env(world: &World) -> graphon_app::probes::BakeEnv {
             color: (l.color * l.intensity * l.pulse).to_array(),
         })
         .collect();
-    graphon_app::probes::BakeEnv { sun, lights, ..Default::default() }
+    graphon_app::probes::BakeEnv {
+        sun,
+        lights,
+        ..Default::default()
+    }
 }
 
 /// Прогон egui-кадра: оверлей проб + секция «Объём проб».

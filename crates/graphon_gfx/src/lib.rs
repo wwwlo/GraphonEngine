@@ -322,7 +322,11 @@ pub fn native_compute_timestamps(device: &Device) -> bool {
 
 /// Optional: Sorted transparency stays functional on adapters without fragment storage or primitive IDs.
 pub fn hybrid_refraction_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    if adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE) {
+    if adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE)
+    {
         adapter.features() & wgpu::Features::PRIMITIVE_INDEX
     } else {
         wgpu::Features::empty()

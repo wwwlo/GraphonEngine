@@ -92,6 +92,11 @@ y metalness, z emissive-фактор), `object.params2.y` (ior, glass),
 Group(0) у surface/glass/post — `bgl_frame`: b0 `frame` (uniform), b1
 `point_lights: array<PointLight,32>` (uniform), b2 битмаски света (storage),
 b3 `material_tex` (D2Array), b4 `material_sampler`, b5 `post` (PostParams).
+В шаблоне Glass выборка неба при промахе луча использует дополнительный
+`@group(0) @binding(96)` — uniform из 16 `vec4f` (256 байт) с параметрами
+Луны, звёзд и атмосферного пропускания. Для рукописного Glass объявление
+необязательно. Набор разрешённых пользовательских `#import` не меняется.
+
 У compute group(0) пользовательский контракт по-прежнему включает только b0/b1/b5. Внутренний слот b3 в `bgl_frame` и `bgl_frame_compute` занят картой пропускания облаков.
 
 Group(1) — свой BGL класса:

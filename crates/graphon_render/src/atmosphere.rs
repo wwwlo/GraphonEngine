@@ -206,7 +206,12 @@ impl AtmosphereSnapshot {
         bound!(c.density, d.clouds.density, 0., 10.);
         bound!(c.base_m, d.clouds.base_m, 10., 30000.);
         bound!(c.thickness_m, d.clouds.thickness_m, 1., 10000.);
-        bound!(c.thickness_map_scale_m, d.clouds.thickness_map_scale_m, 1., 100000.);
+        bound!(
+            c.thickness_map_scale_m,
+            d.clouds.thickness_map_scale_m,
+            1.,
+            100000.
+        );
         bound!(c.scale_m, d.clouds.scale_m, 10., 100000.);
         for v in &mut c.wind_mps {
             bound!(*v, 0., -200., 200.);
@@ -258,7 +263,21 @@ impl AtmosphereSnapshot {
         let sun = s
             .sun
             .map_or(Vec3::Y, |l| l.dir_to_light.normalize_or(Vec3::Y));
-        let light = s.sun.map_or(Vec3::ZERO, |l| l.color * l.intensity.max(0.));
+        let light = s
+            .celestial
+            .atmosphere_sun_rgb
+            .map(Vec3::from_array)
+            .unwrap_or_else(|| s.sun.map_or(Vec3::ZERO, |l| l.color * l.intensity.max(0.)));
+        // The slow scattering LUT/panorama do not need arc-second ephemerides.
+        // Screen-visible disks/directional light always retain their exact angles.
+        let (sun, light) = if s.celestial.automatic {
+            (
+                (sun * 1024.).round().normalize_or(Vec3::Y),
+                (light * 256.).round() / 256.,
+            )
+        } else {
+            (sun, light)
+        };
         let kind = match c.mode {
             CloudMode::Static => 1.,
             CloudMode::Dynamic2D => 2.,
@@ -316,8 +335,14 @@ impl AtmosphereSnapshot {
                 profile.light_steps as f32,
             ],
             [
-                self.sea_level_m, t * c.wind_mps[0], t * c.wind_mps[1],
-                if crate::passes::cloud_thickness::identity(s).is_some() { c.thickness_map_scale_m } else { 0. },
+                self.sea_level_m,
+                t * c.wind_mps[0],
+                t * c.wind_mps[1],
+                if crate::passes::cloud_thickness::identity(s).is_some() {
+                    c.thickness_map_scale_m
+                } else {
+                    0.
+                },
             ],
             emission,
             ribbons,

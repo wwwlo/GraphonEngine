@@ -147,7 +147,9 @@ impl World {
         self.post.bokeh_dof = state.bokeh_dof;
         self.post.local_exposure = state.local_exposure;
         self.post.lut3d = state.lut3d;
-        if dirt_changed { self.sync_local_post_inputs(); }
+        if dirt_changed {
+            self.sync_local_post_inputs();
+        }
         if self.scene_lut.selected != state.lut_asset {
             self.scene_lut.selected.clone_from(&state.lut_asset);
             self.reload_scene_lut();

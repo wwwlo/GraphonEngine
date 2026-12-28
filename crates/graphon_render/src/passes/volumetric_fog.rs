@@ -10,7 +10,7 @@
 //!    Небо интегрируется на всю глубину — атмосферная перспектива.
 //!    Выключенный туман = плотность 0: интегратор просто копирует сцену.
 
-use crate::stage::{CLEAR_BLACK, FrameContext};
+use crate::stage::{FrameContext, CLEAR_BLACK};
 
 pub fn run(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;

@@ -11,9 +11,9 @@
 mod frame_table;
 pub(crate) mod ui_layout;
 mod webray_csv;
-use graphon_render::render_graph::FrameReport;
 use graphon_render::profiler_audit::ResolvedProfilerAudit;
 use graphon_render::profiler_export::{ResolvedProfilerGpu, WebRayContext};
+use graphon_render::render_graph::FrameReport;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 static CLOTH_GPU_DETAIL: AtomicBool = AtomicBool::new(false);
@@ -183,8 +183,11 @@ impl ProfilerHistory {
         let mut kept: Vec<FrameSample> = self.iter().rev().take(capacity).cloned().collect();
         kept.reverse(); // iter() — от старого к новому; rev выше дал «новейшие первыми»
         self.source_slots.clear();
-        self.source_slots.extend(kept.iter().enumerate()
-            .map(|(i, s)| ((s.profiler_stream_id, s.frame_index), i)));
+        self.source_slots.extend(
+            kept.iter()
+                .enumerate()
+                .map(|(i, s)| ((s.profiler_stream_id, s.frame_index), i)),
+        );
         self.samples = kept;
         self.samples.reserve(capacity - self.samples.len());
         self.head = self.samples.len() % capacity;
@@ -197,7 +200,8 @@ impl ProfilerHistory {
         let key = (sample.profiler_stream_id, sample.frame_index);
         if self.samples.len() == self.capacity {
             let replaced = &self.samples[self.head];
-            self.source_slots.remove(&(replaced.profiler_stream_id, replaced.frame_index));
+            self.source_slots
+                .remove(&(replaced.profiler_stream_id, replaced.frame_index));
         }
         self.source_slots.insert(key, self.head);
         if self.samples.len() < self.capacity {
@@ -211,18 +215,33 @@ impl ProfilerHistory {
     }
 
     pub fn attach_resolved_gpu(&mut self, packet: &ResolvedProfilerGpu, delivery_frame: u64) {
-        let Some(&slot) = self.source_slots.get(&(packet.stream_id, packet.frame_index)) else { return };
+        let Some(&slot) = self
+            .source_slots
+            .get(&(packet.stream_id, packet.frame_index))
+        else {
+            return;
+        };
         let row = &mut self.samples[slot];
         // ReportSlot can repeat a readback. A later observation is not another sample.
         if row.gpu_source.is_none() {
-            row.gpu_source = Some(webray_csv::MeasuredGpu::from_pairs(packet.frame_index, delivery_frame,
-                packet.passes.iter().map(|(key, ms)| (key, *ms))));
+            row.gpu_source = Some(webray_csv::MeasuredGpu::from_pairs(
+                packet.frame_index,
+                delivery_frame,
+                packet.passes.iter().map(|(key, ms)| (key, *ms)),
+            ));
         }
     }
 
     pub fn attach_resolved_audit(&mut self, packet: &ResolvedProfilerAudit, delivery_frame: u64) {
-        let Some(&slot) = self.source_slots.get(&(packet.stream_id, packet.frame_index)) else { return };
-        self.samples[slot].audit_source.get_or_insert((*packet, delivery_frame));
+        let Some(&slot) = self
+            .source_slots
+            .get(&(packet.stream_id, packet.frame_index))
+        else {
+            return;
+        };
+        self.samples[slot]
+            .audit_source
+            .get_or_insert((*packet, delivery_frame));
     }
 
     fn attach_report_readbacks(&mut self, report: &FrameReport) {
@@ -266,7 +285,9 @@ impl ProfilerHistory {
 
     /// Offset zero is the newest row; independent of ring wrap and resizing.
     fn newest_at(&self, offset: usize) -> Option<&FrameSample> {
-        if offset >= self.len { return None; }
+        if offset >= self.len {
+            return None;
+        }
         let n = self.samples.len();
         self.samples.get((self.head + n - 1 - offset) % n)
     }
@@ -417,11 +438,9 @@ impl PanelState {
         // Дедуп по frame_index: на GPU-bound темпе UI может увидеть один и
         // тот же отчёт дважды (следующий ещё не опубликован) — второй пуш
         // рисовал бы фантомный двойник кадра в истории.
-        if self
-            .history
-            .latest()
-            .is_some_and(|s| (s.profiler_stream_id, s.frame_index) == (report.profiler_stream_id, report.frame_index))
-        {
+        if self.history.latest().is_some_and(|s| {
+            (s.profiler_stream_id, s.frame_index) == (report.profiler_stream_id, report.frame_index)
+        }) {
             self.history.attach_report_readbacks(report);
             return;
         }
@@ -440,13 +459,18 @@ impl PanelState {
     /// протух после переполнения кольца или не задан).
     pub fn viewed_sample(&self) -> Option<(&FrameSample, bool)> {
         let latest = self.history.latest()?;
-        Some(self.selected_sample().map_or((latest, false), |s| (s, true)))
+        Some(
+            self.selected_sample()
+                .map_or((latest, false), |s| (s, true)),
+        )
     }
 
     fn selected_sample(&self) -> Option<&FrameSample> {
         let frame = self.selected_frame?;
         if let Some(stream) = self.selected_stream {
-            self.history.source_slots.get(&(stream, frame))
+            self.history
+                .source_slots
+                .get(&(stream, frame))
                 .and_then(|&slot| self.history.samples.get(slot))
         } else {
             // Compatibility for callers setting selected_frame directly.
@@ -470,7 +494,11 @@ impl PanelState {
 
     /// Public frame-only API chooses the newest matching stream.
     pub fn toggle_frame(&mut self, frame_index: u64) {
-        let stream = self.history.iter().rev().find(|s| s.frame_index == frame_index)
+        let stream = self
+            .history
+            .iter()
+            .rev()
+            .find(|s| s.frame_index == frame_index)
             .map(|s| s.profiler_stream_id);
         if let Some(source) = stream {
             self.toggle_source(source, frame_index);
@@ -591,8 +619,16 @@ fn profiler_controls_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
                 panel.prune_stale_selection();
             }
         }
-        let switch = if panel.show_frame_table { "Графики" } else { "Таблица кадров" };
-        if ui.small_button(switch).on_hover_text("Переключить представление захваченной истории").clicked() {
+        let switch = if panel.show_frame_table {
+            "Графики"
+        } else {
+            "Таблица кадров"
+        };
+        if ui
+            .small_button(switch)
+            .on_hover_text("Переключить представление захваченной истории")
+            .clicked()
+        {
             panel.show_frame_table = !panel.show_frame_table;
             panel.reveal_frame_table_selection = panel.show_frame_table;
             ui.ctx().request_repaint();
@@ -614,7 +650,9 @@ fn profiler_controls_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
         } else {
             "GPU не поддерживает TIMESTAMP_QUERY"
         });
-        if panel.show_frame_table { return; }
+        if panel.show_frame_table {
+            return;
+        }
         ui.checkbox(&mut panel.budget_line, "Бюджет");
         if panel.budget_line {
             let mut budget = panel.budget_ms;
@@ -675,9 +713,10 @@ fn profiler_charts_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     ui.add_space(8.0);
     if let Some((sample, _)) = panel.viewed_sample() {
         acquire_ui(ui, sample);
-
     }
-    let selected_layout = panel.viewed_sample().and_then(|(s, selected)| selected.then_some(s.layout).flatten());
+    let selected_layout = panel
+        .viewed_sample()
+        .and_then(|(s, selected)| selected.then_some(s.layout).flatten());
     panel.layout_history.panel(ui, selected_layout);
     ui.add_enabled(panel.gpu_timing, egui::Checkbox::new(&mut panel.cloth_gpu_detail, "Cloth GPU detail"))
         .on_hover_text("Sample phase timings of one substep on the slowest cloth object from the previous frame; requires in-pass timestamp support.");
@@ -908,7 +947,11 @@ fn structure_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
             );
             y -= h;
         }
-        if selected_frame == Some(s.frame_index) && panel.selected_stream.is_none_or(|id| id == s.profiler_stream_id) {
+        if selected_frame == Some(s.frame_index)
+            && panel
+                .selected_stream
+                .is_none_or(|id| id == s.profiler_stream_id)
+        {
             painter.rect_stroke(
                 egui::Rect::from_min_max(
                     egui::pos2(x - 1.0, rect.top()),
@@ -929,7 +972,11 @@ fn structure_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
         .filter(|p| rect.contains(*p))
         .and_then(|pos| {
             let from_right = ((rect.right() - pos.x) / slot) as usize;
-            samples.iter().rev().nth(from_right).map(|s| (s.profiler_stream_id, s.frame_index))
+            samples
+                .iter()
+                .rev()
+                .nth(from_right)
+                .map(|s| (s.profiler_stream_id, s.frame_index))
         });
     if let Some((stream, frame)) = clicked_frame {
         panel.toggle_source(stream, frame);
@@ -1027,7 +1074,12 @@ fn frame_time_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
     ));
     // Маркер выбранного кадра.
     if let Some(f) = panel.selected_frame {
-        if let Some(i) = samples.iter().position(|s| s.frame_index == f && panel.selected_stream.is_none_or(|id| id == s.profiler_stream_id)) {
+        if let Some(i) = samples.iter().position(|s| {
+            s.frame_index == f
+                && panel
+                    .selected_stream
+                    .is_none_or(|id| id == s.profiler_stream_id)
+        }) {
             painter.circle(
                 points[i],
                 3.5,
@@ -1090,8 +1142,15 @@ fn present_pacing_stats(history: &ProfilerHistory, n: usize) -> Option<PresentPa
     let (mut samples, mut pairs) = (0, 0);
     let mut latest = None;
     let mut newer: Option<(&FrameSample, f32)> = None;
-    for (offset, sample) in history.iter().rev().take(n.min(intervals.len())).enumerate() {
-        let Some(ms) = sample.render_present_interval_ms.filter(|ms| ms.is_finite() && *ms > 0.0)
+    for (offset, sample) in history
+        .iter()
+        .rev()
+        .take(n.min(intervals.len()))
+        .enumerate()
+    {
+        let Some(ms) = sample
+            .render_present_interval_ms
+            .filter(|ms| ms.is_finite() && *ms > 0.0)
         else {
             newer = None;
             continue;
@@ -1157,7 +1216,9 @@ fn present_pacing_ui(ui: &mut egui::Ui, panel: &PanelState) {
         ui.weak("Δ соседних: нет последовательных кадров");
         return;
     };
-    let latest = delta.latest.map_or_else(|| "—".to_owned(), |ms| format!("{ms:.2}"));
+    let latest = delta
+        .latest
+        .map_or_else(|| "—".to_owned(), |ms| format!("{ms:.2}"));
     ui.label(egui::RichText::new(format!(
         "Δ соседних: {latest} · p50 {:.2} · p95 {:.2} · max {:.2} мс",
         delta.p50, delta.p95, delta.max,
@@ -1342,10 +1403,9 @@ fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     };
     // Пассы — из отчёта последнего кадра: для выбранного старого кадра
     // детализация недоступна (отчёт с подписями живёт один кадр).
-    let is_last = panel
-        .last_report
-        .as_ref()
-        .is_some_and(|r| (r.profiler_stream_id, r.frame_index) == (sample.profiler_stream_id, sample.frame_index));
+    let is_last = panel.last_report.as_ref().is_some_and(|r| {
+        (r.profiler_stream_id, r.frame_index) == (sample.profiler_stream_id, sample.frame_index)
+    });
     let detail = if is_last {
         panel.last_report.as_ref().and_then(|r| {
             r.stage(sel).map(|s| {
@@ -1680,7 +1740,10 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
         out.push(';');
         out.push_str(column);
     }
-    for i in 0..graphon_render::stage::EncodeBreakdown::default().encoder_range_finish_ms.len() {
+    for i in 0..graphon_render::stage::EncodeBreakdown::default()
+        .encoder_range_finish_ms
+        .len()
+    {
         out.push_str(&format!(";encoder_range_{i}_finish_ms"));
     }
     for &column in VULKAN_ACQUIRE_COLUMNS.iter().chain(ui_layout::COLUMNS) {
@@ -1759,7 +1822,10 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
         }
         for i in 0..topo.passes.len() {
             out.push(';');
-            let ms = s.gpu_source.as_ref().and_then(|g| g.stage_ms.get(i).copied().flatten());
+            let ms = s
+                .gpu_source
+                .as_ref()
+                .and_then(|g| g.stage_ms.get(i).copied().flatten());
             out.push_str(&webray_csv::legacy_ms(ms));
         }
         let rt = prep.ray_scene;
@@ -1777,7 +1843,9 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
         ));
         for i in 0..4 {
             out.push(';');
-            out.push_str(&webray_csv::legacy_ms(s.gpu_source.as_ref().and_then(|g| g.rt_prep[i])));
+            out.push_str(&webray_csv::legacy_ms(
+                s.gpu_source.as_ref().and_then(|g| g.rt_prep[i]),
+            ));
         }
         let p = s.cloth;
         for ms in [
@@ -2398,10 +2466,20 @@ mod tests {
         }
 
         let stats = present_pacing_stats(&history, 16).unwrap();
-        assert_eq!((stats.samples, stats.p50, stats.p95, stats.p99), (7, 9.0, 12.0, 12.0));
-        assert_eq!(stats.delta, Some(PresentDeltaStats {
-            pairs: 3, latest: Some(0.5), p50: 2.0, p95: 3.0, max: 3.0,
-        }));
+        assert_eq!(
+            (stats.samples, stats.p50, stats.p95, stats.p99),
+            (7, 9.0, 12.0, 12.0)
+        );
+        assert_eq!(
+            stats.delta,
+            Some(PresentDeltaStats {
+                pairs: 3,
+                latest: Some(0.5),
+                p50: 2.0,
+                p95: 3.0,
+                max: 3.0,
+            })
+        );
         let short = present_pacing_stats(&history, 2).unwrap();
         assert_eq!(short.samples, 2);
         assert_eq!(short.delta.unwrap().p95, 0.5);
@@ -2446,14 +2524,25 @@ mod tests {
                     },
                 );
                 full.textures_delta.clear();
-                let visible: Vec<_> = full.shapes.iter().filter_map(|shape| {
-                    let egui::epaint::Shape::Text(text) = &shape.shape else { return None };
-                    let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
-                    shape.clip_rect.contains_rect(rect).then_some(text.galley.job.text.as_str())
-                }).collect();
+                let visible: Vec<_> = full
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| {
+                        let egui::epaint::Shape::Text(text) = &shape.shape else {
+                            return None;
+                        };
+                        let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                        shape
+                            .clip_rect
+                            .contains_rect(rect)
+                            .then_some(text.galley.job.text.as_str())
+                    })
+                    .collect();
                 for label in ["Present p50", "p99", "Δ соседних", "p95 3.00"] {
-                    assert!(visible.iter().any(|text| text.contains(label)),
-                        "float={floating} {size:?}: invisible {label}: {visible:?}");
+                    assert!(
+                        visible.iter().any(|text| text.contains(label)),
+                        "float={floating} {size:?}: invisible {label}: {visible:?}"
+                    );
                 }
             }
         }
@@ -2649,7 +2738,10 @@ mod tests {
         let rt_start = stages_start + topo.passes.len() * 2;
         let cloth_start = rt_start + RT_DETAIL_COLUMNS.len();
         assert_eq!(&header[rt_start..cloth_start], &RT_DETAIL_COLUMNS);
-        assert_eq!(&header[cloth_start..cloth_start + CLOTH_DETAIL_COLUMNS.len()], &CLOTH_DETAIL_COLUMNS);
+        assert_eq!(
+            &header[cloth_start..cloth_start + CLOTH_DETAIL_COLUMNS.len()],
+            &CLOTH_DETAIL_COLUMNS
+        );
         assert_eq!(lines.len(), 3, "заголовок + два сэмпла");
         let first: Vec<&str> = lines[1].split(';').collect();
         assert_eq!(first.len(), header.len(), "строка уже заголовка");
@@ -2669,7 +2761,10 @@ mod tests {
         let layout_start = header.len() - ui_layout::COLUMNS.len();
         let acquire_start = layout_start - VULKAN_ACQUIRE_COLUMNS.len();
         assert_eq!(header[acquire_start - 1], "encoder_range_7_finish_ms");
-        assert_eq!(&header[acquire_start..layout_start], &VULKAN_ACQUIRE_COLUMNS);
+        assert_eq!(
+            &header[acquire_start..layout_start],
+            &VULKAN_ACQUIRE_COLUMNS
+        );
         assert_eq!(&header[layout_start..], ui_layout::COLUMNS);
         assert!(first[layout_start..].iter().all(|cell| cell.is_empty()));
         let field = |name| first[header.iter().position(|&n| n == name).unwrap()];
@@ -2697,8 +2792,10 @@ mod tests {
         let ctx = egui::Context::default();
         run_panel(&ctx, &mut session, false);
         let labels = run_panel(&ctx, &mut session, false);
-        assert!(labels.iter().any(|label| label == "Таблица кадров"),
-            "frame table entry missing in the actual profiler toolbar");
+        assert!(
+            labels.iter().any(|label| label == "Таблица кадров"),
+            "frame table entry missing in the actual profiler toolbar"
+        );
     }
     /// E2E выбора кадра: клик по области графика «Структура кадра» выбирает
     /// кадр под курсором, повторный клик туда же снимает выбор (тогл).

@@ -212,15 +212,15 @@ fn ssrtgi_hybrid_gpu_publication_history_and_abort() {
     assert_eq!(probe.words(&d, &q), [0., 2.]);
     // Disabling only Ambient Cube must not remove Hybrid rays. Deactivation is
     // real immediately even when the clean fragment specialization is compiling.
-    s.ssrtgi.ambient_cube=false;
-    frame(&mut r,&s);
+    s.ssrtgi.ambient_cube = false;
+    frame(&mut r, &s);
     assert!(!r.ssrtgi_hybrid_status().ambient_cube);
-    assert_eq!(probe.words(&d,&q),[1.,0.]);
-    frame(&mut r,&s);
-    assert_eq!(probe.words(&d,&q),[0.,0.]);
-    s.ssrtgi.ambient_cube=true;
-    frame(&mut r,&s);
-    assert_eq!(probe.words(&d,&q),[1.,2.]);
+    assert_eq!(probe.words(&d, &q), [1., 0.]);
+    frame(&mut r, &s);
+    assert_eq!(probe.words(&d, &q), [0., 0.]);
+    s.ssrtgi.ambient_cube = true;
+    frame(&mut r, &s);
+    assert_eq!(probe.words(&d, &q), [1., 2.]);
     set(Key::SsrtgiHybrid, false);
     frame(&mut r, &s);
     assert_eq!(probe.words(&d, &q), [1., 3.]);

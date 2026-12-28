@@ -49,6 +49,7 @@ mod dock_panes;
 pub(crate) use dock_panes::DockPane;
 pub(crate) use dock_workspace::request_focus as focus_dock_pane;
 mod dock_workspace;
+pub(crate) mod fog_editor;
 pub(crate) mod fonts;
 mod frame;
 mod gizmo;
@@ -59,6 +60,7 @@ pub mod navmesh_overlay;
 pub mod probe_overlay;
 mod project_window;
 mod runtime_settings_ui;
+pub(crate) mod save_prompt;
 mod scatter_window;
 mod scene_io;
 mod scenes;
@@ -72,10 +74,8 @@ pub(crate) mod spawn;
 mod spline_overlay;
 mod tessellation;
 pub(crate) mod undo;
-pub(crate) mod fog_editor;
 pub mod vehicle_debug_overlay;
 mod widgets;
-pub(crate) mod save_prompt;
 pub(crate) mod windows;
 
 pub use brush::{BrushMode, BrushSettings, Tool};
@@ -253,7 +253,8 @@ pub fn test_session() -> EditorSession {
         active_scene: 0,
         next_scene_handle: 1,
         scene_registry_generation: 0,
-        fog_bake_jobs:Default::default(), fog_tools:Default::default(),
+        fog_bake_jobs: Default::default(),
+        fog_tools: Default::default(),
         pending_guard: None,
         quit_confirmed: false,
         recent_scenes: Vec::new(),
@@ -306,8 +307,8 @@ pub fn test_session() -> EditorSession {
         grass: Default::default(),
         scatter_selected: Vec::new(),
         scatter_search: String::new(),
-        selected_scatter_field:None,
-        scatter_staged_meshes:Default::default(),
+        selected_scatter_field: None,
+        scatter_staged_meshes: Default::default(),
         grass_world_radius_m: 0.0,
         scatter_window_open: true,
         scatter_window_docked: false,

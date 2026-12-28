@@ -46,16 +46,12 @@ fn cube_parse_bounds_identity_and_revisions() {
         let other = CubeLut::parse(&edited).unwrap();
         assert_ne!(parsed.key(), other.key());
     }
-    assert!(
-        !CubeLut::parse(&fixture(2, 1, false))
-            .unwrap()
-            .is_display_identity()
-    );
-    assert!(
-        !CubeLut::parse(&fixture(2, 0, true))
-            .unwrap()
-            .is_display_identity()
-    );
+    assert!(!CubeLut::parse(&fixture(2, 1, false))
+        .unwrap()
+        .is_display_identity());
+    assert!(!CubeLut::parse(&fixture(2, 0, true))
+        .unwrap()
+        .is_display_identity());
     for bad in [
         "",
         "LUT_1D_SIZE 2",
@@ -110,12 +106,10 @@ fn device(timing: bool) -> (Device, Queue) {
     .unwrap();
     let info = adapter.get_info();
     assert_ne!(info.device_type, DeviceType::Cpu);
-    assert!(
-        adapter
-            .get_texture_format_features(TextureFormat::Rgba16Float)
-            .flags
-            .contains(TextureFormatFeatureFlags::FILTERABLE)
-    );
+    assert!(adapter
+        .get_texture_format_features(TextureFormat::Rgba16Float)
+        .flags
+        .contains(TextureFormatFeatureFlags::FILTERABLE));
     eprintln!(
         "hardware_gpu=true backend={:?} adapter={} driver={}",
         info.backend, info.name, info.driver_info

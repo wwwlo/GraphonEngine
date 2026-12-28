@@ -1,7 +1,7 @@
 //! Lazily constructed per RenderTargets generation. All sampling is at the producer
 //! boundary: later sorted draws may overwrite SceneColor; particles may change depth.
 use super::{
-    RenderTargets, frame_init::fullscreen_vertex_state, ldr_format_of, rt_texture, shader,
+    frame_init::fullscreen_vertex_state, ldr_format_of, rt_texture, shader, RenderTargets,
 };
 use crate::DebugView;
 use wgpu::*;
@@ -74,7 +74,7 @@ fn draw(
     draw: Option<(&RenderPipeline, &BindGroup, u32)>,
     label: &'static str,
 ) {
-    draw_gated(encoder,target,load,draw,label,None);
+    draw_gated(encoder, target, load, draw, label, None);
 }
 
 fn draw_gated(
@@ -83,7 +83,7 @@ fn draw_gated(
     load: LoadOp<Color>,
     draw: Option<(&RenderPipeline, &BindGroup, u32)>,
     label: &'static str,
-    gate: Option<(&Buffer,u64)>,
+    gate: Option<(&Buffer, u64)>,
 ) {
     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some(label),
@@ -101,7 +101,11 @@ fn draw_gated(
     if let Some((pipe, inputs, kind)) = draw {
         pass.set_pipeline(pipe);
         pass.set_bind_group(0, inputs, &[]);
-        if let Some((b,off))=gate {pass.draw_indirect(b,off)} else {pass.draw(0..3, kind..kind+1)}
+        if let Some((b, off)) = gate {
+            pass.draw_indirect(b, off)
+        } else {
+            pass.draw(0..3, kind..kind + 1)
+        }
     }
 }
 
@@ -133,10 +137,10 @@ impl TransparencyDebug {
         let scene = inputs(&rt.scene_color_mips[0]);
         let resolved = inputs(&rt.fogged);
         let coverage = inputs(&rt.transparent_motion.view);
-        let paths=["fs_path_hybrid","fs_path_overflow"].map(|entry| {
-            let pipe=pipeline(device,&module,entry,ldr_format_of(format),None);
-            let bind=group(device,&pipe,&[(0,&rt.transparent_motion.view)]);
-            (pipe,bind)
+        let paths = ["fs_path_hybrid", "fs_path_overflow"].map(|entry| {
+            let pipe = pipeline(device, &module, entry, ldr_format_of(format), None);
+            let bind = group(device, &pipe, &[(0, &rt.transparent_motion.view)]);
+            (pipe, bind)
         });
         Self {
             paths,
@@ -203,23 +207,39 @@ impl TransparencyDebug {
             );
         }
     }
-    pub(crate) fn add_layer(&self, encoder: &mut CommandEncoder,gate:Option<(&Buffer,u64)>) {
+    pub(crate) fn add_layer(&self, encoder: &mut CommandEncoder, gate: Option<(&Buffer, u64)>) {
         if let Some(d) = &self.delta {
             draw_gated(
                 encoder,
                 &d.view,
                 LoadOp::Load,
                 Some((&d.add, &d.pair, 0)),
-                "accumulate refractive layer change",gate,
+                "accumulate refractive layer change",
+                gate,
             );
         }
     }
 
-    pub(crate) fn capture_gpu_path(&self,encoder:&mut CommandEncoder,rt:&RenderTargets,b:&super::hybrid_kbuffer::HybridKBuffer) {
-        for (i,rank) in [Some(b.layers-1),None].into_iter().enumerate() {
-            let (pipe,g)=&self.paths[i];
-            draw_gated(encoder,&rt.intermediate,if i==0 { LoadOp::Clear(Color::BLACK) } else { LoadOp::Load },
-                Some((pipe,g,0)),"current-frame GPU transparency path",Some((&b.indirect,b.fullscreen_offset(rank))));
+    pub(crate) fn capture_gpu_path(
+        &self,
+        encoder: &mut CommandEncoder,
+        rt: &RenderTargets,
+        b: &super::hybrid_kbuffer::HybridKBuffer,
+    ) {
+        for (i, rank) in [Some(b.layers - 1), None].into_iter().enumerate() {
+            let (pipe, g) = &self.paths[i];
+            draw_gated(
+                encoder,
+                &rt.intermediate,
+                if i == 0 {
+                    LoadOp::Clear(Color::BLACK)
+                } else {
+                    LoadOp::Load
+                },
+                Some((pipe, g, 0)),
+                "current-frame GPU transparency path",
+                Some((&b.indirect, b.fullscreen_offset(rank))),
+            );
         }
     }
 

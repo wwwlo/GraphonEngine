@@ -164,7 +164,9 @@ impl Browser {
         if !virtual_location(rel) {
             let mut ancestor = rel;
             while !ancestor.is_empty() {
-                if self.expanded.insert(ancestor.to_string()) { self.tree_rows = None; }
+                if self.expanded.insert(ancestor.to_string()) {
+                    self.tree_rows = None;
+                }
                 ancestor = parent_of(ancestor);
             }
         }

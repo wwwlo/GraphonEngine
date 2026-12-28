@@ -155,7 +155,11 @@ fn ycocg_hdr_chroma_edges_motion_and_reset_gpu() {
                 // Alternating saturated colours at the finest spacing; last row is
                 // nearly black, and the final corner deliberately has no receiver.
                 let rgb: [u16; 3] = if stochastic {
-                    if (x+y+frame as u32)%2 == 0 { [0x4400,0,0] } else { [0,0,0x4400] }
+                    if (x + y + frame as u32) % 2 == 0 {
+                        [0x4400, 0, 0]
+                    } else {
+                        [0, 0, 0x4400]
+                    }
                 } else if y == h - 1 {
                     [0x1c00, 0x1800, 0x1400]
                 } else if (x == 7 || x % 4 == 1) ^ (frame >= 2) {
@@ -165,10 +169,26 @@ fn ycocg_hdr_chroma_edges_motion_and_reset_gpu() {
                 } else {
                     [0x4400, 0, 0]
                 };
-                let material = if stochastic {0} else if y == h - 1 {3} else if rgb[1] != 0 {2} else if rgb[0] != 0 {1} else {0};
-                identity.extend((base_mask+(material<<16)).to_le_bytes());
+                let material = if stochastic {
+                    0
+                } else if y == h - 1 {
+                    3
+                } else if rgb[1] != 0 {
+                    2
+                } else if rgb[0] != 0 {
+                    1
+                } else {
+                    0
+                };
+                identity.extend((base_mask + (material << 16)).to_le_bytes());
                 let valid = x != w - 1 || y != h - 1;
-                expected.push(if !valid { [0;3] } else if stochastic { [0x4000,0,0x4000] } else { rgb });
+                expected.push(if !valid {
+                    [0; 3]
+                } else if stochastic {
+                    [0x4000, 0, 0x4000]
+                } else {
+                    rgb
+                });
                 for v in [rgb[0], rgb[1], rgb[2], if valid { 0x3c00 } else { 0 }] {
                     pixels.extend(v.to_le_bytes());
                 }
@@ -223,7 +243,9 @@ fn ycocg_hdr_chroma_edges_motion_and_reset_gpu() {
                 });
                 for c in 0..3 {
                     // Odd-size final cells legitimately contain fewer stochastic samples.
-                    if stochastic && (x >= w-2 || y >= h-2) {continue;}
+                    if stochastic && (x >= w - 2 || y >= h - 2) {
+                        continue;
+                    }
                     // Dark multi-channel edge escapes use five chroma bits.
                     let e = expected[i][c];
                     let tol = if y == h - 1 && e != 0 { 160 } else { 2 };
@@ -237,9 +259,9 @@ fn ycocg_hdr_chroma_edges_motion_and_reset_gpu() {
                     0
                 } else if stochastic {
                     // The single-ray red/blue noise is not a geometry edge. Confidence reaches 32.
-                    let mass = ((frame-6) as u16).min(32);
-                    let exponent = 15-mass.leading_zeros() as u16;
-                    ((exponent+15)<<10) | ((mass-(1<<exponent))<<(10-exponent))
+                    let mass = ((frame - 6) as u16).min(32);
+                    let exponent = 15 - mass.leading_zeros() as u16;
+                    ((exponent + 15) << 10) | ((mass - (1 << exponent)) << (10 - exponent))
                 } else if frame == 1 {
                     0x4000
                 } else {

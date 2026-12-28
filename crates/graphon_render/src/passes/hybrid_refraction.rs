@@ -1,10 +1,10 @@
 //! Same-frame GPU choice: exactly one path can submit non-empty draws.
 use super::{bind_graph_geometry, draw_sorted_layered, snapshot_previous_transparent_layers};
 use crate::{
-    DebugView,
     mesh::MeshId,
     resources::{self, FrameResources, GraphDraw},
     stage::FrameContext,
+    DebugView,
 };
 use wgpu::*;
 

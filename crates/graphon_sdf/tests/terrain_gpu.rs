@@ -47,7 +47,7 @@ struct A {
     data: [f32; 4],
     flags: [f32; 4],
     n: [f32; 4],
-    extra:[f32;4],
+    extra: [f32; 4],
 }
 fn make_q(p: Vec3, o: Vec3, d: Vec3) -> Q {
     Q {
@@ -573,7 +573,7 @@ fn hardware_resolved_scene_triangle_oracle() {
                     .map(|h| (j, h))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1));
-        assert_eq!(r.extra[1]>0.,best.is_some(),"any-hit {i}");
+        assert_eq!(r.extra[1] > 0., best.is_some(), "any-hit {i}");
         let mut dotn = 1f64;
         if let Some((j, t)) = best {
             max_ray = max_ray.max((t - r.data[2] as f64).abs());
@@ -630,18 +630,42 @@ fn hardware_resolved_scene_triangle_oracle() {
     }
     println!("resolved GPU oracle 14 owners / {} tris: queries={} ordinary={ordinary} shell={ambiguous} ray_misses={nohit} positive_safe_steps={num_safe}; max_distance_m={max_dist:.9}, max_t_m={max_ray:.9}, min_normal_dot={min_dot:.8}",tris.len(),qs.len());
 }
-#[path="support/terrain_shelf.rs"] mod terrain_shelf;
+#[path = "support/terrain_shelf.rs"]
+mod terrain_shelf;
 #[test]
-#[ignore="real Vulkan GPU; cached-donor eligibility"]
-fn hardware_closed_shelf_rejects_bad_donor_not_hole(){
-    let i=TerrainInput{owner:1,identity:"cliff#shelf",revision:1,transform:Mat4::IDENTITY,positions:&terrain_shelf::V,indices:&terrain_shelf::I};
-    let f=TerrainField::bake(&[i],TerrainConfig::testing()).unwrap();
-    let inside=Vec3::new(1.7,1.875,2.1);let mut a=make_q(inside,inside,Vec3::Y);a.ro[3]=0.125-0.0001;
-    let above=Vec3::new(1.7,2.125,2.1);let b=make_q(above,above,Vec3::Y);
-    let hole=Vec3::new(3.4,1.875,2.1);let c=make_q(hole,hole,Vec3::Y);
-    let gpu=Gpu::new();let out=gpu.run(&f,&[a,b,c]);
-    let r=out[0];assert_eq!(r.data[1],2.);assert_eq!(r.flags[0],0.);assert_eq!(r.flags[2],0.);
-    assert!(r.data[2]<0.);assert_eq!(r.extra[0],1.,"a truncated receiver segment alone can't protect this probe");
-    for r in &out[1..]{assert_eq!(r.extra[0],0.);assert_eq!(r.extra[1],0.);assert!(r.data[2]<0.);}
+#[ignore = "real Vulkan GPU; cached-donor eligibility"]
+fn hardware_closed_shelf_rejects_bad_donor_not_hole() {
+    let i = TerrainInput {
+        owner: 1,
+        identity: "cliff#shelf",
+        revision: 1,
+        transform: Mat4::IDENTITY,
+        positions: &terrain_shelf::V,
+        indices: &terrain_shelf::I,
+    };
+    let f = TerrainField::bake(&[i], TerrainConfig::testing()).unwrap();
+    let inside = Vec3::new(1.7, 1.875, 2.1);
+    let mut a = make_q(inside, inside, Vec3::Y);
+    a.ro[3] = 0.125 - 0.0001;
+    let above = Vec3::new(1.7, 2.125, 2.1);
+    let b = make_q(above, above, Vec3::Y);
+    let hole = Vec3::new(3.4, 1.875, 2.1);
+    let c = make_q(hole, hole, Vec3::Y);
+    let gpu = Gpu::new();
+    let out = gpu.run(&f, &[a, b, c]);
+    let r = out[0];
+    assert_eq!(r.data[1], 2.);
+    assert_eq!(r.flags[0], 0.);
+    assert_eq!(r.flags[2], 0.);
+    assert!(r.data[2] < 0.);
+    assert_eq!(
+        r.extra[0], 1.,
+        "a truncated receiver segment alone can't protect this probe"
+    );
+    for r in &out[1..] {
+        assert_eq!(r.extra[0], 0.);
+        assert_eq!(r.extra[1], 0.);
+        assert!(r.data[2] < 0.);
+    }
     println!("closed shelf interior unknown: near=0 signedInside=0 truncatedHit=0 reuseRejected=1; above/hole eligible, no false shadows");
 }

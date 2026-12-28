@@ -45,17 +45,25 @@ fn project(eye: Vec3, sun: Vec3, wind: Vec2, translate: bool) -> Projection {
         // Stay near the receiver even after hours of advection. A snapped step
         // along a parallel solar ray changes no planar ray; for the curved
         // interval its origin remains within half a texel of the receiver.
-        axis: if translate { snap(sun.dot(p)) } else { sun.dot(eye) },
+        axis: if translate {
+            snap(sun.dot(p))
+        } else {
+            sun.dot(eye)
+        },
         bake_wind: wind - drift,
     }
 }
 
 fn coordinates(s: &RenderSnapshot, a: AtmosphereSnapshot) -> (Vec3, Projection) {
     let c = a.clouds;
-    let sun = s.sun.map_or(Vec3::Y, |l| l.dir_to_light.normalize_or(Vec3::Y));
+    let sun = s
+        .sun
+        .map_or(Vec3::Y, |l| l.dir_to_light.normalize_or(Vec3::Y));
     let wind = if matches!(c.mode, CloudMode::Dynamic2D | CloudMode::Volumetric) {
         Vec2::from_array(c.wind_mps) * s.time_s
-    } else { Vec2::ZERO };
+    } else {
+        Vec2::ZERO
+    };
     // A sub-texel high-frequency signal can alias when translated through an
     // existing bilinear shadow map. Keep the original per-frame integration.
     let map_smooth = super::super::cloud_thickness::identity(s).is_none_or(|(_, w, h)| {
@@ -69,7 +77,9 @@ impl ShadowKey {
     pub(super) fn plan(s: &RenderSnapshot) -> Option<(Self, [f32; 2])> {
         let a = s.sky_source.atmosphere()?;
         let c = a.clouds;
-        if c.coverage <= 0. || c.density <= 0. { return None; }
+        if c.coverage <= 0. || c.density <= 0. {
+            return None;
+        }
         let kind = match c.mode {
             CloudMode::Off => return None,
             CloudMode::Static => 1.,
@@ -78,14 +88,31 @@ impl ShadowKey {
         };
         let (sun, p) = coordinates(s, a);
         let mask = super::super::cloud_thickness::identity(s);
-        let scale = if mask.is_some() { c.thickness_map_scale_m } else { 0. };
-        Some((Self { uniform: [
-            [c.coverage, c.density, c.base_m, c.thickness_m],
-            [c.scale_m, (c.seed & 0x00ff_ffff) as f32, p.bake_wind.x, p.bake_wind.y],
-            [a.sea_level_m, kind, scale, 0.],
-            [p.snapped_uv[0], p.snapped_uv[1], p.axis, 0.],
-            sun.extend(0.).to_array(),
-        ], scene: s.scene_serial, mask, full_seed: c.seed }, p.world_uv))
+        let scale = if mask.is_some() {
+            c.thickness_map_scale_m
+        } else {
+            0.
+        };
+        Some((
+            Self {
+                uniform: [
+                    [c.coverage, c.density, c.base_m, c.thickness_m],
+                    [
+                        c.scale_m,
+                        (c.seed & 0x00ff_ffff) as f32,
+                        p.bake_wind.x,
+                        p.bake_wind.y,
+                    ],
+                    [a.sea_level_m, kind, scale, 0.],
+                    [p.snapped_uv[0], p.snapped_uv[1], p.axis, 0.],
+                    sun.extend(0.).to_array(),
+                ],
+                scene: s.scene_serial,
+                mask,
+                full_seed: c.seed,
+            },
+            p.world_uv,
+        ))
     }
 }
 

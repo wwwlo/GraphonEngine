@@ -66,9 +66,15 @@ pub(crate) fn gi_sh_scene_key(snapshot: &RenderSnapshot) -> u64 {
 /// The actual prepared RT geometry/material key and dynamic deformation are checked by the caller.
 pub(crate) fn transport_scene_key(s: &RenderSnapshot) -> u64 {
     let mut k = gi_sh_scene_key(s);
-    for v in [s.meshes.gpu_change_sequence(), s.textures.gpu_change_sequence(),
-        s.textures_data.gpu_change_sequence(), s.scene_asset_shader_revision,
-        s.scene_asset_material_revision, s.shadows_enabled as u64, s.normals_mode as u64] {
+    for v in [
+        s.meshes.gpu_change_sequence(),
+        s.textures.gpu_change_sequence(),
+        s.textures_data.gpu_change_sequence(),
+        s.scene_asset_shader_revision,
+        s.scene_asset_material_revision,
+        s.shadows_enabled as u64,
+        s.normals_mode as u64,
+    ] {
         k = (k ^ v).wrapping_mul(0x100000001b3);
     }
     for l in &s.lights {
@@ -81,14 +87,17 @@ pub(crate) fn transport_scene_key(s: &RenderSnapshot) -> u64 {
 /// World transport inputs only: camera pose/projection, RGB vs YCoCg, near
 /// blending, screen-space ray quality and cache residency do not relight probes.
 /// Authoritative terrain/source publication separately invalidates the epoch.
-pub(crate) fn ambient_hybrid_transport_key(s:&RenderSnapshot,proxy:u64)->u64 {
-    use std::hash::{Hash,Hasher};
-    let mut h=std::collections::hash_map::DefaultHasher::new();
+pub(crate) fn ambient_hybrid_transport_key(s: &RenderSnapshot, proxy: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
     proxy.hash(&mut h);
     s.scene_serial.hash(&mut h);
     s.ssrtgi.sanitized().fallback_limit().to_bits().hash(&mut h);
     s.sun.is_some().hash(&mut h);
-    if let Some(sun)=&s.sun {
+    if s.celestial.automatic {
+        s.celestial.discontinuity.hash(&mut h);
+    }
+    if let Some(sun) = s.sun.filter(|_| !s.celestial.automatic) {
         sun.dir_to_light.to_array().map(f32::to_bits).hash(&mut h);
         sun.color.to_array().map(f32::to_bits).hash(&mut h);
         sun.intensity.to_bits().hash(&mut h);
@@ -98,7 +107,7 @@ pub(crate) fn ambient_hybrid_transport_key(s:&RenderSnapshot,proxy:u64)->u64 {
         l.color.to_array().map(f32::to_bits).hash(&mut h);
         l.radius.to_bits().hash(&mut h);
         l.spot.is_some().hash(&mut h);
-        if let Some(spot)=&l.spot {
+        if let Some(spot) = &l.spot {
             spot.dir.to_array().map(f32::to_bits).hash(&mut h);
             spot.angle_deg.to_bits().hash(&mut h);
             spot.softness.to_bits().hash(&mut h);
@@ -138,9 +147,12 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
     mix(&mut h, quality.trace_distance.to_bits() as u64);
     if !reproject && snapshot.ssrtgi_rgb_active() {
         for revision in [
-            snapshot.meshes.gpu_change_sequence(), snapshot.textures.gpu_change_sequence(),
-            snapshot.textures_data.gpu_change_sequence(), snapshot.scene_asset_shader_revision,
-            snapshot.scene_asset_material_revision, snapshot.shadows_enabled as u64,
+            snapshot.meshes.gpu_change_sequence(),
+            snapshot.textures.gpu_change_sequence(),
+            snapshot.textures_data.gpu_change_sequence(),
+            snapshot.scene_asset_shader_revision,
+            snapshot.scene_asset_material_revision,
+            snapshot.shadows_enabled as u64,
             snapshot.normals_mode as u64,
         ] {
             mix(&mut h, revision);
@@ -154,7 +166,11 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
             rgb.refinement_steps,
             snapshot.world_cascade_active() as u32,
             snapshot.ambient_cube_active() as u32,
-            if snapshot.ambient_cube_active() { rgb.ambient_cube_near.to_bits() } else { 0 },
+            if snapshot.ambient_cube_active() {
+                rgb.ambient_cube_near.to_bits()
+            } else {
+                0
+            },
             rgb.screen_distance.to_bits(),
             rgb.surface_thickness.to_bits(),
             rgb.fallback_limit().to_bits(),
@@ -169,11 +185,16 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
     }
     mix(&mut h, snapshot.probe_gi as u64);
     // Ambient and environment changes affect the scene radiance sampled by GI.
-    mix3(&mut h, snapshot.ambient_sky);
-    mix3(&mut h, snapshot.ambient_ground);
+    if snapshot.celestial.automatic {
+        // History integrates smooth day/night; a seek/configuration cut does not.
+        mix(&mut h, snapshot.celestial.discontinuity);
+    } else {
+        mix3(&mut h, snapshot.ambient_sky);
+        mix3(&mut h, snapshot.ambient_ground);
+    }
     mix(&mut h, snapshot.sky_source.hdri().map_or(0, |env| env.key));
     mix(&mut h, snapshot.sky_env_intensity.to_bits() as u64);
-    if let Some(sun) = &snapshot.sun {
+    if let Some(sun) = snapshot.sun.filter(|_| !snapshot.celestial.automatic) {
         mix3(&mut h, sun.dir_to_light);
         mix3(&mut h, sun.color);
         mix(&mut h, sun.intensity.to_bits() as u64);
@@ -236,11 +257,17 @@ pub(crate) fn fog_scene_key(snapshot: &RenderSnapshot, internal_size: (u32, u32)
     }
     mix(&mut h, snapshot.scene_version);
     mix(&mut h, snapshot.fog_enabled as u64);
+    if snapshot.celestial.automatic {
+        mix(&mut h, snapshot.celestial.discontinuity);
+    }
     mix(&mut h, snapshot.shadows_enabled as u64);
     let fog = &snapshot.fog;
     mix(&mut h, fog.density.to_bits() as u64);
     mix(&mut h, fog.height_falloff.to_bits() as u64);
-    mix(&mut h, crate::snapshot::fog_anisotropy(fog.anisotropy).to_bits() as u64);
+    mix(
+        &mut h,
+        crate::snapshot::fog_anisotropy(fog.anisotropy).to_bits() as u64,
+    );
     for w in fog.wind {
         mix(&mut h, w.to_bits() as u64);
     }
@@ -250,19 +277,33 @@ pub(crate) fn fog_scene_key(snapshot: &RenderSnapshot, internal_size: (u32, u32)
     mix(&mut h, snapshot.local_fog_enabled as u64);
     mix(&mut h, fog.base_height.to_bits() as u64);
     mix3(&mut h, fog.tint);
-    mix(&mut h,snapshot.fog_noise.as_ref().map_or(0,|n|n.key));
+    mix(&mut h, snapshot.fog_noise.as_ref().map_or(0, |n| n.key));
     for m in &snapshot.fog_media {
-        mix(&mut h,m.id);mix3(&mut h,m.tint);
-        for f in m.world_to_uvw.to_cols_array().into_iter().chain([m.density,m.edge,m.noise_strength]){
-            mix(&mut h,f.to_bits() as u64);
+        mix(&mut h, m.id);
+        mix3(&mut h, m.tint);
+        for f in
+            m.world_to_uvw
+                .to_cols_array()
+                .into_iter()
+                .chain([m.density, m.edge, m.noise_strength])
+        {
+            mix(&mut h, f.to_bits() as u64);
         }
-        if let Some(f)=&m.field{
-            mix(&mut h,f.uid);mix(&mut h,f.revision);mix(&mut h,f.format as u64);
-            for n in f.size {mix(&mut h,n as u64);}
-            mix(&mut h,f.scale.to_bits() as u64);
+        if let Some(f) = &m.field {
+            mix(&mut h, f.uid);
+            mix(&mut h, f.revision);
+            mix(&mut h, f.format as u64);
+            for n in f.size {
+                mix(&mut h, n as u64);
+            }
+            mix(&mut h, f.scale.to_bits() as u64);
         }
     }
-    for b in fog.bands.iter().filter(|b|b.kind==crate::snapshot::FogBandKind::Layer) {
+    for b in fog
+        .bands
+        .iter()
+        .filter(|b| b.kind == crate::snapshot::FogBandKind::Layer)
+    {
         mix(&mut h, b.density.to_bits() as u64);
         mix(&mut h, b.level.to_bits() as u64);
         mix(&mut h, b.softness.to_bits() as u64);
@@ -273,7 +314,7 @@ pub(crate) fn fog_scene_key(snapshot: &RenderSnapshot, internal_size: (u32, u32)
         mix3(&mut h, fv.tint);
         mix(&mut h, fv.density.to_bits() as u64);
     }
-    if let Some(sun) = &snapshot.sun {
+    if let Some(sun) = snapshot.sun.filter(|_| !snapshot.celestial.automatic) {
         mix3(&mut h, sun.dir_to_light);
         mix3(&mut h, sun.color);
         mix(&mut h, sun.intensity.to_bits() as u64);

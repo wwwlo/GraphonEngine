@@ -537,16 +537,38 @@ pub(crate) fn entry_tiles(
     previews: &PreviewStore,
     e: &AssetEntry,
 ) {
-    entry_ui(ui, world, session, previews, &AssetCell { entry: e, table_row: None });
+    entry_ui(
+        ui,
+        world,
+        session,
+        previews,
+        &AssetCell {
+            entry: e,
+            table_row: None,
+        },
+    );
 }
 
 /// A table name cell reuses the same asset-specific interactions as a tile.
 /// Its metadata half already registered a hit target inside the scroll area.
 pub(super) fn table_entry(
-    ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession,
-    previews: &PreviewStore, entry: &AssetEntry, response: &egui::Response,
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+    entry: &AssetEntry,
+    response: &egui::Response,
 ) {
-    entry_ui(ui, world, session, previews, &AssetCell { entry, table_row: Some(response) });
+    entry_ui(
+        ui,
+        world,
+        session,
+        previews,
+        &AssetCell {
+            entry,
+            table_row: Some(response),
+        },
+    );
 }
 
 struct AssetCell<'a> {
@@ -556,24 +578,44 @@ struct AssetCell<'a> {
 
 impl std::ops::Deref for AssetCell<'_> {
     type Target = AssetEntry;
-    fn deref(&self) -> &AssetEntry { self.entry }
+    fn deref(&self) -> &AssetEntry {
+        self.entry
+    }
 }
 
 impl AssetCell<'_> {
-    fn frame(&self, ui: &mut egui::Ui, session: &mut EditorSession, label: &str,
-             paint: impl FnOnce(&egui::Painter, Rect)) -> egui::Response {
+    fn frame(
+        &self,
+        ui: &mut egui::Ui,
+        session: &mut EditorSession,
+        label: &str,
+        paint: impl FnOnce(&egui::Painter, Rect),
+    ) -> egui::Response {
         if let Some(row) = self.table_row {
             details_table::paint_name(ui, self.kind, label);
             row.clone().on_hover_text(&self.rel)
         } else {
-            tile_frame(ui, session, self.kind, (self.size, self.modified),
-                       &self.rel, label, self.rel.clone(), paint)
+            tile_frame(
+                ui,
+                session,
+                self.kind,
+                (self.size, self.modified),
+                &self.rel,
+                label,
+                self.rel.clone(),
+                paint,
+            )
         }
     }
 }
 
-fn entry_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession,
-            previews: &PreviewStore, e: &AssetCell<'_>) {
+fn entry_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+    e: &AssetCell<'_>,
+) {
     match e.kind {
         // Исходник шейдера (SG14b/SG16): двойной клик — «Импорт как граф»;
         // драг — назначить выделенному рукописным материалом. Ошибки
@@ -592,9 +634,10 @@ fn entry_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession,
         AssetKind::NlaComposition => nla_tile(ui, world, session, e),
         AssetKind::AnimMachine => machine_tile(ui, world, session, e),
         AssetKind::Sequence => sequence_tile(ui, world, session, e),
-        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider | AssetKind::ColorLut => {
-            data_asset_tile(ui, world, session, e)
-        }
+        AssetKind::DeformableAsset
+        | AssetKind::DeformableMaterial
+        | AssetKind::SdfCollider
+        | AssetKind::ColorLut => data_asset_tile(ui, world, session, e),
         AssetKind::Folder => folder_tile(ui, world, session, e),
         AssetKind::Mesh => mesh_entry_tiles(ui, world, session, previews, e),
         AssetKind::Texture => texture_tile(ui, world, session, e),
@@ -652,11 +695,9 @@ fn shader_code_tile(
     e: &AssetCell<'_>,
 ) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_graph_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_graph_big(p, r);
+    });
     if resp.double_clicked() {
         import_wgsl_as_graph(world, session, &rel);
         ui.ctx().request_repaint();
@@ -672,11 +713,9 @@ fn shader_function_tile(
     e: &AssetCell<'_>,
 ) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_graph_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_graph_big(p, r);
+    });
     if resp.double_clicked() {
         session.shader_editing = Some(rel.clone());
         // Как у .gsg: окно редактора обязано ОТКРЫТЬСЯ — иначе при
@@ -688,13 +727,16 @@ fn shader_function_tile(
 }
 
 /// Кривая/градиент (.gecv): двойной клик — редактор кривой.
-fn curve_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetCell<'_>) {
+fn curve_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    e: &AssetCell<'_>,
+) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_curve_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_curve_big(p, r);
+    });
     if resp.double_clicked() {
         session.curve_editing = Some(rel.clone());
         // Как у .gsg: окно обязано ОТКРЫТЬСЯ — иначе при закрытом
@@ -713,11 +755,9 @@ fn input_map_tile(
     e: &AssetCell<'_>,
 ) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_input_map_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_input_map_big(p, r);
+    });
     if resp.double_clicked() {
         session.input_window_open = true;
         crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Input);
@@ -726,13 +766,16 @@ fn input_map_tile(
 }
 
 /// Навмеш (.genav): двойной клик — окно «Навмеш».
-fn navmesh_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetCell<'_>) {
+fn navmesh_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    e: &AssetCell<'_>,
+) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_navmesh_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_navmesh_big(p, r);
+    });
     if resp.double_clicked() {
         session.navmesh_window_open = true;
         crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Navmesh);
@@ -743,11 +786,9 @@ fn navmesh_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
 /// NLA-композиция (.genla): двойной клик — окно «НЛА».
 fn nla_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetCell<'_>) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_nla_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_nla_big(p, r);
+    });
     if resp.double_clicked() {
         // Как у .gecv: окно обязано ОТКРЫТЬСЯ — иначе при закрытом
         // редакторе двойной клик молча теряется.
@@ -760,13 +801,16 @@ fn nla_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e
 }
 
 /// Анимационная машина (.geam): двойной клик — окно «Анимационная машина».
-fn machine_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetCell<'_>) {
+fn machine_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    e: &AssetCell<'_>,
+) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_machine_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_machine_big(p, r);
+    });
     if resp.double_clicked() {
         // Как у .genla: окно обязано ОТКРЫТЬСЯ — иначе двойной клик
         // при закрытом редакторе молча теряется.
@@ -787,11 +831,9 @@ fn sequence_tile(
     e: &AssetCell<'_>,
 ) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            crate::content_browser::icons::paint_sequence_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        crate::content_browser::icons::paint_sequence_big(p, r);
+    });
     if resp.double_clicked() {
         crate::sequence_editor::request_open_sequence(world, session, rel.clone());
         crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::Sequence);
@@ -801,11 +843,14 @@ fn sequence_tile(
 
 /// Папка: двойной клик — навигация; drop ассета — перенос в соседнюю папку;
 /// контекст-меню — удаление.
-fn folder_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetCell<'_>) {
+fn folder_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    e: &AssetCell<'_>,
+) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| paint_folder_big(p, r),
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| paint_folder_big(p, r));
     folder_drag_source(ui, session, &resp, &rel);
     folder_drop_target(ui, session, &resp, &rel);
     if resp.double_clicked() {
@@ -817,7 +862,12 @@ fn folder_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession
     }
     folder_context_menu(&resp, world, session, &rel);
 }
-fn texture_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetCell<'_>) {
+fn texture_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    e: &AssetCell<'_>,
+) {
     let rel = e.rel.clone();
     let thumb = session
         .browser
@@ -829,12 +879,10 @@ fn texture_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     let aspect = thumb
         .as_ref()
         .map(|t| (t.size()[0] as f32, t.size()[1] as f32));
-    let resp = e.frame(ui, session, &e.name,
-        move |p, r| match (tex_id, aspect) {
-            (Some(id), Some((w, h))) => paint_image(p, r, id, w, h),
-            _ => paint_tex_placeholder(p, r),
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, move |p, r| match (tex_id, aspect) {
+        (Some(id), Some((w, h))) => paint_image(p, r, id, w, h),
+        _ => paint_tex_placeholder(p, r),
+    });
     if resp.double_clicked() {
         let source = std::path::Path::new(ROOT).join(&rel);
         if crate::asset_ids::blue_noise_parameters_of(&source).is_some() {
@@ -866,7 +914,12 @@ fn texture_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
 }
 
 /// Сцена (.ges): активная помечена ●; двойной клик — загрузка.
-fn scene_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetCell<'_>) {
+fn scene_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    e: &AssetCell<'_>,
+) {
     let rel = e.rel.clone();
     // Активная сцена (открыта в редакторе) помечена ● — при
     // мультисценности в папке несколько .ges, активную должно быть
@@ -879,11 +932,9 @@ fn scene_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession,
     } else {
         e.name.clone()
     };
-    let resp = e.frame(ui, session, &label,
-        |p, r| {
-            paint_scene_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &label, |p, r| {
+        paint_scene_big(p, r);
+    });
     if resp.double_clicked() {
         let path = format!("{ROOT}/{rel}");
         session.load_scene_from(world, &path);
@@ -893,13 +944,16 @@ fn scene_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession,
 
 /// Префаб: двойной клик — спавн в центр вида; драг — DnD в вьюпорт
 /// (этап 14b). Точка дропа обрабатывается в drop_payload.
-fn prefab_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetCell<'_>) {
+fn prefab_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    e: &AssetCell<'_>,
+) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_scene_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_scene_big(p, r);
+    });
     if resp.double_clicked() {
         let center = (
             session.browser.win_px.0 * 0.5,
@@ -912,15 +966,18 @@ fn prefab_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession
 }
 
 /// Звук: двойной клик — play/stop превью; драг — спавн эмиттера в вьюпорте.
-fn sound_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetCell<'_>) {
+fn sound_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    e: &AssetCell<'_>,
+) {
     let rel = e.rel.clone();
     // Ключ буфера — как при импорте («assets/sounds/x.wav»).
     let key = format!("{ROOT}/{rel}");
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_sound_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_sound_big(p, r);
+    });
     if resp.double_clicked() {
         session.browser.sound_requests.push(key.clone());
     }
@@ -943,12 +1000,10 @@ fn shader_graph_tile(
         .draws_thumbnails()
         .then(|| shader_graph_thumbnail(ui, world, session, previews, &rel))
         .flatten();
-    let resp = e.frame(ui, session, &e.name,
-        move |p, r| match preview_id {
-            Some((id, w, h)) => paint_image(p, r, id, w, h),
-            None => paint_graph_big(p, r),
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, move |p, r| match preview_id {
+        Some((id, w, h)) => paint_image(p, r, id, w, h),
+        None => paint_graph_big(p, r),
+    });
     // Двойной клик — открыть редактор графа (SG6).
     if resp.double_clicked() {
         session.shader_editing = Some(rel.clone());
@@ -1063,12 +1118,10 @@ fn material_tile(
         .draws_thumbnails()
         .then(|| material_thumbnail(ui, world, session, previews, &rel))
         .flatten();
-    let resp = e.frame(ui, session, &e.name,
-        move |p, r| match preview_id {
-            Some((id, w, h)) => paint_image(p, r, id, w, h),
-            None => paint_graph_big(p, r),
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, move |p, r| match preview_id {
+        Some((id, w, h)) => paint_image(p, r, id, w, h),
+        None => paint_graph_big(p, r),
+    });
     // Двойной клик — редактор материала (SG22i): параметры/
     // текстуры/PBR ассета + «Открыть граф».
     if resp.double_clicked() {
@@ -1141,11 +1194,9 @@ fn decal_material_tile(
     e: &AssetCell<'_>,
 ) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_graph_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_graph_big(p, r);
+    });
     if resp.double_clicked() && session.selected_decal.is_none() {
         log::info!("материал декали «{rel}»: выделите декаль — материал назначится драгом");
     }
@@ -1161,11 +1212,9 @@ fn behavior_graph_tile(
     e: &AssetCell<'_>,
 ) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_behavior_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_behavior_big(p, r);
+    });
     if resp.double_clicked() {
         session.behavior_editing = Some(rel.clone());
         session.behavior_editor_open = true;
@@ -1175,13 +1224,16 @@ fn behavior_graph_tile(
 }
 
 /// Игровой UI (.gui, Этап 2): двойной клик — дизайнер «Интерфейс».
-fn ui_doc_tile(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, e: &AssetCell<'_>) {
+fn ui_doc_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    e: &AssetCell<'_>,
+) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_ui_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_ui_big(p, r);
+    });
     if resp.double_clicked() {
         session.open_ui_doc(&rel);
         crate::editor::focus_dock_pane(ui.ctx(), crate::editor::DockPane::UiEditor);
@@ -1198,11 +1250,9 @@ fn skeleton_tile(
     e: &AssetCell<'_>,
 ) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_sound_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_sound_big(p, r);
+    });
     let resp = if resp.hovered() {
         let info = graphon_render::gem::read_skeleton(&PathBuf::from(ROOT).join(&rel))
             .map(|(s, c)| format!("{} джойнтов, {} клипов", s.num_joints(), c.len()));
@@ -1223,11 +1273,9 @@ fn animation_clip_tile(
     e: &AssetCell<'_>,
 ) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, r| {
-            paint_clip_big(p, r);
-        },
-    );
+    let resp = e.frame(ui, session, &e.name, |p, r| {
+        paint_clip_big(p, r);
+    });
     let resp = if resp.hovered() {
         let info =
             graphon_render::gem::read_anim_clip(&PathBuf::from(ROOT).join(&rel)).map(|set| {
@@ -1548,8 +1596,6 @@ fn data_asset_tile(
     e: &AssetCell<'_>,
 ) {
     let rel = e.rel.clone();
-    let resp = e.frame(ui, session, &e.name,
-        |p, rect| paint_scene_big(p, rect),
-    );
+    let resp = e.frame(ui, session, &e.name, |p, rect| paint_scene_big(p, rect));
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }

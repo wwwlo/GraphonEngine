@@ -344,8 +344,8 @@ pub struct EditorSession {
     pub(crate) next_scene_handle: super::scenes::SceneHandle,
     /// A complete scene replacement reuses handles; retained UI gestures must not.
     pub(crate) scene_registry_generation: u64,
-    pub(crate) fog_bake_jobs:crate::fog_asset::FogBakeJobs,
-    pub(crate) fog_tools:crate::editor::fog_editor::FogTools,
+    pub(crate) fog_bake_jobs: crate::fog_asset::FogBakeJobs,
+    pub(crate) fog_tools: crate::editor::fog_editor::FogTools,
     /// Отложенное действие, ждущее решения модалки стража.
     pub pending_guard: Option<PendingGuard>,
     /// Страж Quit решён «Сохранить»/«Не сохранять» — главный цикл
@@ -499,7 +499,7 @@ pub struct EditorSession {
     /// Поисковая строка сетки слоёв окна «Расселение». Session-only.
     pub scatter_search: String,
     pub selected_scatter_field: Option<u64>,
-    pub scatter_staged_meshes: std::collections::HashSet<(String,u64,u32)>,
+    pub scatter_staged_meshes: std::collections::HashSet<(String, u64, u32)>,
     /// Мировой радиус кисти рассеивания последнего кадра прицела, м
     /// (0 — прицел не рисовался): живой readout «≈ N м» в окне.
     pub grass_world_radius_m: f32,

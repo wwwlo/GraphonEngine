@@ -1,9 +1,9 @@
 //! Volumetric cloud pass (`cloud_trace`) and one-shot seeded noise textures.
 //! Trace outputs feed the stage-2 air/fog composition in `fog_apply`.
 
+use super::cloud_thickness::{Consumer, GpuMap, Variant};
 use crate::atmosphere::CloudMode;
 use crate::passes::atmosphere::Atmosphere;
-use super::cloud_thickness::{Consumer, GpuMap, Variant};
 use crate::snapshot::RenderSnapshot;
 use crate::stage::FrameContext;
 use glam::Vec3;
@@ -154,10 +154,10 @@ fn storage_tex(
     })
 }
 
-#[path = "cloud_resolve.rs"]
-mod resolve;
 #[path = "cloud_refresh.rs"]
 mod refresh;
+#[path = "cloud_resolve.rs"]
+mod resolve;
 #[path = "cloud_shadow_cache.rs"]
 mod shadow_cache;
 use shadow_cache::SHADOW_SIDE;
@@ -443,15 +443,32 @@ impl Clouds {
     }
 
     pub(super) fn panorama_updates(&self) -> usize {
-        self.wanted_capture.map_or(0, |keys| (0..2).filter(|&i| self.resident_capture.is_none_or(|old| old[i] != keys[i])).count())
+        self.wanted_capture.map_or(0, |keys| {
+            (0..2)
+                .filter(|&i| self.resident_capture.is_none_or(|old| old[i] != keys[i]))
+                .count()
+        })
     }
 
-    pub(super) fn panorama(&self, encoder: &mut CommandEncoder, map: Option<&GpuMap>, timestamp_writes: Option<ComputePassTimestampWrites<'_>>) {
-        let Some(keys) = self.wanted_capture else { return };
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { timestamp_writes, ..Default::default() });
-        self.thickness_variant.bind(&mut pass, &self.trace_pipeline, map);
+    pub(super) fn panorama(
+        &self,
+        encoder: &mut CommandEncoder,
+        map: Option<&GpuMap>,
+        timestamp_writes: Option<ComputePassTimestampWrites<'_>>,
+    ) {
+        let Some(keys) = self.wanted_capture else {
+            return;
+        };
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            timestamp_writes,
+            ..Default::default()
+        });
+        self.thickness_variant
+            .bind(&mut pass, &self.trace_pipeline, map);
         for (i, (_, group)) in self.capture.iter().enumerate() {
-            if self.resident_capture.is_some_and(|old| old[i] == keys[i]) { continue; }
+            if self.resident_capture.is_some_and(|old| old[i] == keys[i]) {
+                continue;
+            }
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(64, 32, 1);
         }
@@ -489,11 +506,20 @@ impl Clouds {
                 capture.shape1[2] = inputs[7][1] + wind[0] * dt;
                 capture.shape1[3] = inputs[7][2] + wind[1] * dt;
             }
-            CaptureKey { uniform: capture, air: [inputs[0], inputs[1], inputs[2], inputs[3]], seed, scene, mask }
+            CaptureKey {
+                uniform: capture,
+                air: [inputs[0], inputs[1], inputs[2], inputs[3]],
+                seed,
+                scene,
+                mask,
+            }
         });
         let wanted = refresh::shutter_lanes(wanted, self.resident_capture.as_ref());
         for (i, (uniform, _)) in self.capture.iter().enumerate() {
-            if self.wanted_capture.is_none_or(|old| old[i].uniform != wanted[i].uniform) {
+            if self
+                .wanted_capture
+                .is_none_or(|old| old[i].uniform != wanted[i].uniform)
+            {
                 q.write_buffer(uniform, 0, bytemuck::bytes_of(&wanted[i].uniform));
             }
         }
@@ -529,9 +555,13 @@ impl Clouds {
 
 pub(crate) fn shadow_texture(d: &Device) -> TextureView {
     storage_tex(
-        d, "cloud solar transmission", [SHADOW_SIDE, SHADOW_SIDE, 1],
-        TextureFormat::Rgba16Float, false,
-    ).create_view(&Default::default())
+        d,
+        "cloud solar transmission",
+        [SHADOW_SIDE, SHADOW_SIDE, 1],
+        TextureFormat::Rgba16Float,
+        false,
+    )
+    .create_view(&Default::default())
 }
 pub(crate) struct Shadow {
     pipe: ComputePipeline,
@@ -627,7 +657,11 @@ impl Shadow {
     fn write_projection(&mut self, q: &Queue, lights: &Buffer, grid: [f32; 4]) {
         let bits = grid.map(f32::to_bits);
         if self.queued_projection != Some(bits) {
-            q.write_buffer(lights, crate::resources::LIGHTS_UNIFORM_SIZE, bytemuck::bytes_of(&grid));
+            q.write_buffer(
+                lights,
+                crate::resources::LIGHTS_UNIFORM_SIZE,
+                bytemuck::bytes_of(&grid),
+            );
             self.queued_projection = Some(bits);
         }
     }
@@ -641,7 +675,12 @@ impl Shadow {
     }
 }
 pub fn run_shadow(ctx: &mut FrameContext) {
-    let Some(shadow) = ctx.resources.cloud_shadow.as_ref().filter(|s| s.pending.is_some()) else {
+    let Some(shadow) = ctx
+        .resources
+        .cloud_shadow
+        .as_ref()
+        .filter(|s| s.pending.is_some())
+    else {
         ctx.note_skip("no cloud cover");
         return;
     };
@@ -678,9 +717,17 @@ pub fn run_shadow(ctx: &mut FrameContext) {
         label: Some("cloud shadow"),
         timestamp_writes,
     });
-    shadow.variant.bind(&mut pass, &shadow.pipe, ctx.resources.cloud_thickness.as_ref());
+    shadow.variant.bind(
+        &mut pass,
+        &shadow.pipe,
+        ctx.resources.cloud_thickness.as_ref(),
+    );
     pass.set_bind_group(0, &shadow.group, &[]);
-    pass.dispatch_workgroups(SHADOW_SIDE.div_ceil(WORKGROUP_SIZE), SHADOW_SIDE.div_ceil(WORKGROUP_SIZE), 1);
+    pass.dispatch_workgroups(
+        SHADOW_SIDE.div_ceil(WORKGROUP_SIZE),
+        SHADOW_SIDE.div_ceil(WORKGROUP_SIZE),
+        1,
+    );
 }
 
 pub fn run_trace(ctx: &mut FrameContext) {
@@ -698,7 +745,11 @@ pub fn run_trace(ctx: &mut FrameContext) {
         label: Some("cloud trace"),
         timestamp_writes: stamp,
     });
-    c.thickness_variant.bind(&mut pass, &c.trace_pipeline, ctx.resources.cloud_thickness.as_ref());
+    c.thickness_variant.bind(
+        &mut pass,
+        &c.trace_pipeline,
+        ctx.resources.cloud_thickness.as_ref(),
+    );
     pass.set_bind_group(0, &c.trace_group, &[]);
     pass.dispatch_workgroups(
         c.size.0.div_ceil(WORKGROUP_SIZE),

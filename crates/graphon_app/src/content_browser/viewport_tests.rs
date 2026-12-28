@@ -823,13 +823,17 @@ fn hello_egui_async_listing_shows_loading_before_new_search_results() {
         for dock in [true, false] {
             for zoom in [1.0, 2.0] {
                 let mut h = Harness::new(1, dock, zoom, ViewMode::List);
-                for _ in 0..4 { h.idle(); }
+                for _ in 0..4 {
+                    h.idle();
+                }
                 h.session.browser.set_search_str(query.into());
                 let start = Instant::now();
                 let first = h.idle();
                 let submit = start.elapsed();
-                assert!(h.session.browser.listing.is_none(),
-                    "recursive filesystem walk ran in the submit frame: {submit:?}");
+                assert!(
+                    h.session.browser.listing.is_none(),
+                    "recursive filesystem walk ran in the submit frame: {submit:?}"
+                );
                 assert!(label(&first, "Загрузка списка…").is_some());
                 let deadline = Instant::now() + std::time::Duration::from_secs(8);
                 while h.session.browser.listing.is_none() && Instant::now() < deadline {
@@ -855,7 +859,9 @@ fn hello_egui_async_listing_error_retry_and_navigation_coalesce() {
         for dock in [true, false] {
             for zoom in [1.0, 2.0] {
                 let mut h = Harness::new(1, dock, zoom, ViewMode::List);
-                for _ in 0..4 { h.idle(); }
+                for _ in 0..4 {
+                    h.idle();
+                }
                 h.session.browser.navigate("one");
                 h.idle(); // Request A
                 h.session.browser.navigate("two");
@@ -865,11 +871,19 @@ fn hello_egui_async_listing_error_retry_and_navigation_coalesce() {
                 h.session.browser.navigate("one");
                 h.idle(); // A again with different contents
                 let _ = wait_for_browser(&mut h, |b| b.listing.is_some());
-                assert_eq!(h.session.browser.order, ["one/known.geb", "one/reloaded.geb"]);
+                assert_eq!(
+                    h.session.browser.order,
+                    ["one/known.geb", "one/reloaded.geb"]
+                );
                 assert_eq!(h.session.browser.cwd, "one");
                 let ready = h.session.browser.listing.clone().unwrap();
-                for _ in 0..4 { h.idle(); }
-                assert!(Arc::ptr_eq(h.session.browser.listing.as_ref().unwrap(), &ready));
+                for _ in 0..4 {
+                    h.idle();
+                }
+                assert!(Arc::ptr_eq(
+                    h.session.browser.listing.as_ref().unwrap(),
+                    &ready
+                ));
 
                 // Loading failure is a real filesystem error, not an empty folder.
                 std::fs::rename(ROOT, "missing-root").unwrap();
@@ -881,11 +895,17 @@ fn hello_egui_async_listing_error_retry_and_navigation_coalesce() {
                 std::fs::rename("missing-root", ROOT).unwrap();
                 for _ in 0..3 {
                     h.idle();
-                    assert!(h.session.browser.listing_loader.error.is_some(), "no automatic retry loop");
+                    assert!(
+                        h.session.browser.listing_loader.error.is_some(),
+                        "no automatic retry loop"
+                    );
                 }
                 h.click(retry, egui::Modifiers::NONE);
                 wait_for_browser(&mut h, |b| b.listing.is_some());
-                assert_eq!(h.session.browser.order, ["one/known.geb", "one/reloaded.geb"]);
+                assert_eq!(
+                    h.session.browser.order,
+                    ["one/known.geb", "one/reloaded.geb"]
+                );
                 std::fs::remove_file(PathBuf::from(ROOT).join("one/reloaded.geb")).unwrap();
             }
         }
@@ -896,8 +916,13 @@ fn wait_for_browser(h: &mut Harness, ready: impl Fn(&Browser) -> bool) -> egui::
     let deadline = Instant::now() + std::time::Duration::from_secs(8);
     loop {
         let out = h.idle();
-        if ready(&h.session.browser) { return out; }
-        assert!(Instant::now() < deadline, "timed out waiting for browser state");
+        if ready(&h.session.browser) {
+            return out;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for browser state"
+        );
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
@@ -916,11 +941,19 @@ fn hello_egui_async_listing_ab_real_frames() {
         // Each arm uses a fresh UI cache but the same warm OS file cache, same
         // physical files and target, same view and egui frame. No renderer FPS claim.
         let query = "pack12/asset014";
-        println!("ASYNC_LISTING_AB;pair;arm;submit_frame_us;ready_elapsed_us;steady_frame_us;matches");
+        println!(
+            "ASYNC_LISTING_AB;pair;arm;submit_frame_us;ready_elapsed_us;steady_frame_us;matches"
+        );
         for pair in 0..8 {
-            for asynchronous in if pair % 2 == 0 { [false, true] } else { [true, false] } {
+            for asynchronous in if pair % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            } {
                 let mut h = Harness::new(1, true, 1.0, ViewMode::List);
-                for _ in 0..4 { h.idle(); }
+                for _ in 0..4 {
+                    h.idle();
+                }
                 h.session.browser.set_search_str(query.into());
                 let started = Instant::now();
                 if !asynchronous {
@@ -939,10 +972,15 @@ fn hello_egui_async_listing_ab_real_frames() {
                 }
                 let visible = started.elapsed().as_micros();
                 let start = Instant::now();
-                for _ in 0..16 { h.idle(); }
+                for _ in 0..16 {
+                    h.idle();
+                }
                 let idle = start.elapsed().as_micros() / 16;
                 assert_eq!(h.session.browser.order, ["pack12/asset014.geb"]);
-                println!("ASYNC_LISTING_AB;{pair};{};{submit};{visible};{idle};1", if asynchronous {"async"} else {"sync"});
+                println!(
+                    "ASYNC_LISTING_AB;{pair};{};{submit};{visible};{idle};1",
+                    if asynchronous { "async" } else { "sync" }
+                );
             }
         }
     });
@@ -968,7 +1006,8 @@ fn hello_egui_async_listing_hydrates_mesh_names_and_respects_hot_reload() {
         for path in ["assets/scenes/first.ges", "assets/scenes/second.ges"] {
             scene.save_ges(path, None).unwrap();
         }
-        h.session.load_scene_from(&mut h.world, "assets/scenes/first.ges");
+        h.session
+            .load_scene_from(&mut h.world, "assets/scenes/first.ges");
         assert_eq!(h.session.scene_path, "assets/scenes/first.ges");
         assert_eq!(std::fs::read(&meta).unwrap(), initialized_meta);
         h.session.browser.set_search_str("model.gltf".into());
@@ -980,7 +1019,8 @@ fn hello_egui_async_listing_hydrates_mesh_names_and_respects_hot_reload() {
         h.idle();
         // This is the editor's actual scene-open path; no worker owns World or
         // per-scene IDs, so swapping the scene while discovery is pending is safe.
-        h.session.load_scene_from(&mut h.world, "assets/scenes/second.ges");
+        h.session
+            .load_scene_from(&mut h.world, "assets/scenes/second.ges");
         assert_eq!(h.session.scene_path, "assets/scenes/second.ges");
         std::fs::write(&path, data.replace("old", "new")).unwrap();
         h.session.browser.invalidate_asset("scenes/model.gltf");

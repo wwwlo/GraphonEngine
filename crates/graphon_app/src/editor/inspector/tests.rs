@@ -301,7 +301,8 @@ mod scene_scatter_guard {
                     for _ in 0..4 {
                         let raw = egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
-                                egui::Pos2::ZERO, egui::vec2(1600.0, 900.0),
+                                egui::Pos2::ZERO,
+                                egui::vec2(1600.0, 900.0),
                             )),
                             ..Default::default()
                         };
@@ -315,15 +316,29 @@ mod scene_scatter_guard {
                             });
                         });
                         out.textures_delta.clear();
-                        labels = out.shapes.iter().filter_map(|s| match &s.shape {
-                            egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
-                            _ => None,
-                        }).collect();
+                        labels = out
+                            .shapes
+                            .iter()
+                            .filter_map(|s| match &s.shape {
+                                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                                _ => None,
+                            })
+                            .collect();
                     }
-                    assert!(labels.iter().any(|t| t.contains("LOD")), "{docked}/{zoom}: {labels:?}");
-                    for obsolete in ["Расселение", "Добавить расселение", "Удалить расселение", "Кустов:"] {
-                        assert!(!labels.iter().any(|t| t.contains(obsolete)),
-                            "{docked}/{zoom}, legacy={legacy}: {obsolete}");
+                    assert!(
+                        labels.iter().any(|t| t.contains("LOD")),
+                        "{docked}/{zoom}: {labels:?}"
+                    );
+                    for obsolete in [
+                        "Расселение",
+                        "Добавить расселение",
+                        "Удалить расселение",
+                        "Кустов:",
+                    ] {
+                        assert!(
+                            !labels.iter().any(|t| t.contains(obsolete)),
+                            "{docked}/{zoom}, legacy={legacy}: {obsolete}"
+                        );
                     }
                 }
             }
@@ -1232,3 +1247,6 @@ fn decal_material_rebase_preserves_per_decal_color_and_alpha() {
 
 #[path = "sky_selection_guard.rs"]
 mod sky_selection_guard;
+
+#[path = "time_of_day_guard.rs"]
+mod time_of_day_guard;

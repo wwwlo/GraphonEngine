@@ -434,7 +434,8 @@ fn bake_now(world: &mut World, session: &mut EditorSession, index: usize) {
     let density_boxes = runtime.density_boxes.clone();
     let (tris, albedos, emissives) = world.collect_render_triangles();
     let mut env = bake_env(world);
-    let (apv_sky_tx, apv_sky_rx) = std::sync::mpsc::channel::<Result<crate::probes::bake::ProbeSkyFrame, String>>();
+    let (apv_sky_tx, apv_sky_rx) =
+        std::sync::mpsc::channel::<Result<crate::probes::bake::ProbeSkyFrame, String>>();
     let progress = crate::probes::BakeProgress::default();
     let result = std::sync::Arc::new(std::sync::Mutex::new(None));
     let result_t = result.clone();
@@ -446,9 +447,14 @@ fn bake_now(world: &mut World, session: &mut EditorSession, index: usize) {
                 // No GPU readback of the sky through the UI thread; this
                 // worker only starts once the frame containing the click has
                 // submitted and the render thread has frozen its sky source.
-                let sky = apv_sky_rx.recv()
+                let sky = apv_sky_rx
+                    .recv()
                     .map_err(|_| "Кадр запекания не был отправлен на GPU".to_string())??;
                 env.sampled_sky = sky.sampled;
+                env.sky_optics = sky.optics;
+                if sky.override_sun {
+                    env.sun = sky.sun;
+                }
                 crate::probes::bake(
                     &sky.device,
                     &sky.queue,
@@ -499,7 +505,11 @@ fn apply_finished_bake(world: &mut World, session: &mut EditorSession) {
         Ok((bricks, stats)) => (|| {
             if job.scene_serial != world.scene_serial
                 || job.registry_generation != session.scene_registry_generation
-                || world.probe_volumes.get(job.index).is_none_or(|v| v.name != job.name) {
+                || world
+                    .probe_volumes
+                    .get(job.index)
+                    .is_none_or(|v| v.name != job.name)
+            {
                 return Err("Сцена или объём изменились: результат запекания не записан".into());
             }
             // Параметры, которыми пекли (за время бейка конфиг могли
@@ -536,7 +546,11 @@ fn bake_env(world: &World) -> crate::probes::BakeEnv {
             color: (l.color * l.intensity * l.pulse).to_array(),
         })
         .collect();
-    crate::probes::BakeEnv { sun, lights, ..Default::default() }
+    crate::probes::BakeEnv {
+        sun,
+        lights,
+        ..Default::default()
+    }
 }
 
 /// Запись .gepv в assets/probes/<сцена>__<имя вольюма>.gepv (перезапись

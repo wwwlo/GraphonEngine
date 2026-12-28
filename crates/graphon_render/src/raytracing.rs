@@ -513,11 +513,10 @@ fn active_skin<'a>(
     inst: &crate::snapshot::InstanceSnapshot,
     snapshot: &RenderSnapshot,
 ) -> Option<&'a crate::mesh::SkinAsset> {
-    asset
-        .skin
-        .as_ref()
-        .filter(|_| inst.skin_base != crate::anim::SKIN_UNBOUND
-            && (inst.skin_base != 0 || !snapshot.skin_palette.is_empty()))
+    asset.skin.as_ref().filter(|_| {
+        inst.skin_base != crate::anim::SKIN_UNBOUND
+            && (inst.skin_base != 0 || !snapshot.skin_palette.is_empty())
+    })
 }
 
 fn skin_view<'a>(
@@ -605,9 +604,10 @@ pub(crate) fn skin_bounds(
     let mut min_sum = f32::INFINITY;
     let mut max_sum = 0.0f32;
     for (joints, weights) in skin.joints.iter().zip(&skin.weights) {
-        if joints.iter().zip(weights).any(|(&j, &w)| {
-            !w.is_finite() || w < 0.0 || (w != 0.0 && j as usize >= joint_count)
-        })
+        if joints
+            .iter()
+            .zip(weights)
+            .any(|(&j, &w)| !w.is_finite() || w < 0.0 || (w != 0.0 && j as usize >= joint_count))
         {
             return None;
         }

@@ -617,24 +617,35 @@ impl EncodePlan {
         stages: &[Stage],
         view: DebugView,
     ) -> crate::snapshot::PostSettingsSnapshot {
-        let slot = |name| stages.iter().zip(&self.skips).position(|(s, skip)| s.name == name && skip.is_none());
+        let slot = |name| {
+            stages
+                .iter()
+                .zip(&self.skips)
+                .position(|(s, skip)| s.name == name && skip.is_none())
+        };
         let scheduled = |name| slot(name).is_some();
-        let ordered = |a,b| slot(a).zip(slot(b)).is_some_and(|(a,b)| a < b);
+        let ordered = |a, b| slot(a).zip(slot(b)).is_some_and(|(a, b)| a < b);
         // This is the single publication decision for both the CPU bindings and the
         // composite uniform. A stale flare texture must never become visible on a skip.
         let final_view = view == DebugView::Final;
         if post.anamorphic_streaks.enabled && final_view {
             post.anamorphic_intensity = 0.; // authored override, including zero strength
         }
-        post.anamorphic_streaks.enabled &= final_view && ordered("taa", "lens_flares")
-            && ordered("lens_flares", "post_composite");
-        post.lens_dirt.enabled &= final_view && ordered("taa", "bloom_down")
-            && ordered("bloom_down", "bloom_up") && ordered("bloom_up", "post_composite");
+        post.anamorphic_streaks.enabled &=
+            final_view && ordered("taa", "lens_flares") && ordered("lens_flares", "post_composite");
+        post.lens_dirt.enabled &= final_view
+            && ordered("taa", "bloom_down")
+            && ordered("bloom_down", "bloom_up")
+            && ordered("bloom_up", "post_composite");
         if !final_view || !ordered("post_composite", "blit_to_swapchain") {
             post.sharpen_deblur = Default::default();
         }
-        if !scheduled("bloom_down") || !scheduled("bloom_up") { post.bloom_intensity = 0.0; }
-        if !scheduled("exposure") { post.auto_exposure = 0.0; }
+        if !scheduled("bloom_down") || !scheduled("bloom_up") {
+            post.bloom_intensity = 0.0;
+        }
+        if !scheduled("exposure") {
+            post.auto_exposure = 0.0;
+        }
         if !scheduled("lens_flares") {
             post.flare_intensity = 0.0;
             post.anamorphic_intensity = 0.0;
@@ -666,7 +677,18 @@ fn gate_bloom_pair(names: &[&str], skips: &mut [Option<&'static str>]) {
 
 // A diagnostic skip must not feed stale sky texels to an active consumer.
 fn enforce_sky_bake_dependencies(names: &[&str], skips: &mut [Option<&'static str>]) {
-    if names.iter().zip(skips.iter()).any(|(name, skip)| matches!(*name, "env_spec" | "sky" | "probe_capture" | "gi_trace" | "forward_transparent" | "forward_refraction" | "path_trace") && skip.is_none()) {
+    if names.iter().zip(skips.iter()).any(|(name, skip)| {
+        matches!(
+            *name,
+            "env_spec"
+                | "sky"
+                | "probe_capture"
+                | "gi_trace"
+                | "forward_transparent"
+                | "forward_refraction"
+                | "path_trace"
+        ) && skip.is_none()
+    }) {
         if let Some(bake) = names.iter().position(|name| *name == "sky_bake") {
             skips[bake] = None;
         }
@@ -758,7 +780,12 @@ pub(super) fn stage_skip(
     sg_skip: Option<&str>,
     name: &'static str,
 ) -> Option<&'static str> {
-    if debug_view.transparency_producers().is_some() && matches!(name, "dlaa_edge" | "dlaa_fuse" | "smaa_edge" | "smaa_weights" | "smaa_blend") {
+    if debug_view.transparency_producers().is_some()
+        && matches!(
+            name,
+            "dlaa_edge" | "dlaa_fuse" | "smaa_edge" | "smaa_weights" | "smaa_blend"
+        )
+    {
         return Some("диагностика прозрачности: без сглаживания");
     }
     if matches!(name, "motion_blur" | "local_exposure") && debug_view != DebugView::Final {
@@ -862,10 +889,18 @@ mod tests {
             ..Default::default()
         };
         let idx = |key| names.iter().position(|&name| name == key).unwrap();
-        for skip in [None, Some("bloom_down"), Some("bloom_up"), Some("exposure"), Some("lens_flares")] {
+        for skip in [
+            None,
+            Some("bloom_down"),
+            Some("bloom_up"),
+            Some("exposure"),
+            Some("lens_flares"),
+        ] {
             let mut plan = EncodePlan::new(&names, DebugView::Final, 4, true);
             plan.skips.fill(None);
-            if let Some(key) = skip { plan.skips[idx(key)] = Some("diagnostic skip"); }
+            if let Some(key) = skip {
+                plan.skips[idx(key)] = Some("diagnostic skip");
+            }
             gate_bloom_pair(&names, &mut plan.skips);
             let gated = plan.post_for_composite(spec, &stages, DebugView::Final);
             let has_bloom = !matches!(skip, Some("bloom_down" | "bloom_up"));
@@ -873,7 +908,10 @@ mod tests {
             assert_eq!(plan.skips[idx("bloom_up")].is_none(), has_bloom);
             assert_eq!(gated.bloom_intensity > 0.0, has_bloom);
             assert_eq!(gated.flare_intensity > 0.0, skip != Some("lens_flares"));
-            assert_eq!(gated.anamorphic_intensity > 0.0, skip != Some("lens_flares"));
+            assert_eq!(
+                gated.anamorphic_intensity > 0.0,
+                skip != Some("lens_flares")
+            );
             assert_eq!(gated.auto_exposure > 0.5, skip != Some("exposure"));
         }
     }

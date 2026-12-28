@@ -37,7 +37,8 @@ impl TransparencyMode {
     }
 
     pub const fn uses_hybrid(self, has_draws: bool, has_refraction: bool) -> bool {
-        has_draws && (matches!(self, Self::Hybrid) || (matches!(self, Self::Auto) && has_refraction))
+        has_draws
+            && (matches!(self, Self::Hybrid) || (matches!(self, Self::Auto) && has_refraction))
     }
 
     pub const fn uses_weighted_oit(self, has_transparent: bool, all_compatible: bool) -> bool {
@@ -1379,16 +1380,25 @@ impl SkySource {
     }
 
     pub fn hdri(&self) -> Option<&SkyEnvSnapshot> {
-        match self { Self::Hdri(env) => env.as_ref(), _ => None }
+        match self {
+            Self::Hdri(env) => env.as_ref(),
+            _ => None,
+        }
     }
 
     pub fn graph(&self) -> Option<&SgFrameGraph> {
-        match self { Self::Graph(g) => g.as_ref(), _ => None }
+        match self {
+            Self::Graph(g) => g.as_ref(),
+            _ => None,
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn graph_mut(&mut self) -> Option<&mut SgFrameGraph> {
-        match self { Self::Graph(g) => g.as_mut(), _ => None }
+        match self {
+            Self::Graph(g) => g.as_mut(),
+            _ => None,
+        }
     }
 
     /// Shader ABI: procedural, sampled equirect, or explicitly missing.
@@ -1909,12 +1919,17 @@ pub struct LocalPostFrame {
 impl LocalPostFrame {
     pub(crate) fn graph_weight(&self, page: usize) -> f32 {
         let w = self.graph_weights.get(page).copied().unwrap_or(1.0);
-        if w.is_finite() { w.clamp(0.0, 1.0) } else { 0.0 }
+        if w.is_finite() {
+            w.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     }
 }
 
 /// Immutable-вход рендера на кадр.
 pub struct RenderSnapshot {
+    pub celestial: CelestialSnapshot,
     pub time_s: f32,
     pub camera: CameraSnapshot,
     /// Смена источника вида (35c): редакторская камера ↔ смотреть через
@@ -2206,6 +2221,13 @@ pub struct RenderSnapshot {
 }
 
 impl RenderSnapshot {
+    /// All shadow stages must use the same gate as cascade and indirect draw preparation.
+    pub(crate) fn direct_sun(&self) -> Option<DirectionalSnapshot> {
+        self.sun.filter(|sun| {
+            sun.intensity > 0. && (!self.celestial.automatic || sun.dir_to_light.y > 0.)
+        })
+    }
+
     /// RGB screen-space GI rather than ProbeVolume, Directional SH or WebRay.
     pub(crate) fn world_cascade_active(&self) -> bool {
         self.ssrtgi.world_cascade
@@ -2215,14 +2237,17 @@ impl RenderSnapshot {
     }
 
     pub(crate) fn ambient_cube_active(&self) -> bool {
-        self.ssrtgi.ambient_cube && self.ssrtgi.proxy_fallback && self.ssrtgi_rgb_active()
+        self.ssrtgi.ambient_cube
+            && self.ssrtgi.proxy_fallback
+            && self.ssrtgi_rgb_active()
             && !self.ray_backend.uses_triangles()
             && !matches!(self.debug_view.scene_view().mode(), 12..=14 | 43 | 62..=66)
     }
 
     /// Trace diagnostic pages expose individual ray IDs/work, not irradiance.
     pub(crate) fn ssrtgi_ycocg_active(&self) -> bool {
-        self.ssrtgi_rgb_active() && self.ssrtgi_ycocg_enabled
+        self.ssrtgi_rgb_active()
+            && self.ssrtgi_ycocg_enabled
             && !matches!(self.debug_view.scene_view().mode(), 12..=14 | 43 | 62..=66)
     }
 
@@ -2513,7 +2538,11 @@ impl FogNoiseMode {
 /// scene input has no useful directionality; use a neutral isotropic medium.
 pub const FOG_MAX_ANISOTROPY: f32 = 0.95;
 pub fn fog_anisotropy(g: f32) -> f32 {
-    if g.is_finite() { g.clamp(-FOG_MAX_ANISOTROPY, FOG_MAX_ANISOTROPY) } else { 0.0 }
+    if g.is_finite() {
+        g.clamp(-FOG_MAX_ANISOTROPY, FOG_MAX_ANISOTROPY)
+    } else {
+        0.0
+    }
 }
 
 /// Настройки тумана сцены (глобальный exp-профиль + ленты + шум).
@@ -2574,20 +2603,24 @@ impl Default for FogSettingsSnapshot {
 impl RenderSnapshot {
     /// SG volumes use a separate segment pass; they never activate the froxel march.
     pub fn has_froxel_fog(&self) -> bool {
-        self.fog_enabled || (self.local_fog_enabled &&
-           (!self.fog_media.is_empty() || self.fog_volumes.iter().any(|v|v.shader==0)))
+        self.fog_enabled
+            || (self.local_fog_enabled
+                && (!self.fog_media.is_empty() || self.fog_volumes.iter().any(|v| v.shader == 0)))
     }
 }
 
 /// Baked extinction samples in X-major order. Scale converts samples to m^-1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FogFieldFormat { R8Unorm, R16Float }
+pub enum FogFieldFormat {
+    R8Unorm,
+    R16Float,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FogFieldSnapshot {
     pub uid: u64,
     pub revision: u64,
-    pub size: [u32;3],
+    pub size: [u32; 3],
     pub format: FogFieldFormat,
     pub scale: f32,
     pub data: std::sync::Arc<[u8]>,
@@ -2863,3 +2896,5 @@ mod transparency_mode_tests {
         assert_eq!(TransparencyMode::default(), TransparencyMode::Auto);
     }
 }
+
+pub use crate::celestial::CelestialSnapshot;

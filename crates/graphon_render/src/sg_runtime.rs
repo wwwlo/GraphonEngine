@@ -218,9 +218,9 @@ impl SgResourceSource {
             SgResourceSource::UserSampler => SgResourceClass::Sampler,
             SgResourceSource::UserComparisonSampler => SgResourceClass::ComparisonSampler,
             SgResourceSource::UserTexture => SgResourceClass::SampledTexture,
-            SgResourceSource::EnvSpecCube | SgResourceSource::EnvSpecBrdfLut | SgResourceSource::CloudShadowMap => {
-                SgResourceClass::SampledTexture
-            }
+            SgResourceSource::EnvSpecCube
+            | SgResourceSource::EnvSpecBrdfLut
+            | SgResourceSource::CloudShadowMap => SgResourceClass::SampledTexture,
             SgResourceSource::UserStorageTexture => SgResourceClass::StorageTexture,
             SgResourceSource::LightClusters => SgResourceClass::StorageRead,
             SgResourceSource::RtView(v) => v.class(),
@@ -483,8 +483,9 @@ pub fn resolve_resources(resources: &[SgResource]) -> Result<Vec<ResolvedResourc
             SgResourceSource::CloudShadowMap => Some(3),
             _ => None,
         };
-        if let Some(binding)=private_binding {
-            if r.group!=0 || r.binding!=binding || canonical_ty(src.ty())!=canonical_ty(&r.ty) {
+        if let Some(binding) = private_binding {
+            if r.group != 0 || r.binding != binding || canonical_ty(src.ty()) != canonical_ty(&r.ty)
+            {
                 return Err(format!("resource {:?}: private frame binding requires group 0, binding {binding}, type {}",r.name,src.ty()));
             }
         }
@@ -1157,20 +1158,33 @@ mod tests {
                 .map(|r| r.source)
         };
         assert_eq!(by_name("point_lights"), Some(SgResourceSource::PointLights));
-        assert_eq!(by_name("cloud_projection"), Some(SgResourceSource::CloudProjection));
-        assert_eq!(by_name("cloud_shadow_map"), Some(SgResourceSource::CloudShadowMap));
-        for name in ["cloud_projection","cloud_shadow_map"] {
-            let resource=graph.resources.iter().find(|r|r.name==name).unwrap();
-            let original=resource.clone();
-            for (group,binding) in [(1,original.binding),(0,original.binding+1)] {
-                let mut bad=original.clone();
-                bad.group=group;bad.binding=binding;
+        assert_eq!(
+            by_name("cloud_projection"),
+            Some(SgResourceSource::CloudProjection)
+        );
+        assert_eq!(
+            by_name("cloud_shadow_map"),
+            Some(SgResourceSource::CloudShadowMap)
+        );
+        for name in ["cloud_projection", "cloud_shadow_map"] {
+            let resource = graph.resources.iter().find(|r| r.name == name).unwrap();
+            let original = resource.clone();
+            for (group, binding) in [(1, original.binding), (0, original.binding + 1)] {
+                let mut bad = original.clone();
+                bad.group = group;
+                bad.binding = binding;
                 assert!(resolve_resources(&[bad]).is_err());
             }
-            if name=="cloud_projection"{
-                let mut bad=original.clone();bad.ty="vec4u".into();assert!(resolve_resources(&[bad]).is_err());
-                let mut bad=original.clone();bad.min_size=32;assert!(resolve_resources(&[bad]).is_err());
-                let mut bad=original.clone();bad.class=SgResourceClass::StorageRead;assert!(resolve_resources(&[bad]).is_err());
+            if name == "cloud_projection" {
+                let mut bad = original.clone();
+                bad.ty = "vec4u".into();
+                assert!(resolve_resources(&[bad]).is_err());
+                let mut bad = original.clone();
+                bad.min_size = 32;
+                assert!(resolve_resources(&[bad]).is_err());
+                let mut bad = original.clone();
+                bad.class = SgResourceClass::StorageRead;
+                assert!(resolve_resources(&[bad]).is_err());
             }
         }
         assert_eq!(

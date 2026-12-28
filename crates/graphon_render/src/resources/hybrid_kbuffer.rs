@@ -5,8 +5,8 @@ use std::{
     fmt,
     future::Future,
     sync::{
-        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
     },
     task::{Context, Poll, Waker},
 };

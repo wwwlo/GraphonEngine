@@ -1,5 +1,7 @@
 //! Headless sky regression. Set SKY_RUN to select an artifacts subdirectory.
 //! Two frozen instants 60 s apart reveal cloud motion without simulation drift.
+#[path = "sky_atmosphere_smoke/time_of_day.rs"]
+mod time_of_day;
 use graphon_app::{
     asset_ids::{AssetRegistry, ASSETS_ROOT},
     scene::SceneData,
@@ -25,6 +27,9 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
+    if std::env::args().nth(1).as_deref() == Some("--time-of-day") {
+        return time_of_day::run();
+    }
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = wgpu::Backends::VULKAN;
     let instance = wgpu::Instance::new(desc);

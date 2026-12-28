@@ -503,7 +503,9 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                 // A manual APV bake captures the lights/geometry on this UI
                 // frame. Stop draining here so its sky matches exactly. Jobs
                 // after this one are still in the channel for the next tick.
-                if exact_bake_frame { break; }
+                if exact_bake_frame {
+                    break;
+                }
             }
         }
     }
@@ -1304,12 +1306,43 @@ fn run(
         let t_readback = Instant::now();
         if let Some(reply) = apv_sky {
             let frame = if submit_ok {
-                renderer.freeze_probe_sky(&gfx.device, &gfx.queue, &snapshot).map(|sky| {
-                    crate::probes::bake::ProbeSkyFrame {
-                        device: gfx.device.clone(), queue: gfx.queue.clone(),
-                        sampled: sky.map(|t| (t, snapshot.sky_env_intensity)),
-                    }
-                })
+                renderer
+                    .freeze_probe_sky(&gfx.device, &gfx.queue, &snapshot)
+                    .map(|sky| {
+                        let air = snapshot.sky_source.atmosphere();
+                        let optics = snapshot.celestial.gpu(
+                            air,
+                            snapshot.camera.position.y,
+                            snapshot.sun.map_or(1., |s| s.dir_to_light.y),
+                        );
+                        let sun = snapshot
+                            .sun
+                            .filter(|s| {
+                                s.intensity > 0.
+                                    && (!snapshot.celestial.automatic || s.dir_to_light.y > 0.)
+                            })
+                            .map(|s| {
+                                let t = air.map_or(glam::Vec3::ONE, |a| {
+                                    a.transmittance(
+                                        (snapshot.camera.position.y - a.sea_level_m).max(0.)
+                                            * 0.001,
+                                        s.dir_to_light.y,
+                                    )
+                                });
+                                (
+                                    s.dir_to_light.to_array(),
+                                    (s.color * s.intensity * t).to_array(),
+                                )
+                            });
+                        crate::probes::bake::ProbeSkyFrame {
+                            optics,
+                            sun,
+                            override_sun: snapshot.celestial.automatic,
+                            device: gfx.device.clone(),
+                            queue: gfx.queue.clone(),
+                            sampled: sky.map(|t| (t, snapshot.sky_env_intensity)),
+                        }
+                    })
             } else {
                 Err("Кадр запекания не был отправлен на GPU".to_string())
             };
@@ -1915,10 +1948,15 @@ mod tests {
             *apv_sky = Some(tx);
         }
         let mut queued = [bake_frame, fr(3, None, false, &[])].into_iter();
-        let result = coalesce(fr(1,None,false,&[]), &mut queued).frame.unwrap();
+        let result = coalesce(fr(1, None, false, &[]), &mut queued)
+            .frame
+            .unwrap();
         assert_eq!(result.snapshot, 2);
         assert!(result.apv_sky.is_some());
-        assert!(matches!(queued.next(), Some(Pending::Frame {snapshot:3, ..})));
+        assert!(matches!(
+            queued.next(),
+            Some(Pending::Frame { snapshot: 3, .. })
+        ));
     }
 
     #[test]

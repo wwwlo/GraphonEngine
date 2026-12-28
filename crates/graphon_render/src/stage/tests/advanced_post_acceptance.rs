@@ -201,13 +201,11 @@ fn advanced_post_unpublished_motion_is_neutral_gpu() {
     for _ in 0..2 {
         actual.frame(&g, &s, false);
         let report = actual.r.take_frame_report().unwrap();
-        assert!(
-            !report
-                .stages
-                .iter()
-                .flat_map(|x| &x.sub_passes)
-                .any(|x| x == "motion blur")
-        );
+        assert!(!report
+            .stages
+            .iter()
+            .flat_map(|x| &x.sub_passes)
+            .any(|x| x == "motion blur"));
         assert!(actual.r.resources.advanced_post.motion.is_none());
     }
 }

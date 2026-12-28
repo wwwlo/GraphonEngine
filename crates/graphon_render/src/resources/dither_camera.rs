@@ -261,7 +261,12 @@ impl DitherCamera {
         self.spatial.coverage_view()
     }
 
-    pub(crate) fn bind(resources: &mut FrameResources, device: &Device, frame: u64, pre_active: bool) {
+    pub(crate) fn bind(
+        resources: &mut FrameResources,
+        device: &Device,
+        frame: u64,
+        pre_active: bool,
+    ) {
         let Some(mut state) = resources.rt.dither_camera.take() else {
             return;
         };
@@ -461,7 +466,13 @@ impl DitherCamera {
     fn copy_raw_history(&self, ctx: &mut crate::stage::FrameContext) {
         let rt = &ctx.resources.rt;
         // Crucially, copy the input, never the resolved TAA output.
-        let (source, _, _) = rt.readback_source(if ctx.post_plan.before_taa.is_empty() { "fogged" } else { "post graph a" }).expect("raw HDR source");
+        let (source, _, _) = rt
+            .readback_source(if ctx.post_plan.before_taa.is_empty() {
+                "fogged"
+            } else {
+                "post graph a"
+            })
+            .expect("raw HDR source");
         ctx.gpu_region("dither raw history copy", |encoder| {
             encoder.copy_texture_to_texture(
                 source.as_image_copy(),

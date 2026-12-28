@@ -9,7 +9,7 @@ use crate::mesh::MeshId;
 use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
-    let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
+    let has_sun = ctx.snapshot.direct_sun().is_some();
     // Слот-база граней: после каскадов (объёмы записаны подряд CPU). Число
     // каскадов кадра — из контекста (настройка 1..4; 0 — солнца нет).
     let cascade_count = ctx.shadow_cascade_count;

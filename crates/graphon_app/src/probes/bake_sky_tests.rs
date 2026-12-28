@@ -108,8 +108,10 @@ fn apv_captures_submitted_sky_and_integrates_frozen_radiance_gpu() {
     frame(&mut renderer, &snap);
     let green = renderer.freeze_probe_sky(&d, &q, &snap).unwrap().unwrap();
     snap.sky_env_intensity = 0.9;
-    assert!(renderer.freeze_probe_sky(&d, &q, &snap).is_err(),
-        "cannot label the previous submitted radiance with a new gain");
+    assert!(
+        renderer.freeze_probe_sky(&d, &q, &snap).is_err(),
+        "cannot label the previous submitted radiance with a new gain"
+    );
     snap.sky_env_intensity = 0.5;
     // The original graph target is overwritten under the same UID. A plain
     // texture clone instead of a real frozen copy now incorrectly bakes blue.
@@ -172,4 +174,55 @@ fn apv_captures_submitted_sky_and_integrates_frozen_radiance_gpu() {
     snap.sky_source = SkySource::Procedural;
     frame(&mut renderer, &snap);
     assert!(renderer.freeze_probe_sky(&d, &q, &snap).unwrap().is_none());
+
+    // The diffuse APV integrates the frozen night base, not an instantaneous
+    // analytic solar/lunar disk. A doubled lunar disk must not alter diffuse SH.
+    let night = graphon_render::snapshot::CelestialSnapshot {
+        automatic: true,
+        moon_direction: [0., 1., 0.],
+        moon_right: [1., 0., 0.],
+        moon_up: [0., 0., 1.],
+        sun_direction_disk: [0., 0., 1.],
+        moon_radius_rad: 0.24,
+        moon_radiance: 2.,
+        ..Default::default()
+    };
+    let procedural = |optics| {
+        let env = BakeEnv {
+            sky_optics: optics,
+            ..Default::default()
+        };
+        let (bricks, stats) = bake(
+            &d,
+            &q,
+            &triangles,
+            &[[0.; 3]],
+            &[[0.; 3]],
+            &env,
+            &volume,
+            &cfg,
+            1.,
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(stats.valid, 8);
+        bricks[0].sh[..3].to_vec()
+    };
+    let manual = procedural(Default::default());
+    snap.celestial = night;
+    frame(&mut renderer, &snap);
+    assert!(renderer.freeze_probe_sky(&d, &q, &snap).unwrap().is_none());
+    let saved = snap.celestial.gpu(None, 0., -1.);
+    let dim = procedural(saved);
+    snap.celestial.moon_radiance *= 2.;
+    assert!(
+        renderer.freeze_probe_sky(&d, &q, &snap).is_err(),
+        "an unsent clock state cannot be frozen"
+    );
+    assert_eq!(procedural(snap.celestial.gpu(None, 0., -1.)), dim);
+    for (old, new) in manual.iter().zip(&dim) {
+        assert!((new - old * 0.008).abs() < 0.0001);
+    }
+    println!("APV manual/day: {manual:?}, automatic/night (no duplicate moon): {dim:?}");
 }

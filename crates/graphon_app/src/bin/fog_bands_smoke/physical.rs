@@ -347,7 +347,11 @@ impl Probe<'_> {
                     color: Vec3::splat(35.),
                     radius: 25.,
                     cast_shadows: false,
-                    spot: dir.map(|dir| SpotSnapshot { dir, angle_deg: 60., softness: 0.1 }),
+                    spot: dir.map(|dir| SpotSnapshot {
+                        dir,
+                        angle_deg: 60.,
+                        softness: 0.1,
+                    }),
                 }];
             }))
         };

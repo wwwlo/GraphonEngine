@@ -381,11 +381,16 @@ fn texel(h: &Harness, src: &Texture, mip_level: u32, origin: Origin3d) -> [u8; 8
                 rows_per_image: None,
             },
         },
-        Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
     );
     h.q.submit([enc.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
-    dst.slice(..).map_async(MapMode::Read, move |r| tx.send(r).unwrap());
+    dst.slice(..)
+        .map_async(MapMode::Read, move |r| tx.send(r).unwrap());
     h.d.poll(PollType::wait_indefinitely()).unwrap();
     rx.recv().unwrap().unwrap();
     let bytes = dst.slice(..).get_mapped_range().unwrap();
@@ -405,37 +410,72 @@ fn center_bytes(h: &Harness, label: &str) -> [u8; 8] {
         });
         let mut enc = h.d.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
-            TexelCopyTextureInfo { texture: &src, mip_level: 0, origin: Origin3d::ZERO, aspect: TextureAspect::DepthOnly },
-            TexelCopyBufferInfo { buffer: &dst, layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pitch), rows_per_image: Some(height) } },
+            TexelCopyTextureInfo {
+                texture: &src,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::DepthOnly,
+            },
+            TexelCopyBufferInfo {
+                buffer: &dst,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: Some(height),
+                },
+            },
             src.size(),
         );
         h.q.submit([enc.finish()]);
         let (tx, rx) = std::sync::mpsc::channel();
-        dst.slice(..).map_async(MapMode::Read, move |r| tx.send(r).unwrap());
+        dst.slice(..)
+            .map_async(MapMode::Read, move |r| tx.send(r).unwrap());
         h.d.poll(PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
         let data = dst.slice(..).get_mapped_range().unwrap();
         let offset = ((height / 2) * pitch + (w / 2) * 4) as usize;
         let mut out = [0; 8];
-        out[..4].copy_from_slice(&data[offset..offset+4]);
+        out[..4].copy_from_slice(&data[offset..offset + 4]);
         return out;
     }
-    texel(h, &src, 0, Origin3d { x: w / 2, y: height / 2, z: 0 })
+    texel(
+        h,
+        &src,
+        0,
+        Origin3d {
+            x: w / 2,
+            y: height / 2,
+            z: 0,
+        },
+    )
 }
 fn center_hdr(h: &Harness, label: &str) -> f32 {
     let bytes = center_bytes(h, label);
     decode_half(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
 fn lut_sample(h: &Harness) -> [u8; 8] {
-    texel(h, &h.r.resources.brdf_lut_tex, 0, Origin3d { x: 63, y: 60, z: 0 })
+    texel(
+        h,
+        &h.r.resources.brdf_lut_tex,
+        0,
+        Origin3d { x: 63, y: 60, z: 0 },
+    )
 }
 fn describe_center(h: &Harness, label: &str) {
-    println!("{label}: reflect={} light={} g0={:?} g2={:?} depth={} lut={:?}",
-        center_hdr(h, "reflect"), center_hdr(h, "light buffer"),
-        &center_bytes(h, "gbuffer0")[..4], &center_bytes(h, "gbuffer2")[..4],
+    println!(
+        "{label}: reflect={} light={} g0={:?} g2={:?} depth={} lut={:?}",
+        center_hdr(h, "reflect"),
+        center_hdr(h, "light buffer"),
+        &center_bytes(h, "gbuffer0")[..4],
+        &center_bytes(h, "gbuffer2")[..4],
         f32::from_le_bytes(center_bytes(h, "depth")[..4].try_into().unwrap()),
-        lut_sample(h));
-    println!("AO={:?}, probe0 face0 mip7={:?}", &center_bytes(h, "ssao")[..4], texel(h, &h.r.resources.probe_cube_tex, 7, Origin3d::ZERO));
+        lut_sample(h)
+    );
+    println!(
+        "AO={:?}, probe0 face0 mip7={:?}",
+        &center_bytes(h, "ssao")[..4],
+        texel(h, &h.r.resources.probe_cube_tex, 7, Origin3d::ZERO)
+    );
 }
 
 // Independent normal-incidence GGX/Smith/Schlick quadrature over the angular
@@ -465,9 +505,8 @@ fn metallic_roughness_white_environment_gpu() {
         MeshId::CUBE,
         Mat4::from_translation(Vec3::new(0.0, 0.0, -3.0)),
     );
-    s.camera.proj = glam::camera::rh::proj::directx::perspective(
-        65f32.to_radians(), 1.5, 0.1, 100.0,
-    );
+    s.camera.proj =
+        glam::camera::rh::proj::directx::perspective(65f32.to_radians(), 1.5, 0.1, 100.0);
     s.camera.view_proj = s.camera.proj;
     s.camera.inv_view_proj = s.camera.proj.inverse();
     s.ssao.enabled = false;
@@ -502,7 +541,9 @@ fn metallic_roughness_white_environment_gpu() {
         let material = &mut s.instances[0].material;
         material.roughness = roughness;
         material.metalness = metalness;
-        let expected = normal_incidence_spec(roughness as f64, if metalness == 0.0 {0.04} else {0.6}) as f32;
+        let expected =
+            normal_incidence_spec(roughness as f64, if metalness == 0.0 { 0.04 } else { 0.6 })
+                as f32;
         for forward in [false, true] {
             s.instances[0].material.forward = forward;
             s.has_forward = forward;
@@ -512,8 +553,14 @@ fn metallic_roughness_white_environment_gpu() {
             s.ssr_enabled = true;
             let ssr = draw(&mut h, &mut s, "reflect");
             println!("R={roughness} M={metalness} forward={forward}: IBL={ibl} SSR={ssr} expected={expected}");
-            assert!((ibl - expected).abs() < 0.006, "incorrect integrated Fresnel");
-            assert!((ssr - ibl).abs() < 0.003, "SSR environment miss differs from IBL");
+            assert!(
+                (ibl - expected).abs() < 0.006,
+                "incorrect integrated Fresnel"
+            );
+            assert!(
+                (ssr - ibl).abs() < 0.003,
+                "SSR environment miss differs from IBL"
+            );
         }
     }
 
@@ -544,7 +591,10 @@ fn metallic_roughness_white_environment_gpu() {
     s.reflection_probes_enabled = true;
     s.reflection_probes = vec![probe.clone(), probe];
     let overlap = draw(&mut h, &mut s, "reflect");
-    assert!((sky_only - overlap).abs() < 0.003, "overlapping probes create energy {sky_only} != {overlap}");
+    assert!(
+        (sky_only - overlap).abs() < 0.003,
+        "overlapping probes create energy {sky_only} != {overlap}"
+    );
     s.instances[0].refl_probe = 1; // Off
     assert!((sky_only - draw(&mut h, &mut s, "reflect")).abs() < 0.003);
     s.instances[0].refl_probe = 2; // Simple slot 0
@@ -553,7 +603,10 @@ fn metallic_roughness_white_environment_gpu() {
     s.reflection_probes[0].radius = 10.0;
     s.reflection_probes[0].blend_distance = 1.0;
     s.env_spec_enabled = false;
-    assert!((sky_only - draw(&mut h, &mut s, "reflect")).abs() < 0.003, "local probes must remain independent of IBL");
+    assert!(
+        (sky_only - draw(&mut h, &mut s, "reflect")).abs() < 0.003,
+        "local probes must remain independent of IBL"
+    );
     s.reflection_probes_enabled = false;
     s.env_spec_enabled = true;
     // At low roughness the actual ray has no other geometry in this scene.
@@ -562,7 +615,10 @@ fn metallic_roughness_white_environment_gpu() {
     let threshold = draw(&mut h, &mut s, "reflect");
     s.ssr_roughness_threshold = 1.0;
     let exact = draw(&mut h, &mut s, "reflect");
-    assert!((threshold - exact).abs() < 0.003, "exact miss {exact} != bypass {threshold}");
+    assert!(
+        (threshold - exact).abs() < 0.003,
+        "exact miss {exact} != bypass {threshold}"
+    );
     // A large emissive receiver lies behind the camera: screen march
     // cannot see it, but the world fallback reflects its non-sky radiance.
     let mut receiver = s.instances[0].clone();
@@ -577,10 +633,16 @@ fn metallic_roughness_white_environment_gpu() {
     receiver.material.emissive_intensity = 4.0;
     s.instances = vec![s.instances[0].clone(), receiver].into();
     let geometry = draw(&mut h, &mut s, "reflect");
-    assert!((geometry - exact).abs() > 0.025, "offscreen receiver was not reflected");
+    assert!(
+        (geometry - exact).abs() > 0.025,
+        "offscreen receiver was not reflected"
+    );
     s.reflection_probes_enabled = true;
     let geometry_with_probes = draw(&mut h, &mut s, "reflect");
-    assert!((geometry_with_probes - geometry).abs() < 0.003, "local probes must not add to a geometric BVH hit");
+    assert!(
+        (geometry_with_probes - geometry).abs() < 0.003,
+        "local probes must not add to a geometric BVH hit"
+    );
     s.instances = vec![s.instances[0].clone()].into();
     s.reflection_probes_enabled = false;
     s.ssr_roughness_threshold = 0.01;
@@ -595,7 +657,10 @@ fn metallic_roughness_white_environment_gpu() {
         s.instances[0].material.metalness = metalness;
         let hdr = draw(&mut h, &mut s, "light buffer");
         let expected = 0.6 * 0.96 * (1.0 - metalness);
-        assert!((hdr - expected).abs() < 0.014, "hemi diffuse M={metalness}: {hdr} != {expected}");
+        assert!(
+            (hdr - expected).abs() < 0.014,
+            "hemi diffuse M={metalness}: {hdr} != {expected}"
+        );
     }
 
     s.ambient_sky = Vec3::ZERO;
@@ -610,12 +675,18 @@ fn metallic_roughness_white_environment_gpu() {
     let warm_lut = lut_sample(&h);
     {
         h.r = Renderer::new(&h.d, TextureFormat::Rgba8UnormSrgb, (96, 64), 1.0);
-        h.r.resources.rt.ssao_neutralized.store(true, std::sync::atomic::Ordering::Relaxed);
+        h.r.resources
+            .rt
+            .ssao_neutralized
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         h.frame(&s, false, false, true);
         let ao = center_bytes(&h, "ssao")[0];
         let old_reflect = center_hdr(&h, "reflect");
         println!("stale-neutral flag RED: AO={ao}, reflect={old_reflect}");
-        assert_eq!(ao, 0, "uninitialized disabled AO must expose the stale flag");
+        assert_eq!(
+            ao, 0,
+            "uninitialized disabled AO must expose the stale flag"
+        );
         assert_eq!(old_reflect, 0.0);
     }
     {
@@ -624,7 +695,10 @@ fn metallic_roughness_white_environment_gpu() {
         describe_center(&h, "cold first submit");
         assert_eq!(lut_sample(&h), warm_lut);
         let cold_hdr = center_hdr(&h, "reflect");
-        assert!((sky_only - cold_hdr).abs() < 0.003, "cold probe {cold_hdr} != warm {sky_only}");
+        assert!(
+            (sky_only - cold_hdr).abs() < 0.003,
+            "cold probe {cold_hdr} != warm {sky_only}"
+        );
         assert_eq!(center_bytes(&h, "ssao")[0], 255);
         h.frame(&s, false, false, false);
         assert!((sky_only - center_hdr(&h, "reflect")).abs() < 0.003);
@@ -637,10 +711,13 @@ fn metallic_roughness_white_environment_gpu() {
         h.frame(&s, false, false, true);
         describe_center(&h, "cold abort retry");
         assert_eq!(lut_sample(&h), warm_lut, "aborted cold LUT not regenerated");
-        assert_eq!(center_bytes(&h, "ssao")[0], 255, "aborted AO clear not replayed");
+        assert_eq!(
+            center_bytes(&h, "ssao")[0],
+            255,
+            "aborted AO clear not replayed"
+        );
         assert!((sky_only - center_hdr(&h, "reflect")).abs() < 0.003);
     }
-
 }
 /// Renderer boundary: six realtime capture faces must follow the selected sky
 /// on the same first submitted frame; a missing source cannot leak its predecessor.
@@ -649,7 +726,11 @@ fn metallic_roughness_white_environment_gpu() {
 fn selected_sky_probe_and_solar_disk_gpu() {
     use crate::snapshot::{DirectionalSnapshot, ReflectionProbeSnapshot, SkySource};
     let mut h = Harness::new();
-    let mut s = snap_with(std::sync::Arc::new(MeshLibrary::procedural()), MeshId::CUBE, Mat4::IDENTITY);
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
     s.instances = Vec::new().into();
     s.reflection_probes_enabled = true;
     s.reflection_probes = vec![ReflectionProbeSnapshot::default()];
@@ -658,24 +739,55 @@ fn selected_sky_probe_and_solar_disk_gpu() {
     let face = |h: &Harness, z, offset: i32| {
         let t = &h.r.resources.probe_cube_tex;
         let x = (t.width() as i32 / 2 + offset) as u32;
-        let bytes = texel(h, t, 0, Origin3d { x, y: t.height()/2, z });
-        std::array::from_fn::<_,3,_>(|i| decode_half(u16::from_le_bytes([bytes[2*i], bytes[2*i+1]])))
+        let bytes = texel(
+            h,
+            t,
+            0,
+            Origin3d {
+                x,
+                y: t.height() / 2,
+                z,
+            },
+        );
+        std::array::from_fn::<_, 3, _>(|i| {
+            decode_half(u16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]))
+        })
     };
     s.sky_source = SkySource::Graph(Some(graph(K::SkyDir, 809)));
     let commands = h.record(&s);
     h.q.submit(commands);
     h.d.poll(PollType::wait_indefinitely()).unwrap();
     for axis in 0..3 {
-        let positive = face(&h, 2*axis as u32, 0);
-        let negative = face(&h, 2*axis as u32+1, 0);
-        assert!(positive[axis] > 0.72 && negative[axis] < -0.72, "probe orientation axis {axis}: {positive:?}/{negative:?}");
+        let positive = face(&h, 2 * axis as u32, 0);
+        let negative = face(&h, 2 * axis as u32 + 1, 0);
+        assert!(
+            positive[axis] > 0.72 && negative[axis] < -0.72,
+            "probe orientation axis {axis}: {positive:?}/{negative:?}"
+        );
     }
     for (source, rgb, bake) in [
-        (SkySource::Graph(Some(graph(K::ConstantColor { value: [1.,0.,0.] }, 810))), [0.75,0.,0.], true),
-        (SkySource::Hdri(Some(SkyEnvSnapshot { key: 82, width: 1, height: 1,
-            rgba_f16: std::sync::Arc::new(vec![0,0,0,0x3c,0,0,0,0x3c]) })), [0.,0.75,0.], false),
-        (SkySource::Hdri(None), [0.,0.,0.], false),
-        (SkySource::Graph(None), [0.,0.,0.], false),
+        (
+            SkySource::Graph(Some(graph(
+                K::ConstantColor {
+                    value: [1., 0., 0.],
+                },
+                810,
+            ))),
+            [0.75, 0., 0.],
+            true,
+        ),
+        (
+            SkySource::Hdri(Some(SkyEnvSnapshot {
+                key: 82,
+                width: 1,
+                height: 1,
+                rgba_f16: std::sync::Arc::new(vec![0, 0, 0, 0x3c, 0, 0, 0, 0x3c]),
+            })),
+            [0., 0.75, 0.],
+            false,
+        ),
+        (SkySource::Hdri(None), [0., 0., 0.], false),
+        (SkySource::Graph(None), [0., 0., 0.], false),
     ] {
         s.sky_source = source;
         let submitted = h.record(&s);
@@ -684,87 +796,169 @@ fn selected_sky_probe_and_solar_disk_gpu() {
         h.assert_color(rgb);
         for z in 0..6 {
             let actual = face(&h, z, 0);
-            assert!(actual.iter().zip(rgb).all(|(a,b)| (a-b).abs()<0.004), "capture {z} = {actual:?}, expected {rgb:?}");
+            assert!(
+                actual.iter().zip(rgb).all(|(a, b)| (a - b).abs() < 0.004),
+                "capture {z} = {actual:?}, expected {rgb:?}"
+            );
         }
         println!("probe six-face color {rgb:?} graph={bake}");
     }
     s.debug_view = crate::debug_view::DebugView::PathTrace;
-    for (id, rgb) in [(813, [1.,0.,0.]), (814, [0.,1.,0.])] {
+    for (id, rgb) in [(813, [1., 0., 0.]), (814, [0., 1., 0.])] {
         s.sky_source = SkySource::Graph(Some(graph(K::ConstantColor { value: rgb }, id)));
         let commands = h.record(&s);
         h.q.submit(commands);
         h.d.poll(PollType::wait_indefinitely()).unwrap();
         let data = center_bytes(&h, "pt display");
-        let actual = std::array::from_fn::<_,3,_>(|i| decode_half(u16::from_le_bytes([data[2*i],data[2*i+1]])));
+        let actual = std::array::from_fn::<_, 3, _>(|i| {
+            decode_half(u16::from_le_bytes([data[2 * i], data[2 * i + 1]]))
+        });
         let expected = rgb.map(|c| c * s.sky_env_intensity);
-        assert!(actual.iter().zip(expected).all(|(a,b)| (a-b).abs()<0.004), "PT miss {id}: {actual:?} != {expected:?}");
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 0.004),
+            "PT miss {id}: {actual:?} != {expected:?}"
+        );
         println!("PT miss {id}: {actual:?}");
     }
     s.debug_view = crate::debug_view::DebugView::Final;
     s.sky_source = SkySource::Procedural;
-    let sun = DirectionalSnapshot {dir_to_light:Vec3::Y,color:Vec3::X,intensity:0.,sun_size:0.3};
+    let sun = DirectionalSnapshot {
+        dir_to_light: Vec3::Y,
+        color: Vec3::X,
+        intensity: 0.,
+        sun_size: 0.3,
+    };
     s.sun = Some(sun);
     let sample = |h: &mut Harness, s: &RenderSnapshot| {
-        let commands = h.record(s); h.q.submit(commands);
+        let commands = h.record(s);
+        h.q.submit(commands);
         h.d.poll(PollType::wait_indefinitely()).unwrap();
-        [face(h,2,0)[0],face(h,2,4)[0]]
+        [face(h, 2, 0)[0], face(h, 2, 4)[0]]
     };
-    let off = sample(&mut h,&s);
-    s.sun = Some(DirectionalSnapshot { intensity: 3., sun_size: 0., ..sun });
-    assert_eq!(sample(&mut h,&s),off, "zero size still draws a disk");
-    s.sun = Some(DirectionalSnapshot { intensity: 3., sun_size: 0.03, ..sun });
-    let small = sample(&mut h,&s);
-    s.sun = Some(DirectionalSnapshot { intensity: 3., ..sun });
-    let large = sample(&mut h,&s);
+    let off = sample(&mut h, &s);
+    s.sun = Some(DirectionalSnapshot {
+        intensity: 3.,
+        sun_size: 0.,
+        ..sun
+    });
+    assert_eq!(sample(&mut h, &s), off, "zero size still draws a disk");
+    s.sun = Some(DirectionalSnapshot {
+        intensity: 3.,
+        sun_size: 0.03,
+        ..sun
+    });
+    let small = sample(&mut h, &s);
+    s.sun = Some(DirectionalSnapshot {
+        intensity: 3.,
+        ..sun
+    });
+    let large = sample(&mut h, &s);
     println!("probe disk center/edge: off {off:?}, small {small:?}, large {large:?}");
-    assert!(large[0]>off[0]+2.9 && large[1]>small[1]+1.0);
+    assert!(large[0] > off[0] + 2.9 && large[1] > small[1] + 1.0);
     assert!(h.r.resources.sky_bake_tex.is_none());
     // Sky drawing leaves depth writable by foreground geometry in a probe face.
-    let mut scene = snap_with(s.meshes.clone(), MeshId::CUBE, Mat4::from_translation(Vec3::Z*2.5));
+    let mut scene = snap_with(
+        s.meshes.clone(),
+        MeshId::CUBE,
+        Mat4::from_translation(Vec3::Z * 2.5),
+    );
     scene.instances[0].material.albedo = Vec3::ZERO;
     // The later sectioned draw must not overwrite nearer ordinary PBR.
     let mut far = scene.instances[0].clone();
-    far.model = Mat4::from_translation(Vec3::Z*5.0);
+    far.model = Mat4::from_translation(Vec3::Z * 5.0);
     far.prev_model = far.model;
     far.object_id = 1;
     far.material.emissive_intensity = 4.;
     far.material.albedo = Vec3::Y;
     far.sectioned = true;
-    scene.instances = vec![scene.instances[0].clone(),far].into();
+    scene.instances = vec![scene.instances[0].clone(), far].into();
     scene.reflection_probes_enabled = true;
     scene.reflection_probes = vec![ReflectionProbeSnapshot::default()];
-    scene.sky_source = SkySource::Graph(Some(graph(K::ConstantColor { value:[1.,0.,0.] }, 819)));
-    scene.sky_env_intensity=0.75;
-    let cmd=h.record(&scene); h.q.submit(cmd); h.d.poll(PollType::wait_indefinitely()).unwrap();
-    let covered=face(&h,4,0); let clear=face(&h,5,0);
-    assert!(covered[0]<0.65 && covered[1]<0.1 && (clear[0]-0.75).abs()<0.004, "probe depth: foreground={covered:?}, sky={clear:?}");
+    scene.sky_source = SkySource::Graph(Some(graph(
+        K::ConstantColor {
+            value: [1., 0., 0.],
+        },
+        819,
+    )));
+    scene.sky_env_intensity = 0.75;
+    let cmd = h.record(&scene);
+    h.q.submit(cmd);
+    h.d.poll(PollType::wait_indefinitely()).unwrap();
+    let covered = face(&h, 4, 0);
+    let clear = face(&h, 5, 0);
+    assert!(
+        covered[0] < 0.65 && covered[1] < 0.1 && (clear[0] - 0.75).abs() < 0.004,
+        "probe depth: foreground={covered:?}, sky={clear:?}"
+    );
     println!("probe depth foreground={covered:?}, unobstructed={clear:?}");
-
 }
 
 /// Use a real GBuffer receiver, not an empty raster target (sky pixels intentionally have no GI).
 #[test]
 #[ignore = "requires hardware Vulkan"]
 fn ssrtgi_selected_sky_miss_colour_gpu() {
-    let mut h=Harness::new();
-    let mut s=snap_with(std::sync::Arc::new(MeshLibrary::procedural()),MeshId::CUBE,
-        Mat4::from_scale_rotation_translation(Vec3::new(4.,4.,1.),glam::Quat::IDENTITY,Vec3::new(0.,0.,-3.)));
-    s.camera.proj=glam::camera::rh::proj::directx::perspective(65f32.to_radians(),1.5,0.1,100.);
-    s.camera.view_proj=s.camera.proj;
-    s.camera.inv_view_proj=s.camera.proj.inverse();
-    s.camera.position=Vec3::ZERO;
-    s.gi_enabled=true; s.directional_gi_enabled=false; s.probe_gi=false; s.indirect_enabled=false;
-    s.gi_accum_enabled=true; s.ssrtgi.proxy_fallback=false; s.ssrtgi.ambient_cube=false;
-    s.taa_enabled=false; s.sun=None; s.sky_env_intensity=0.75;
-    for ycocg in [false,true] {
-        s.ssrtgi_ycocg_enabled=ycocg;
-        for (i,color) in [[1.,0.,0.],[0.,1.,0.]].into_iter().enumerate() {
-            s.sky_source=crate::snapshot::SkySource::Graph(Some(graph(K::ConstantColor{value:color},920+i as u64)));
-            let commands=h.record(&s);h.q.submit(commands);h.d.poll(PollType::wait_indefinitely()).unwrap();
-            let t=&h.r.resources.rt.gi_tex;let b=texel(&h,t,0,Origin3d{x:t.width()/2,y:t.height()/2,z:0});
-            let actual=std::array::from_fn::<_,3,_>(|j|decode_half(u16::from_le_bytes([b[j*2],b[j*2+1]])));
-            eprintln!("SSRTGI {} {:?}: {:?}",if ycocg {"YCoCg"}else{"RGB"},color,actual);
-            assert!(actual[i]>0.1 && actual[1-i].abs()<0.03 && actual[2].abs()<0.03, "unexpected GI {actual:?}");
+    let mut h = Harness::new();
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(4., 4., 1.),
+            glam::Quat::IDENTITY,
+            Vec3::new(0., 0., -3.),
+        ),
+    );
+    s.camera.proj =
+        glam::camera::rh::proj::directx::perspective(65f32.to_radians(), 1.5, 0.1, 100.);
+    s.camera.view_proj = s.camera.proj;
+    s.camera.inv_view_proj = s.camera.proj.inverse();
+    s.camera.position = Vec3::ZERO;
+    s.gi_enabled = true;
+    s.directional_gi_enabled = false;
+    s.probe_gi = false;
+    s.indirect_enabled = false;
+    s.gi_accum_enabled = true;
+    s.ssrtgi.proxy_fallback = false;
+    s.ssrtgi.ambient_cube = false;
+    s.taa_enabled = false;
+    s.sun = None;
+    s.sky_env_intensity = 0.75;
+    for ycocg in [false, true] {
+        s.ssrtgi_ycocg_enabled = ycocg;
+        for (i, color) in [[1., 0., 0.], [0., 1., 0.]].into_iter().enumerate() {
+            s.sky_source = crate::snapshot::SkySource::Graph(Some(graph(
+                K::ConstantColor { value: color },
+                920 + i as u64,
+            )));
+            let commands = h.record(&s);
+            h.q.submit(commands);
+            h.d.poll(PollType::wait_indefinitely()).unwrap();
+            let t = &h.r.resources.rt.gi_tex;
+            let b = texel(
+                &h,
+                t,
+                0,
+                Origin3d {
+                    x: t.width() / 2,
+                    y: t.height() / 2,
+                    z: 0,
+                },
+            );
+            let actual = std::array::from_fn::<_, 3, _>(|j| {
+                decode_half(u16::from_le_bytes([b[j * 2], b[j * 2 + 1]]))
+            });
+            eprintln!(
+                "SSRTGI {} {:?}: {:?}",
+                if ycocg { "YCoCg" } else { "RGB" },
+                color,
+                actual
+            );
+            assert!(
+                actual[i] > 0.1 && actual[1 - i].abs() < 0.03 && actual[2].abs() < 0.03,
+                "unexpected GI {actual:?}"
+            );
         }
     }
 }
@@ -775,33 +969,74 @@ fn ssrtgi_selected_sky_miss_colour_gpu() {
 #[test]
 #[ignore = "requires hardware Vulkan"]
 fn rolling_probes_and_previous_indirect_do_not_mix_sky_sources_gpu() {
-    let mut h=Harness::new();
-    let mut s=snap_with(std::sync::Arc::new(MeshLibrary::procedural()), MeshId::CUBE,
-        Mat4::from_translation(Vec3::new(0.,0.,-3.)));
-    s.camera.proj=glam::camera::rh::proj::directx::perspective(65f32.to_radians(),1.5,0.1,100.);
-    s.camera.view_proj=s.camera.proj; s.camera.inv_view_proj=s.camera.proj.inverse(); s.camera.position=Vec3::ZERO;
-    s.sun=None; s.ambient_sky=Vec3::ZERO; s.ambient_ground=Vec3::ZERO;
-    s.taa_enabled=false; s.ssao.enabled=false; s.sao.enabled=false; s.shadows_enabled=false; s.shadow_taa_enabled=false;
-    s.gi_enabled=false; s.gi_accum_enabled=false; s.ssr_enabled=true; s.ssr_temporal_enabled=false;
-    s.env_spec_enabled=true; s.ssr_roughness_threshold=0.01; s.sky_env_intensity=0.75;
-    s.instances[0].material.albedo=Vec3::ONE; s.instances[0].material.metalness=1.; s.instances[0].material.roughness=0.05;
-    s.reflection_probes_enabled=true;
-    s.reflection_probes=[-8.,8.].map(|x| crate::snapshot::ReflectionProbeSnapshot {
-        position:Vec3::X*x, radius:100., blend_distance:0., ..Default::default()
-    }).to_vec();
-    for indirect in [false,true] {
-        s.indirect_enabled=indirect;
-        for (frame, i) in [0,0,1,1,0,0].into_iter().enumerate() {
-            let mut rgba=vec![0u8;8]; rgba[2*i+1]=0x3c; rgba[7]=0x3c;
-            s.sky_source=crate::snapshot::SkySource::Hdri(Some(SkyEnvSnapshot {
-                key:500+i as u64, width:1, height:1, rgba_f16:std::sync::Arc::new(rgba)
+    let mut h = Harness::new();
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::from_translation(Vec3::new(0., 0., -3.)),
+    );
+    s.camera.proj =
+        glam::camera::rh::proj::directx::perspective(65f32.to_radians(), 1.5, 0.1, 100.);
+    s.camera.view_proj = s.camera.proj;
+    s.camera.inv_view_proj = s.camera.proj.inverse();
+    s.camera.position = Vec3::ZERO;
+    s.sun = None;
+    s.ambient_sky = Vec3::ZERO;
+    s.ambient_ground = Vec3::ZERO;
+    s.taa_enabled = false;
+    s.ssao.enabled = false;
+    s.sao.enabled = false;
+    s.shadows_enabled = false;
+    s.shadow_taa_enabled = false;
+    s.gi_enabled = false;
+    s.gi_accum_enabled = false;
+    s.ssr_enabled = true;
+    s.ssr_temporal_enabled = false;
+    s.env_spec_enabled = true;
+    s.ssr_roughness_threshold = 0.01;
+    s.sky_env_intensity = 0.75;
+    s.instances[0].material.albedo = Vec3::ONE;
+    s.instances[0].material.metalness = 1.;
+    s.instances[0].material.roughness = 0.05;
+    s.reflection_probes_enabled = true;
+    s.reflection_probes = [-8., 8.]
+        .map(|x| crate::snapshot::ReflectionProbeSnapshot {
+            position: Vec3::X * x,
+            radius: 100.,
+            blend_distance: 0.,
+            ..Default::default()
+        })
+        .to_vec();
+    for indirect in [false, true] {
+        s.indirect_enabled = indirect;
+        for (frame, i) in [0, 0, 1, 1, 0, 0].into_iter().enumerate() {
+            let mut rgba = vec![0u8; 8];
+            rgba[2 * i + 1] = 0x3c;
+            rgba[7] = 0x3c;
+            s.sky_source = crate::snapshot::SkySource::Hdri(Some(SkyEnvSnapshot {
+                key: 500 + i as u64,
+                width: 1,
+                height: 1,
+                rgba_f16: std::sync::Arc::new(rgba),
             }));
-            let cmd=h.record(&s);h.q.submit(cmd);h.d.poll(PollType::wait_indefinitely()).unwrap();
-            let b=center_bytes(&h,"reflect");
-            let pixel=std::array::from_fn::<_,3,_>(|j|decode_half(u16::from_le_bytes([b[j*2],b[j*2+1]])));
-            let expected=if indirect && frame%2==1 {1.5}else{0.75};
-            assert!((pixel[i]-expected).abs()<0.015 && pixel[1-i].abs()<0.005 && pixel[2].abs()<0.005,
-                    "frame {frame}, indirect {indirect}, channel {i}: {pixel:?}");
+            let cmd = h.record(&s);
+            h.q.submit(cmd);
+            h.d.poll(PollType::wait_indefinitely()).unwrap();
+            let b = center_bytes(&h, "reflect");
+            let pixel = std::array::from_fn::<_, 3, _>(|j| {
+                decode_half(u16::from_le_bytes([b[j * 2], b[j * 2 + 1]]))
+            });
+            let expected = if indirect && frame % 2 == 1 {
+                1.5
+            } else {
+                0.75
+            };
+            assert!(
+                (pixel[i] - expected).abs() < 0.015
+                    && pixel[1 - i].abs() < 0.005
+                    && pixel[2].abs() < 0.005,
+                "frame {frame}, indirect {indirect}, channel {i}: {pixel:?}"
+            );
         }
     }
 }
@@ -1058,7 +1293,9 @@ fn cloud_shadow_transport() {
     assert_eq!(sample(a, 0., Vec3::NEG_Y), vec![1.; 12]);
     a.clouds.density = 0.000001;
     // A nonzero optical depth may round down by one FP16 step at 1.
-    assert!(sample(a, 0., Vec3::Y).iter().all(|v| (1.-v).abs()<=1./2048.));
+    assert!(sample(a, 0., Vec3::Y)
+        .iter()
+        .all(|v| (1. - v).abs() <= 1. / 2048.));
 }
 
 #[path = "cloud_thickness_map_gpu.rs"]
@@ -1066,3 +1303,180 @@ mod cloud_thickness_map_gpu;
 
 #[path = "cloud_refresh_gpu.rs"]
 mod cloud_refresh_gpu;
+
+/// Linear HDR readback from the actual camera, convolved environment and all six
+/// faces of a realtime capture. Synthetic enlarged disk makes its terminator
+/// resolvable even in this 96x64 test; the real ephemeris radius is covered by
+/// the high-resolution acceptance scenes.
+#[test]
+#[ignore = "requires hardware Vulkan"]
+fn time_of_day_moon_camera_probe_and_ibl_gpu() {
+    use crate::snapshot::{
+        CelestialSnapshot, DirectionalSnapshot, ReflectionProbeSnapshot, SkySource,
+    };
+    let mut h = Harness::new();
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
+    s.instances = Vec::new().into();
+    s.reflection_probes_enabled = true;
+    s.reflection_probes = vec![ReflectionProbeSnapshot::default()];
+    s.taa_enabled = false;
+    s.sky_source = SkySource::Procedural;
+    s.sun = Some(DirectionalSnapshot {
+        dir_to_light: -Vec3::Y,
+        color: Vec3::ONE,
+        intensity: 0.,
+        sun_size: 0.,
+    });
+    let view = Mat4::look_to_rh(Vec3::ZERO, Vec3::Y, Vec3::Z);
+    let proj = Mat4::perspective_rh(0.7, 1.5, 0.1, 100.);
+    s.camera.view = view;
+    s.camera.inv_view = view.inverse();
+    s.camera.proj = proj;
+    s.camera.view_proj = proj * view;
+    s.camera.inv_view_proj = s.camera.view_proj.inverse();
+    s.celestial = CelestialSnapshot {
+        automatic: true,
+        moon_direction: [0., 1., 0.],
+        moon_right: [1., 0., 0.],
+        moon_up: [0., 0., 1.],
+        sun_direction_disk: [0., 0., 1.],
+        moon_radius_rad: 0.24,
+        moon_radiance: 2.,
+        star_axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    let read = |h: &mut Harness, s: &RenderSnapshot| {
+        let cmd = h.record(s);
+        h.q.submit(cmd);
+        h.d.poll(PollType::wait_indefinitely()).unwrap();
+        let texture = &h.r.resources.probe_cube_tex;
+        let probe = |z, x: i32| {
+            let p = texel(
+                h,
+                texture,
+                0,
+                Origin3d {
+                    x: (texture.width() as i32 / 2 + x) as u32,
+                    y: texture.height() / 2,
+                    z,
+                },
+            );
+            decode_half(u16::from_le_bytes([p[0], p[1]]))
+        };
+        let face = std::array::from_fn::<_, 6, _>(|i| probe(i as u32, 0));
+        let dx = (texture.width() as f32 * 0.058).round() as i32;
+        let env = h.samples()[2][0];
+        (
+            center_hdr(h, "light buffer"),
+            env,
+            face,
+            [probe(2, -dx), probe(2, dx)],
+        )
+    };
+    let full = read(&mut h, &s);
+    s.celestial.sun_direction_disk = [0., 0., -1.];
+    let new = read(&mut h, &s);
+    println!("full/new camera, GGX +Y, 6 probe faces and terminator: {full:?} / {new:?}");
+    assert!(full.0 > new.0 + 1.85 && full.1 > new.1 + 1.85 && full.2[2] > new.2[2] + 1.85);
+    for face in [0, 1, 3, 4, 5] {
+        assert_eq!(full.2[face], new.2[face]);
+    }
+    s.celestial.sun_direction_disk = [1., 0., 0.];
+    let quarter = read(&mut h, &s);
+    s.celestial.sun_direction_disk = [-1., 0., 0.];
+    let waning = read(&mut h, &s);
+    println!(
+        "opposite quarter edge pairs: {:?} / {:?}",
+        quarter.3, waning.3
+    );
+    assert!((quarter.3[0] - quarter.3[1]) * (waning.3[0] - waning.3[1]) < -0.3);
+    // Tiny physical-time changes must not schedule a new GGX convolution or
+    // evict existing rolling captures; a seek must invalidate both.
+    let prev = h.r.resources.sky_plan;
+    let before = s.celestial.moon_radius_rad;
+    s.celestial.moon_radius_rad = before + 0.000001;
+    let next = crate::passes::env_spec::SkyPlan::for_frame(&s, &h.r.resources, 75);
+    assert_ne!(prev.key, next.key);
+    assert_eq!(
+        (prev.env_key, prev.probe_key),
+        (next.env_key, next.probe_key)
+    );
+    s.celestial.discontinuity += 1;
+    let cut = crate::passes::env_spec::SkyPlan::for_frame(&s, &h.r.resources, 76);
+    assert_ne!(prev.probe_key, cut.probe_key);
+    assert_ne!(prev.env_key, cut.env_key);
+}
+
+#[test]
+#[ignore = "requires hardware Vulkan"]
+fn time_of_day_ambient_cube_preserves_history_until_seek() {
+    let mut h = Harness::new();
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
+    s.indirect_enabled = false;
+    s.ssrtgi.proxy_fallback = true;
+    s.ssrtgi.ambient_cube = true;
+    s.celestial.automatic = true;
+    s.sun = Some(crate::snapshot::DirectionalSnapshot {
+        dir_to_light: Vec3::Y,
+        color: Vec3::ONE,
+        intensity: 1.,
+        sun_size: 0.02,
+    });
+    let mut epoch = |s: &RenderSnapshot| {
+        let commands = h.record(s);
+        h.q.submit(commands);
+        h.d.poll(PollType::wait_indefinitely()).unwrap();
+        h.r.resources.rt.ambient_cube.header[0]
+    };
+    let initial = epoch(&s);
+    assert_ne!(initial, 0);
+    s.sun.as_mut().unwrap().dir_to_light = Vec3::new(0.0001, 1., 0.).normalize();
+    assert_eq!(
+        epoch(&s),
+        initial,
+        "a smooth tick must retain the probe table"
+    );
+    s.sun.as_mut().unwrap().dir_to_light = Vec3::X;
+    let evening = epoch(&s);
+    assert_ne!(evening, initial, "converged probes must follow the day");
+    s.celestial.discontinuity += 1;
+    assert_ne!(epoch(&s), evening, "seek must invalidate irradiance");
+}
+
+#[test]
+#[ignore = "requires hardware Vulkan"]
+fn time_of_day_override_below_horizon_skips_shadow_march() {
+    let mut h = Harness::new();
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
+    s.sun = Some(crate::snapshot::DirectionalSnapshot {
+        dir_to_light: -Vec3::Y,
+        color: Vec3::ONE,
+        intensity: 1.,
+        sun_size: 0.02,
+    });
+    for automatic in [false, true] {
+        s.celestial.automatic = automatic;
+        let commands = h.record(&s);
+        h.q.submit(commands);
+        h.d.poll(PollType::wait_indefinitely()).unwrap();
+        let report = h.r.take_frame_report().unwrap();
+        let march = report
+            .stages
+            .iter()
+            .flat_map(|stage| &stage.sub_passes)
+            .any(|name| name.starts_with("shadow march"));
+        assert_eq!(march, !automatic);
+    }
+}

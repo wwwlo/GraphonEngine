@@ -32,31 +32,31 @@ use crate::snapshot::{
     FrameFnSource, InstanceSnapshot, SgFnGraph, SgFrameGraph, INITIAL_INSTANCE_CAPACITY,
     MAX_DECALS, MAX_POINT_LIGHTS,
 };
+pub(crate) mod ambient_cube;
 mod bgl_specs;
-#[cfg(test)]
-mod fog_noise_3d_tests;
 pub(crate) mod blue_noise;
 mod contact_filter;
 mod contact_rt_queue;
 mod contact_shadows;
 mod contact_vgsf;
+#[cfg(test)]
+mod fog_noise_3d_tests;
+mod hybrid_draw_policy;
+pub(crate) mod hybrid_frame;
+pub(crate) mod hybrid_kbuffer;
+pub(crate) mod hybrid_material;
+pub(crate) mod rgb_motion;
 pub(crate) mod shadow_denoiser;
 mod shadow_denoiser_debug;
 mod shadow_denoiser_spatial;
 mod shadow_local;
 mod shadow_penumbra;
 mod shadow_tiles;
-pub(crate) mod world_cascade;
-pub(crate) mod ambient_cube;
-pub(crate) mod rgb_motion;
-pub(crate) mod ycocg_history;
 pub(crate) mod transparency_debug;
-pub(crate) mod hybrid_kbuffer;
-pub(crate) mod hybrid_material;
-pub(crate) mod hybrid_frame;
-mod hybrid_draw_policy;
-pub(crate) use bgl_specs::{sky_entries, sky_layout};
+pub(crate) mod world_cascade;
+pub(crate) mod ycocg_history;
 use bgl_specs::*;
+pub(crate) use bgl_specs::{sky_entries, sky_layout};
 
 pub(crate) mod decal_graph;
 mod depth_bounds;
@@ -70,8 +70,8 @@ mod ensure;
 mod native_material_shader;
 pub(crate) use native_material_shader::image_offset;
 use native_material_shader::{native_material_source, NativeMaterialPass};
-pub(crate) mod fog_spatial;
 pub mod fog_media;
+pub(crate) mod fog_spatial;
 mod frame_init;
 pub(crate) use frame_init::upload_fog_tex as upload_r8_map;
 mod frame_types;
@@ -95,13 +95,13 @@ use texture_descriptor_table::GpuTextureDescriptorTable;
 pub use texture_descriptor_table::{DescriptorSyncStats, GpuTextureDescriptor};
 mod ray_cache;
 mod ray_pipeline;
+mod render_targets;
+pub(crate) mod sh_adaptive;
+pub(crate) mod signal_spatial;
 pub(crate) mod ssrtgi_hybrid;
 pub(crate) mod ssrtgi_miss_queue;
 #[cfg(test)]
 mod ssrtgi_transport_tests;
-mod render_targets;
-pub(crate) mod sh_adaptive;
-pub(crate) mod signal_spatial;
 pub use ray_pipeline::RayPipeline;
 use ray_pipeline::RayShader;
 #[cfg(test)]
@@ -147,10 +147,27 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         "transport_hash.wgsl",
         include_str!("../../../shaders/transport_hash.wgsl"),
     ),
-    ("fog_phase.wgsl", include_str!("../../../shaders/fog_phase.wgsl")),
+    (
+        "fog_phase.wgsl",
+        include_str!("../../../shaders/fog_phase.wgsl"),
+    ),
     ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
-    ("sky_radiance.wgsl", include_str!("../../../shaders/sky_radiance.wgsl")),
-    ("sky_selected.wgsl", include_str!("../../../shaders/sky_selected.wgsl")),
+    (
+        "celestial_model.wgsl",
+        include_str!("../../../shaders/celestial_model.wgsl"),
+    ),
+    (
+        "celestial_sky.wgsl",
+        include_str!("../../../shaders/celestial_sky.wgsl"),
+    ),
+    (
+        "sky_radiance.wgsl",
+        include_str!("../../../shaders/sky_radiance.wgsl"),
+    ),
+    (
+        "sky_selected.wgsl",
+        include_str!("../../../shaders/sky_selected.wgsl"),
+    ),
     (
         "contact_lighting.wgsl",
         include_str!("../../../shaders/contact_lighting.wgsl"),
@@ -171,19 +188,40 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         "objects.wgsl",
         include_str!("../../../shaders/objects.wgsl"),
     ),
-    ("skin_palette.wgsl", include_str!("../../../shaders/skin_palette.wgsl")),
-    ("skin_palette_history.wgsl", include_str!("../../../shaders/skin_palette_history.wgsl")),
+    (
+        "skin_palette.wgsl",
+        include_str!("../../../shaders/skin_palette.wgsl"),
+    ),
+    (
+        "skin_palette_history.wgsl",
+        include_str!("../../../shaders/skin_palette_history.wgsl"),
+    ),
     ("morph.wgsl", include_str!("../../../shaders/morph.wgsl")),
     (
         "triangle_intersect.wgsl",
         include_str!("../../../shaders/triangle_intersect.wgsl"),
     ),
     ("terrain_query.wgsl", graphon_sdf::terrain::TERRAIN_QUERY),
-    ("proxy_trace_policy.wgsl", include_str!("../../../shaders/proxy_trace_policy.wgsl")),
-    ("ambient_cube_policy.wgsl", include_str!("../../../shaders/ambient_cube_policy.wgsl")),
-    ("ambient_cube_job.wgsl", include_str!("../../../shaders/ambient_cube_job.wgsl")),
-    ("hybrid_surface_light.wgsl", include_str!("../../../shaders/hybrid_surface_light.wgsl")),
-    ("ssrtgi_world_miss.wgsl", include_str!("../../../shaders/ssrtgi_world_miss.wgsl")),
+    (
+        "proxy_trace_policy.wgsl",
+        include_str!("../../../shaders/proxy_trace_policy.wgsl"),
+    ),
+    (
+        "ambient_cube_policy.wgsl",
+        include_str!("../../../shaders/ambient_cube_policy.wgsl"),
+    ),
+    (
+        "ambient_cube_job.wgsl",
+        include_str!("../../../shaders/ambient_cube_job.wgsl"),
+    ),
+    (
+        "hybrid_surface_light.wgsl",
+        include_str!("../../../shaders/hybrid_surface_light.wgsl"),
+    ),
+    (
+        "ssrtgi_world_miss.wgsl",
+        include_str!("../../../shaders/ssrtgi_world_miss.wgsl"),
+    ),
     (
         "proxies.wgsl",
         include_str!("../../../shaders/proxies.wgsl"),
@@ -241,10 +279,22 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         "gi_sh_sampling.wgsl",
         include_str!("../../../shaders/gi_sh_sampling.wgsl"),
     ),
-    ("fog_slice_depth.wgsl", include_str!("../../../shaders/fog_slice_depth.wgsl")),
-    ("fog_sphere_profile.wgsl", include_str!("../../../shaders/fog_sphere_profile.wgsl")),
-    ("display_restore.wgsl", include_str!("../../../shaders/display_restore.wgsl")),
-    ("fog_noise_3d.wgsl", include_str!("../../../shaders/fog_noise_3d.wgsl")),
+    (
+        "fog_slice_depth.wgsl",
+        include_str!("../../../shaders/fog_slice_depth.wgsl"),
+    ),
+    (
+        "fog_sphere_profile.wgsl",
+        include_str!("../../../shaders/fog_sphere_profile.wgsl"),
+    ),
+    (
+        "display_restore.wgsl",
+        include_str!("../../../shaders/display_restore.wgsl"),
+    ),
+    (
+        "fog_noise_3d.wgsl",
+        include_str!("../../../shaders/fog_noise_3d.wgsl"),
+    ),
     (
         "denoise_common.wgsl",
         include_str!("../../../shaders/denoise_common.wgsl"),
@@ -287,7 +337,14 @@ pub(crate) fn try_resolve_imports(src: &str) -> Result<String, String> {
 
 fn try_resolve_imports_for(src: &str, terrain: bool) -> Result<String, String> {
     let mut out = String::with_capacity(src.len() * 2);
-    try_expand_imports(src, &mut out, &mut std::collections::HashSet::new(), true, terrain, None)?;
+    try_expand_imports(
+        src,
+        &mut out,
+        &mut std::collections::HashSet::new(),
+        true,
+        terrain,
+        None,
+    )?;
     Ok(out)
 }
 
@@ -327,7 +384,9 @@ fn try_expand_imports(
                 out.push_str(include_str!("../../../shaders/triangle_query_proxy.wgsl"));
                 out.push('\n');
             } else if *module_name == "proxies.wgsl" {
-                let options = hybrid.map(|s| s.bvh).unwrap_or_else(crate::bvh::ProxyBvhOptions::runtime);
+                let options = hybrid
+                    .map(|s| s.bvh)
+                    .unwrap_or_else(crate::bvh::ProxyBvhOptions::runtime);
                 let source = options.specialize(module_src);
                 try_expand_imports(&source, out, seen, triangles, terrain, hybrid)?;
             } else if *module_name == "proxy_trace_policy.wgsl" && hybrid.is_some() {
@@ -340,11 +399,17 @@ fn try_expand_imports(
                 });
                 out.push_str("fn hybrid_instrumented()->bool{return PT_AUDIT_PAGE==12u;}\n");
                 crate::hybrid_trace::append_trace_library(out, cache);
-            } else if hybrid.is_some() && matches!(*module_name,
-                "ssrtgi_world_miss.wgsl" | "ambient_cube_policy.wgsl" | "ambient_cube_job.wgsl") {
+            } else if hybrid.is_some()
+                && matches!(
+                    *module_name,
+                    "ssrtgi_world_miss.wgsl" | "ambient_cube_policy.wgsl" | "ambient_cube_job.wgsl"
+                )
+            {
                 let implementation = match *module_name {
                     "ssrtgi_world_miss.wgsl" => include_str!("../../../shaders/ssrtgi_hybrid.wgsl"),
-                    "ambient_cube_policy.wgsl" => include_str!("../../../shaders/ambient_cube_hybrid.wgsl"),
+                    "ambient_cube_policy.wgsl" => {
+                        include_str!("../../../shaders/ambient_cube_hybrid.wgsl")
+                    }
                     _ => include_str!("../../../shaders/ambient_cube_dirty_job.wgsl"),
                 };
                 try_expand_imports(implementation, out, seen, triangles, terrain, hybrid)?;
@@ -366,15 +431,33 @@ fn try_expand_imports(
 
 /// Only used for a ready RGB/YCoCg Hybrid scene. The native RT, SH, legacy cascade
 /// and ordinary proxy pipelines keep their original programs and resource layouts.
-pub(crate) fn resolve_ssrtgi_hybrid_source(cache: bool, options: crate::bvh::ProxyBvhOptions) -> String {
-    resolve_hybrid_gi_program(include_str!("../../../shaders/gi_trace.wgsl"), cache, options)
+pub(crate) fn resolve_ssrtgi_hybrid_source(
+    cache: bool,
+    options: crate::bvh::ProxyBvhOptions,
+) -> String {
+    resolve_hybrid_gi_program(
+        include_str!("../../../shaders/gi_trace.wgsl"),
+        cache,
+        options,
+    )
 }
 
-pub(crate) fn resolve_ambient_hybrid_update_source(cache: bool, options: crate::bvh::ProxyBvhOptions) -> String {
-    resolve_hybrid_gi_program(include_str!("../../../shaders/ambient_cube_update.wgsl"), cache, options)
+pub(crate) fn resolve_ambient_hybrid_update_source(
+    cache: bool,
+    options: crate::bvh::ProxyBvhOptions,
+) -> String {
+    resolve_hybrid_gi_program(
+        include_str!("../../../shaders/ambient_cube_update.wgsl"),
+        cache,
+        options,
+    )
 }
 
-fn resolve_hybrid_gi_program(root: &str, cache: bool, options: crate::bvh::ProxyBvhOptions) -> String {
+fn resolve_hybrid_gi_program(
+    root: &str,
+    cache: bool,
+    options: crate::bvh::ProxyBvhOptions,
+) -> String {
     let mut out = String::new();
     try_expand_imports(
         root,
@@ -382,7 +465,10 @@ fn resolve_hybrid_gi_program(root: &str, cache: bool, options: crate::bvh::Proxy
         &mut std::collections::HashSet::new(),
         false,
         true,
-        Some(GiHybridImports { bvh: options, cache }),
+        Some(GiHybridImports {
+            bvh: options,
+            cache,
+        }),
     )
     .expect("built-in Hybrid GI shader imports");
     out
@@ -442,8 +528,14 @@ fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
     shader_for_terrain(device, label, src, true)
 }
 
-fn shader_for_terrain(device: &Device, label: &str, src: &str, terrain: bool) -> wgpu::ShaderModule {
-    let resolved = try_resolve_imports_for(src, terrain).unwrap_or_else(|e| panic!("shader #import: {e}"));
+fn shader_for_terrain(
+    device: &Device,
+    label: &str,
+    src: &str,
+    terrain: bool,
+) -> wgpu::ShaderModule {
+    let resolved =
+        try_resolve_imports_for(src, terrain).unwrap_or_else(|e| panic!("shader #import: {e}"));
     let resolved = if crate::raytracing::wide_bvh_width() == 2 {
         resolved
             .replace(

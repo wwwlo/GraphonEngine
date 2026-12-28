@@ -28,6 +28,8 @@ const SHADER_SRC: &str = concat!(
     "\n",
     include_str!("../../../../shaders/triangle_wide_query.wgsl"),
     "\n",
+    include_str!("../../../../shaders/celestial_model.wgsl"),
+    "\n",
     include_str!("../../../../shaders/sky_radiance.wgsl"),
     "\n",
     include_str!("../../../../shaders/probe_bake.wgsl")
@@ -128,6 +130,9 @@ pub struct BakeLight {
 
 /// Immutable view from the exact submitted frame requested by the editor.
 pub struct ProbeSkyFrame {
+    pub override_sun: bool,
+    pub optics: [[f32; 4]; 16],
+    pub sun: Option<([f32; 3], [f32; 3])>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub sampled: Option<(wgpu::Texture, f32)>,
@@ -138,6 +143,7 @@ pub type ProbeSkyReply = std::sync::mpsc::Sender<Result<ProbeSkyFrame, String>>;
 /// without an analytic disk: direct sunlight is already sampled by NEE.
 #[derive(Clone, Debug, Default)]
 pub struct BakeEnv {
+    pub sky_optics: [[f32; 4]; 16],
     /// Rgba16Float equirect and linear gain; the texture belongs to the bake device.
     pub sampled_sky: Option<(wgpu::Texture, f32)>,
     /// Направление к солнцу (нормированное) и цвет × интенсивность.
@@ -293,8 +299,13 @@ pub fn bake(
         None => {
             dummy = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("APV analytic sky placeholder"),
-                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-                mip_level_count: 1, sample_count: 1,
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba16Float,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
@@ -311,23 +322,35 @@ pub fn bake(
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
+    let optics: Vec<f32> = env.sky_optics.iter().flatten().copied().collect();
+    let optics_buf = buf(
+        "APV frozen celestial optics",
+        &optics,
+        wgpu::BufferUsages::UNIFORM,
+    );
+    queue.write_buffer(&optics_buf, 0, &f32_bytes(&optics));
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("probe bake bgl"),
         entries: &[
             uniform_entry(0),
+            uniform_entry(96),
             storage_entry(1, true),
             storage_entry(2, true),
             storage_entry(3, true),
             storage_entry(4, false),
             wgpu::BindGroupLayoutEntry {
-                binding: 5, visibility: wgpu::ShaderStages::COMPUTE,
+                binding: 5,
+                visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2, multisampled: false,
-                }, count: None,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
             },
             wgpu::BindGroupLayoutEntry {
-                binding: 6, visibility: wgpu::ShaderStages::COMPUTE,
+                binding: 6,
+                visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
@@ -434,8 +457,18 @@ pub fn bake(
                     binding: 4,
                     resource: out_buf.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&sky_view) },
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&sky_sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 96,
+                    resource: optics_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&sky_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::Sampler(&sky_sampler),
+                },
             ],
         });
 
@@ -459,7 +492,10 @@ pub fn bake(
             let _ = tx.send(r);
         });
         device
-            .poll(wgpu::PollType::Wait { submission_index: Some(brick_submission), timeout: None })
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(brick_submission),
+                timeout: None,
+            })
             .map_err(|e| format!("бейк проб: poll: {e}"))?;
         rx.recv()
             .expect("map callback")

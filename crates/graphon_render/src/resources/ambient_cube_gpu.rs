@@ -34,7 +34,9 @@ fn read(d: &Device, q: &Queue, src: &Buffer) -> Vec<u8> {
     dst.unmap();
     bytes
 }
-fn frame(camera: [f32; 3]) -> Vec<u8> { frame_with_sky(camera, [0.;4]) }
+fn frame(camera: [f32; 3]) -> Vec<u8> {
+    frame_with_sky(camera, [0.; 4])
+}
 fn frame_with_sky(camera: [f32; 3], sky: [f32; 4]) -> Vec<u8> {
     let source = super::super::resolve_imports("#import \"common.wgsl\"");
     let module = naga::front::wgsl::parse_str(&source).unwrap();
@@ -141,11 +143,34 @@ fn ambient_cube_real_update_directional_energy_thin_wall_and_invalidation() {
         BufferUsages::STORAGE | BufferUsages::COPY_DST,
     );
     let mut ac = AmbientCube::new(&d);
-    let sky_tex = d.create_texture(&TextureDescriptor { label: None, size: Extent3d { width: 1,height: 1,depth_or_array_layers: 1 }, mip_level_count: 1,sample_count: 1,dimension: TextureDimension::D2,format: TextureFormat::Rgba16Float,usage: TextureUsages::TEXTURE_BINDING|TextureUsages::COPY_DST,view_formats: &[] });
+    let sky_tex = d.create_texture(&TextureDescriptor {
+        label: None,
+        size: Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba16Float,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
     let sky = sky_tex.create_view(&Default::default());
     let sampler = d.create_sampler(&Default::default());
     let set = |ac: &mut AmbientCube, key: Option<u64>, index: u64| {
-        ac.prepare(&d, key, index, 0., &proxy, &frame_buffer, &lights, &sky, &sampler);
+        ac.prepare(
+            &d,
+            key,
+            index,
+            0.,
+            &proxy,
+            &frame_buffer,
+            &lights,
+            &sky,
+            &sampler,
+        );
         q.write_buffer(&ac.table, 0, &words(&ac.header));
     };
     let update = |ac: &AmbientCube| {
@@ -271,31 +296,57 @@ fn ambient_cube_real_update_directional_energy_thin_wall_and_invalidation() {
     q.write_buffer(&proxy, 0, &floats(&[0., 0., 0., 0.]));
     set(&mut ac, Some(10), 432);
     assert_eq!(query()[2][3], 0.);
-    for f in 432..624 { set(&mut ac, Some(10), f); update(&ac); }
-    let empty=query();
-    assert!(empty[2][3]>0.99 && (empty[2][0]-empty[3][0]).abs()<0.01 && empty[2][0]<0.35);
+    for f in 432..624 {
+        set(&mut ac, Some(10), f);
+        update(&ac);
+    }
+    let empty = query();
+    assert!(empty[2][3] > 0.99 && (empty[2][0] - empty[3][0]).abs() < 0.01 && empty[2][0] < 0.35);
     // The very same update pipeline now samples an authored environment on misses.
     // Reusing its GPU table across revisions must never retain the previous colour.
-    q.write_buffer(&frame_buffer, 0, &frame_with_sky([1.,0.,0.], [1.,0.75,0.,0.]));
-    for (generation, channel) in [(11,0usize),(12,1usize)] {
-        let mut bytes=[0u8;8];
-        bytes[channel*2+1]=0x3c; bytes[7]=0x3c;
-        q.write_texture(sky_tex.as_image_copy(), &bytes, TexelCopyBufferLayout {
-            offset:0, bytes_per_row:None, rows_per_image:None,
-        }, sky_tex.size());
-        for f in 0..192 { set(&mut ac,Some(generation),f); update(&ac); }
-        let irradiance=query();
-        for direction in [2,3] {
-            let rgba=irradiance[direction];
-            assert!(rgba[3]>0.9 && (rgba[channel]-0.75).abs()<0.02
-                && rgba[1-channel].abs()<0.001 && rgba[2].abs()<0.001, "ambient sky: {rgba:?}");
+    q.write_buffer(
+        &frame_buffer,
+        0,
+        &frame_with_sky([1., 0., 0.], [1., 0.75, 0., 0.]),
+    );
+    for (generation, channel) in [(11, 0usize), (12, 1usize)] {
+        let mut bytes = [0u8; 8];
+        bytes[channel * 2 + 1] = 0x3c;
+        bytes[7] = 0x3c;
+        q.write_texture(
+            sky_tex.as_image_copy(),
+            &bytes,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: None,
+                rows_per_image: None,
+            },
+            sky_tex.size(),
+        );
+        for f in 0..192 {
+            set(&mut ac, Some(generation), f);
+            update(&ac);
         }
-        eprintln!("Ambient Cube generation {generation} +X={:?} -X={:?}",irradiance[2],irradiance[3]);
+        let irradiance = query();
+        for direction in [2, 3] {
+            let rgba = irradiance[direction];
+            assert!(
+                rgba[3] > 0.9
+                    && (rgba[channel] - 0.75).abs() < 0.02
+                    && rgba[1 - channel].abs() < 0.001
+                    && rgba[2].abs() < 0.001,
+                "ambient sky: {rgba:?}"
+            );
+        }
+        eprintln!(
+            "Ambient Cube generation {generation} +X={:?} -X={:?}",
+            irradiance[2], irradiance[3]
+        );
     }
     // A +64 m teleport aliases ALL three toroidal addresses, not just one tier.
     // Probe the new local receiver, not only the old receiver outside the grid.
     q.write_buffer(&frame_buffer, 0, &frame([64., 0., 3.]));
-    let teleported=query();
+    let teleported = query();
     assert_eq!(teleported[2][3], 0.);
     assert_eq!(teleported[8][3], 0.);
     set(&mut ac, None, 624);
@@ -308,60 +359,126 @@ fn ambient_cube_real_update_directional_energy_thin_wall_and_invalidation() {
 mod hybrid_probes;
 
 #[test]
-#[ignore="requires hardware GPU; validates compact+indirect arguments without renderer timing"]
+#[ignore = "requires hardware GPU; validates compact+indirect arguments without renderer timing"]
 fn ambient_hybrid_compaction_filters_real_tags_rejected_and_complete() {
-    let i=Instance::new(InstanceDescriptor{backends:Backends::VULKAN,..InstanceDescriptor::new_without_display_handle()});
-    let adapter=pollster::block_on(i.request_adapter(&RequestAdapterOptions{power_preference:PowerPreference::HighPerformance,force_fallback_adapter:false,..Default::default()})).unwrap();
-    assert_ne!(adapter.get_info().device_type,DeviceType::Cpu);
-    let (d,q)=pollster::block_on(adapter.request_device(&DeviceDescriptor{required_limits:graphon_gfx::desktop_limits(&adapter),..Default::default()})).unwrap();
-    let module=super::super::shader(&d,"Ambient Cube physical scheduler",include_str!("../../../../shaders/ambient_cube_schedule.wgsl"));
-    let pipe=d.create_compute_pipeline(&ComputePipelineDescriptor{label:None,layout:None,module:&module,entry_point:Some("compact_ambient_cube"),compilation_options:Default::default(),cache:None});
-    let fb=make(&d,"frame",&frame([0.;3]),BufferUsages::UNIFORM|BufferUsages::COPY_DST);
-    let tab=table(&d,PROBES);
-    let slots=make(&d,"dirty candidates",&[0;128],BufferUsages::COPY_SRC|BufferUsages::STORAGE);
-    let args=make(&d,"physical indirect",&[0;12],BufferUsages::COPY_SRC|BufferUsages::INDIRECT|BufferUsages::STORAGE);
-    let g0=bind(&d,&pipe,0,&[(0,&fb)]);
-    let g1=bind(&d,&pipe,1,&[(14,&tab),(15,&slots),(16,&args)]);
-    let scan=|src:&[u32]| {
-        q.write_buffer(&tab,0,bytemuck::cast_slice(src));
-        let mut e=d.create_command_encoder(&Default::default());
+    let i = Instance::new(InstanceDescriptor {
+        backends: Backends::VULKAN,
+        ..InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(i.request_adapter(&RequestAdapterOptions {
+        power_preference: PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .unwrap();
+    assert_ne!(adapter.get_info().device_type, DeviceType::Cpu);
+    let (d, q) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let module = super::super::shader(
+        &d,
+        "Ambient Cube physical scheduler",
+        include_str!("../../../../shaders/ambient_cube_schedule.wgsl"),
+    );
+    let pipe = d.create_compute_pipeline(&ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("compact_ambient_cube"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let fb = make(
+        &d,
+        "frame",
+        &frame([0.; 3]),
+        BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+    );
+    let tab = table(&d, PROBES);
+    let slots = make(
+        &d,
+        "dirty candidates",
+        &[0; 128],
+        BufferUsages::COPY_SRC | BufferUsages::STORAGE,
+    );
+    let args = make(
+        &d,
+        "physical indirect",
+        &[0; 12],
+        BufferUsages::COPY_SRC | BufferUsages::INDIRECT | BufferUsages::STORAGE,
+    );
+    let g0 = bind(&d, &pipe, 0, &[(0, &fb)]);
+    let g1 = bind(&d, &pipe, 1, &[(14, &tab), (15, &slots), (16, &args)]);
+    let scan = |src: &[u32]| {
+        q.write_buffer(&tab, 0, bytemuck::cast_slice(src));
+        let mut e = d.create_command_encoder(&Default::default());
         {
-            let mut p=e.begin_compute_pass(&Default::default());
-            p.set_pipeline(&pipe);p.set_bind_group(0,&g0,&[]);p.set_bind_group(1,&g1,&[]);
-            p.dispatch_workgroups(1,1,1);
+            let mut p = e.begin_compute_pass(&Default::default());
+            p.set_pipeline(&pipe);
+            p.set_bind_group(0, &g0, &[]);
+            p.set_bind_group(1, &g1, &[]);
+            p.dispatch_workgroups(1, 1, 1);
         }
         q.submit([e.finish()]);
-        let decoded=|b:Vec<u8>|b.chunks_exact(4).map(|w|u32::from_le_bytes(w.try_into().unwrap())).collect::<Vec<_>>();
-        let count=decoded(read(&d,&q,&args));
-        assert_eq!(&count[1..],&[1,1]);
-        decoded(read(&d,&q,&slots))[..count[0] as usize].to_vec()
+        let decoded = |b: Vec<u8>| {
+            b.chunks_exact(4)
+                .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let count = decoded(read(&d, &q, &args));
+        assert_eq!(&count[1..], &[1, 1]);
+        decoded(read(&d, &q, &slots))[..count[0] as usize].to_vec()
     };
-    let mut image=vec![0u32;(HEADER+STRIDE*PROBES) as usize/4];
-    image[0]=27;
-    let cold=scan(&image);
-    let expected=(0..32).map(|seq| (seq%3)*512+((seq/3)*313)%512).collect::<Vec<_>>();
-    assert_eq!(cold,expected);
+    let mut image = vec![0u32; (HEADER + STRIDE * PROBES) as usize / 4];
+    image[0] = 27;
+    let cold = scan(&image);
+    let expected = (0..32)
+        .map(|seq| (seq % 3) * 512 + ((seq / 3) * 313) % 512)
+        .collect::<Vec<_>>();
+    assert_eq!(cold, expected);
     for slot in 0..PROBES as usize {
-        let i=4+slot*40;
-        let q=slot%512;
-        for (axis,xyz) in [q&7,(q>>3)&7,q>>6].into_iter().enumerate(){
-            image[i+axis]=(-4+(xyz as i32+4).rem_euclid(8)) as u32;
+        let i = 4 + slot * 40;
+        let q = slot % 512;
+        for (axis, xyz) in [q & 7, (q >> 3) & 7, q >> 6].into_iter().enumerate() {
+            image[i + axis] = (-4 + (xyz as i32 + 4).rem_euclid(8)) as u32;
         }
-        image[i+3]=27;
+        image[i + 3] = 27;
         // Rejected placements are terminal decisions at this source generation.
-        if slot%2!=0 {image[i+6]=1;}else{image[i+7]=4;}
+        if slot % 2 != 0 {
+            image[i + 6] = 1;
+        } else {
+            image[i + 7] = 4;
+        }
     }
     assert!(scan(&image).is_empty());
-    let dirty=[2u32,77,229,511,829,1104,1503];
+    let dirty = [2u32, 77, 229, 511, 829, 1104, 1503];
     for &slot in &dirty {
-        let i=4+slot as usize*40;
-        if slot%2==0 {image[i+7]=2;} else {image[i+3]=26;}
+        let i = 4 + slot as usize * 40;
+        if slot % 2 == 0 {
+            image[i + 7] = 2;
+        } else {
+            image[i + 3] = 26;
+        }
     }
-    let mut partial=scan(&image);partial.sort_unstable();assert_eq!(partial,dirty);
+    let mut partial = scan(&image);
+    partial.sort_unstable();
+    assert_eq!(partial, dirty);
     // Keep exact completed tags; moving +1 metre only invalidates a fine slab.
-    for &slot in &dirty {let i=4+slot as usize*40;image[i+3]=27;image[i+7]=4;}
-    q.write_buffer(&fb,0,&frame([1.,0.,0.]));
-    let moved=scan(&image);assert_eq!(moved.len(),32);
-    assert!(moved.iter().all(|s|*s<512&&s%8==4));
-    eprintln!("hardware_gpu=true scheduler cold={} saturated=0 explicit_dirty={} +1m_slice={} GPU-only",cold.len(),dirty.len(),moved.len());
+    for &slot in &dirty {
+        let i = 4 + slot as usize * 40;
+        image[i + 3] = 27;
+        image[i + 7] = 4;
+    }
+    q.write_buffer(&fb, 0, &frame([1., 0., 0.]));
+    let moved = scan(&image);
+    assert_eq!(moved.len(), 32);
+    assert!(moved.iter().all(|s| *s < 512 && s % 8 == 4));
+    eprintln!(
+        "hardware_gpu=true scheduler cold={} saturated=0 explicit_dirty={} +1m_slice={} GPU-only",
+        cold.len(),
+        dirty.len(),
+        moved.len()
+    );
 }

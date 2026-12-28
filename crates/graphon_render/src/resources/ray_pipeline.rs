@@ -128,14 +128,20 @@ impl<P> RayPipeline<P> {
     }
 
     pub fn is_ready(&self, triangles: bool, terrain: bool) -> bool {
-        self.0.variants[ray_variant(triangles, terrain)].get().is_some()
+        self.0.variants[ray_variant(triangles, terrain)]
+            .get()
+            .is_some()
     }
 }
 
 impl<P: Send + Sync + 'static> RayPipeline<P> {
     /// Queue a single worker per variant. First use joins the same OnceLock;
     /// never render with a lower-quality fallback just because compilation is pending.
-    pub(crate) fn prewarm(&self, triangles: bool, terrain: bool) -> Option<std::thread::JoinHandle<()>> {
+    pub(crate) fn prewarm(
+        &self,
+        triangles: bool,
+        terrain: bool,
+    ) -> Option<std::thread::JoinHandle<()>> {
         let index = ray_variant(triangles, terrain);
         if self.is_ready(triangles, terrain) || self.0.queued[index].swap(true, Ordering::AcqRel) {
             return None;
@@ -228,7 +234,7 @@ impl RayPipeline<RenderPipeline> {
         // SSRTGI work instrumentation is opt-in and only in the RGB trace pass.
         let audit = RuntimeKey::SsrtgiAudit.text();
         let page: &[(&str, f64)] = match (entry, audit.as_ref()) {
-            ("fs_gi_trace","ambient-hybrid-routes")=>&[("PT_AUDIT_PAGE",13.0)],
+            ("fs_gi_trace", "ambient-hybrid-routes") => &[("PT_AUDIT_PAGE", 13.0)],
             ("fs_gi_trace", "hybrid-routes") => &[("PT_AUDIT_PAGE", 10.0)],
             ("fs_gi_trace", "hybrid-results") => &[("PT_AUDIT_PAGE", 11.0)],
             ("fs_gi_trace", "hybrid-work") => &[("PT_AUDIT_PAGE", 12.0)],
@@ -415,7 +421,9 @@ mod tests {
                 } else {
                     &[false, true][..]
                 } {
-                    for terrain in [false, true] { let _built = pipeline.get_for(triangles, terrain); }
+                    for terrain in [false, true] {
+                        let _built = pipeline.get_for(triangles, terrain);
+                    }
                     println!("{entry}: native={native} triangles={triangles} {info:?}");
                 }
             }
@@ -437,11 +445,25 @@ mod tests {
                 let src = resolve_ray_source_for(module, false, terrain);
                 let parsed = naga::front::wgsl::parse_str(&src)
                     .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-                    .validate(&parsed).expect("terrain program validates");
-                let field_code = parsed.functions.iter().any(|(_, f)| f.name.as_deref() == Some("terrain_header_valid"));
-                assert_eq!(field_code, terrain, "an empty arena must not even compile field traversal");
-                assert!(src.contains(if terrain { "GE_TERRAIN_PROGRAM: bool = true" } else { "GE_TERRAIN_PROGRAM: bool = false" }));
+                naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::all(),
+                )
+                .validate(&parsed)
+                .expect("terrain program validates");
+                let field_code = parsed
+                    .functions
+                    .iter()
+                    .any(|(_, f)| f.name.as_deref() == Some("terrain_header_valid"));
+                assert_eq!(
+                    field_code, terrain,
+                    "an empty arena must not even compile field traversal"
+                );
+                assert!(src.contains(if terrain {
+                    "GE_TERRAIN_PROGRAM: bool = true"
+                } else {
+                    "GE_TERRAIN_PROGRAM: bool = false"
+                }));
             }
         }
     }

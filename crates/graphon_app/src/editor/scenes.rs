@@ -146,10 +146,19 @@ impl EditorSession {
         if let Some(next) = self.scene_index(handle) {
             if let Some(current) = self.scene_index(self.active_scene) {
                 self.scenes[current].capture_post(world);
+                self.scenes[current]
+                    .source
+                    .time_of_day
+                    .clone_from(&world.time_of_day);
                 self.scenes[current].source.fog =
                     crate::scene::SceneFogSettings::from_world_fog(world);
             }
             self.scenes[next].restore_post(world);
+            world
+                .time_of_day
+                .clone_from(&self.scenes[next].source.time_of_day);
+            world.reset_time_of_day_preview();
+            world.time_overrides = Default::default();
             world.apply_scene_fog(&self.scenes[next].source.fog);
             self.grass_drags.clear();
             self.selected_scatter_field = None;
@@ -257,6 +266,48 @@ mod tests {
         assert!(!session.is_dirty(), "новая активная чиста");
         assert!(session.any_dirty(), "любая грязная — да");
         assert_eq!(session.scene_path, "b.ges", "scene_path — зеркало активной");
+    }
+
+    #[test]
+    fn time_of_day_additive_owner_keeps_its_authored_clock_and_not_preview() {
+        use crate::scene::SceneData;
+        let a = SceneData::empty();
+        let mut world = World::from_scene(&a);
+        let mut session = test_session();
+        session.reset_scenes("a.ges".into(), &a, &world);
+        let a_id = session.active_scene();
+        let mut b = SceneData::empty();
+        b.time_of_day.clock.initial_local.hour = 3;
+        let b_id = session.push_scene("b.ges".into(), b, vec![]);
+        session.set_active_scene(&mut world, b_id);
+        let mut edited = world.time_of_day.clone();
+        assert_eq!(edited.clock.initial_local.hour, 3);
+        edited.clock.initial_local.hour = 7;
+        assert!(world.set_time_of_day_settings(edited.clone()));
+        let initial = world.time_state.utc_micros();
+        assert!(world.preview_time_of_day(initial + 1_234_567));
+        session.set_active_scene(&mut world, a_id);
+        assert_eq!(world.time_of_day, a.time_of_day);
+        assert!(!world.time_of_day_preview_playing());
+        let mut inactive = SceneData::from_world_subset(&world, &session.scenes[1].entity_ids);
+        inactive.apply_settings_from(&session.scenes[1].source);
+        let saved = inactive.to_ges_string(None).unwrap();
+        assert_eq!(
+            SceneData::from_ges_str(&saved, &world.assets)
+                .unwrap()
+                .time_of_day,
+            edited
+        );
+        session.set_active_scene(&mut world, b_id);
+        assert_eq!(world.time_state.utc_micros(), initial);
+        assert_eq!(world.time_of_day, edited);
+        world.start_play();
+        session.set_active_scene(&mut world, a_id);
+        assert_eq!(
+            session.active_scene(),
+            b_id,
+            "Play must not change authored owner"
+        );
     }
 
     #[test]

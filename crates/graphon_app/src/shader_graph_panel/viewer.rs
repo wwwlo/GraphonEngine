@@ -785,7 +785,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             | SgNodeKind::ParamColor { name }
             | SgNodeKind::ParamTexture { name, .. } => return format!("№ {name}"),
             SgNodeKind::TextureAssetParameter { name, .. } => return format!("Texture 2D: {name}"),
-            SgNodeKind::TextureArrayParameter { name } => return format!("Texture 2D Array: {name}"),
+            SgNodeKind::TextureArrayParameter { name } => {
+                return format!("Texture 2D Array: {name}")
+            }
             SgNodeKind::StaticSwitch { name } => return format!("? {name}"),
             SgNodeKind::EnumSwitch { name, cases } => {
                 return format!("≡ {name} ({} вариантов)", cases.len());
@@ -1085,7 +1087,10 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 "Текстура".into()
             }
             Some(SgNodeKind::SampleTextureArray { .. } | SgNodeKind::SampleImage { .. })
-                if name == "index" || name == "array_index" => "Array Index".into(),
+                if name == "index" || name == "array_index" =>
+            {
+                "Array Index".into()
+            }
             _ => name,
         };
         ui.label(egui::RichText::new(name).small());
@@ -1392,11 +1397,22 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 // Тело ноды в snarl 0.12 — left_to_right: многорядный блок
                 // выделяем с фиксированной шириной и вертикальным лэйаутом
                 // (паттерн StickyNote).
-                self.events.changed |= ui.allocate_ui_with_layout(
-                    egui::vec2(150.0, 0.0), egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| crate::sg_details::sampler_rows_ui(ui, egui::Id::new(("sg_smp_body", node_id)),
-                        filter, wrap, aniso, true),
-                ).inner;
+                self.events.changed |= ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(150.0, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            crate::sg_details::sampler_rows_ui(
+                                ui,
+                                egui::Id::new(("sg_smp_body", node_id)),
+                                filter,
+                                wrap,
+                                aniso,
+                                true,
+                            )
+                        },
+                    )
+                    .inner;
             }
             SgNodeKind::ConstantTexture {
                 path,
@@ -1483,7 +1499,12 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                             if let Some(mip) = node.kind.mip_mode_mut() {
                                 ui.horizontal(|ui| {
                                     ui.weak("Мип");
-                                    crate::sg_details::mip_mode_combo(ui, egui::Id::new(("sg_mip_body", node_id)), mip, explicit_only);
+                                    crate::sg_details::mip_mode_combo(
+                                        ui,
+                                        egui::Id::new(("sg_mip_body", node_id)),
+                                        mip,
+                                        explicit_only,
+                                    );
                                 });
                             }
                             // Тип/пространство (SG46e) — у образца и запечённой ноды.

@@ -226,21 +226,22 @@ pub(crate) fn inspect_group(
 }
 
 // === этап R10: механический вынос из inspector.rs без изменения логики ===
-mod deformable;
 mod camera_post;
-mod local_post_assets;
-mod inspect_camera;
-mod local_post_profile;
 #[cfg(test)]
 mod camera_post_tests;
+mod deformable;
+mod inspect_camera;
 mod inspect_particles;
 mod inspect_world;
+mod local_post_assets;
+mod local_post_profile;
 mod material_pass_advanced;
 mod object;
 mod object_material;
 mod script_section;
 mod shader_rows_cache;
 mod surface_rows_cache;
+mod time_of_day_ui;
 pub(crate) use shader_rows_cache::ShaderRowsCache;
 pub(crate) use surface_rows_cache::SurfaceRowsCache;
 mod spline;

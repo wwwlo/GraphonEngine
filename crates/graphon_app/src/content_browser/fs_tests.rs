@@ -1136,7 +1136,6 @@ fn batch_copy_preserves_valid_external_uid_with_stale_fallback_exactly() {
     );
 }
 
-
 #[test]
 fn camera_post_stack_asset_copy_move_build_and_delete_index() {
     use crate::scene::{CameraPostEntry, GesRef, SceneData};
@@ -1266,7 +1265,6 @@ fn camera_post_stack_asset_copy_move_build_and_delete_index() {
     verify("dest/moved");
 }
 
-
 #[test]
 fn camera_post_stack_real_folder_rename_does_not_restore_stale_undo_paths() {
     use crate::scene::{CameraPostEntry, GesRef};
@@ -1328,218 +1326,361 @@ fn camera_post_stack_real_folder_rename_does_not_restore_stale_undo_paths() {
 
 #[test]
 fn advanced_post_lut_copy_move_build_delete_and_runtime_reload() {
-    use crate::{scene::{GesRef,SceneData},world::World};
-    use std::sync::Arc;
-    let temp=TempRoot::new("advanced_post_lut");
-    let root=&temp.0;
-    let path=root.join("pack/look.cube");
-    assert_eq!(classify("look.cube"),Some(AssetKind::ColorLut));
-    assert_eq!(subdir_of(AssetKind::ColorLut),"color_luts");
-    touch(&path);
-    let identity="LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
-    std::fs::write(&path,identity).unwrap();
-    let uid=asset_ids::ensure_uid(&path,MetaKind::ColorLut).unwrap();
-    let mut scene=SceneData::empty();
-    let asset=GesRef{uid,path:"pack/look.cube".into()};
-    scene.advanced_post.lut_asset=Some(asset.clone());
-    scene.advanced_post.lut3d.enabled=true;
-    let document=root.join("pack/camera.ges");
-    scene.save_ges(document.to_str().unwrap(),None).unwrap();
-    let reg=asset_ids::AssetRegistry::scan(root);
-    let mut world=World::from_scene_in(&SceneData::empty(),&reg);
-    world.post.lut3d=scene.advanced_post.lut3d;
-    world.scene_lut.selected=Some(asset.clone());
-    world.reload_scene_lut_in(root);
-    let table=world.scene_lut.table.clone().expect("loaded cube");
-    assert_eq!(table.size(),2);
-    // Disk changes do not affect snapshots before the corresponding watcher event.
-    std::fs::write(&path,"LUT_3D_SIZE 2\n0 0 0").unwrap();
-    world.reload_selected_lut_if_changed(root,"elsewhere.cube");
-    let snap=world.extract(1.,60.,0.1,100.);
-    assert!(Arc::ptr_eq(&table,snap.lut3d_asset.as_ref().unwrap()));
-    world.reimport_asset_in(root,"pack/look.cube").unwrap();
-    assert!(world.scene_lut.table.is_none() && world.scene_lut.error.is_some());
-    std::fs::write(&path,identity.replacen("0 0 0","1 0 0",1)).unwrap();
-    world.reimport_asset_in(root,"pack/look.cube").unwrap();
-    assert_ne!(table.key(),world.scene_lut.table.as_ref().unwrap().key());
-    let index=crate::refs_index::RefsIndex::build(root);
-    assert_eq!(deletion_users(&index,&[("pack/look.cube".into(),false)]),["pack/camera.ges"]);
-    let project=crate::project::ProjectSettings{scenes:vec![GesRef{uid:0,path:"pack/camera.ges".into()}],..Default::default()};
-    let build=crate::build::collect::collect(&project,root).unwrap();
-    assert!(build.contains_dst("pack/look.cube")&&build.contains_dst("pack/look.cube.meta"));
-    std::fs::create_dir(root.join("dest")).unwrap();
-    let report=transfer_files(root,&["pack".into()],"dest",true);
-    assert!(report.errors.is_empty(),"{report:?}");
-    let duplicate=asset_ids::read_meta(&root.join("dest/pack/look.cube")).unwrap().uid;
-    assert_ne!(duplicate,uid);
-    let verify=|prefix:&str,expected_uid:u64|{
-        let path=root.join(prefix).join("camera.ges");
-        let s=SceneData::load(path.to_str().unwrap(),&asset_ids::AssetRegistry::empty()).unwrap();
-        assert_eq!(s.advanced_post.lut_asset,Some(GesRef{uid:expected_uid,path:format!("{prefix}/look.cube")}));
+    use crate::{
+        scene::{GesRef, SceneData},
+        world::World,
     };
-    verify("pack",uid);verify("dest/pack",duplicate);
-    let index=crate::refs_index::RefsIndex::build(root);
-    rename_entry_in(root,&index,"dest/pack","moved",&[]).unwrap();
-    verify("dest/moved",duplicate);
+    use std::sync::Arc;
+    let temp = TempRoot::new("advanced_post_lut");
+    let root = &temp.0;
+    let path = root.join("pack/look.cube");
+    assert_eq!(classify("look.cube"), Some(AssetKind::ColorLut));
+    assert_eq!(subdir_of(AssetKind::ColorLut), "color_luts");
+    touch(&path);
+    let identity = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+    std::fs::write(&path, identity).unwrap();
+    let uid = asset_ids::ensure_uid(&path, MetaKind::ColorLut).unwrap();
+    let mut scene = SceneData::empty();
+    let asset = GesRef {
+        uid,
+        path: "pack/look.cube".into(),
+    };
+    scene.advanced_post.lut_asset = Some(asset.clone());
+    scene.advanced_post.lut3d.enabled = true;
+    let document = root.join("pack/camera.ges");
+    scene.save_ges(document.to_str().unwrap(), None).unwrap();
+    let reg = asset_ids::AssetRegistry::scan(root);
+    let mut world = World::from_scene_in(&SceneData::empty(), &reg);
+    world.post.lut3d = scene.advanced_post.lut3d;
+    world.scene_lut.selected = Some(asset.clone());
+    world.reload_scene_lut_in(root);
+    let table = world.scene_lut.table.clone().expect("loaded cube");
+    assert_eq!(table.size(), 2);
+    // Disk changes do not affect snapshots before the corresponding watcher event.
+    std::fs::write(&path, "LUT_3D_SIZE 2\n0 0 0").unwrap();
+    world.reload_selected_lut_if_changed(root, "elsewhere.cube");
+    let snap = world.extract(1., 60., 0.1, 100.);
+    assert!(Arc::ptr_eq(&table, snap.lut3d_asset.as_ref().unwrap()));
+    world.reimport_asset_in(root, "pack/look.cube").unwrap();
+    assert!(world.scene_lut.table.is_none() && world.scene_lut.error.is_some());
+    std::fs::write(&path, identity.replacen("0 0 0", "1 0 0", 1)).unwrap();
+    world.reimport_asset_in(root, "pack/look.cube").unwrap();
+    assert_ne!(table.key(), world.scene_lut.table.as_ref().unwrap().key());
+    let index = crate::refs_index::RefsIndex::build(root);
+    assert_eq!(
+        deletion_users(&index, &[("pack/look.cube".into(), false)]),
+        ["pack/camera.ges"]
+    );
+    let project = crate::project::ProjectSettings {
+        scenes: vec![GesRef {
+            uid: 0,
+            path: "pack/camera.ges".into(),
+        }],
+        ..Default::default()
+    };
+    let build = crate::build::collect::collect(&project, root).unwrap();
+    assert!(build.contains_dst("pack/look.cube") && build.contains_dst("pack/look.cube.meta"));
+    std::fs::create_dir(root.join("dest")).unwrap();
+    let report = transfer_files(root, &["pack".into()], "dest", true);
+    assert!(report.errors.is_empty(), "{report:?}");
+    let duplicate = asset_ids::read_meta(&root.join("dest/pack/look.cube"))
+        .unwrap()
+        .uid;
+    assert_ne!(duplicate, uid);
+    let verify = |prefix: &str, expected_uid: u64| {
+        let path = root.join(prefix).join("camera.ges");
+        let s =
+            SceneData::load(path.to_str().unwrap(), &asset_ids::AssetRegistry::empty()).unwrap();
+        assert_eq!(
+            s.advanced_post.lut_asset,
+            Some(GesRef {
+                uid: expected_uid,
+                path: format!("{prefix}/look.cube")
+            })
+        );
+    };
+    verify("pack", uid);
+    verify("dest/pack", duplicate);
+    let index = crate::refs_index::RefsIndex::build(root);
+    rename_entry_in(root, &index, "dest/pack", "moved", &[]).unwrap();
+    verify("dest/moved", duplicate);
     // Removing or replacing selected data must invalidate immediately, never reuse the previous LUT.
     std::fs::remove_file(&path).unwrap();
-    world.reload_selected_lut_if_changed(root,"pack/look.cube");
+    world.reload_selected_lut_if_changed(root, "pack/look.cube");
     assert!(world.scene_lut.table.is_none());
-    std::fs::copy(root.join("dest/moved/look.cube"),&path).unwrap();
-    std::fs::copy(asset_ids::meta_path_of(&root.join("dest/moved/look.cube")),asset_ids::meta_path_of(&path)).unwrap();
-    world.reload_selected_lut_if_changed(root,"pack/look.cube");
-    assert!(world.scene_lut.table.is_none(),"reused path must not hijack LUT UID");
+    std::fs::copy(root.join("dest/moved/look.cube"), &path).unwrap();
+    std::fs::copy(
+        asset_ids::meta_path_of(&root.join("dest/moved/look.cube")),
+        asset_ids::meta_path_of(&path),
+    )
+    .unwrap();
+    world.reload_selected_lut_if_changed(root, "pack/look.cube");
+    assert!(
+        world.scene_lut.table.is_none(),
+        "reused path must not hijack LUT UID"
+    );
 }
 
 #[test]
 fn lens_post_dirt_asset_uses_source_pixels_and_preserves_identity_across_build_copy_and_reload() {
-    use crate::{scene::{GesRef,SceneData},world::World};
+    use crate::{
+        scene::{GesRef, SceneData},
+        world::World,
+    };
     use std::sync::Arc;
-    let temp=TempRoot::new("optics_dirt");
-    let root=&temp.0;
-    let path=root.join("pack/dust.png");
+    let temp = TempRoot::new("optics_dirt");
+    let root = &temp.0;
+    let path = root.join("pack/dust.png");
     touch(&path);
-    let save_mask=|value:u8| {
-        let image=image::GrayImage::from_raw(2,2,vec![0,value,128,255]).unwrap();
+    let save_mask = |value: u8| {
+        let image = image::GrayImage::from_raw(2, 2, vec![0, value, 128, 255]).unwrap();
         image.save(&path).unwrap();
     };
     save_mask(62);
-    let uid=asset_ids::ensure_uid(&path,MetaKind::Texture).unwrap();
-    let mut scene=SceneData::empty();
-    let reference=GesRef{uid,path:"pack/dust.png".into()};
-    scene.advanced_post.dirt_mask=Some(reference.clone());
-    scene.advanced_post.lens_dirt.enabled=true;
-    let cube_path=root.join("pack/look.cube");
-    let identity="LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
-    std::fs::write(&cube_path,identity).unwrap();
-    let cube_uid=asset_ids::ensure_uid(&cube_path,MetaKind::ColorLut).unwrap();
-    scene.advanced_post.lut_asset=Some(GesRef{uid:cube_uid,path:"pack/look.cube".into()});
-    let document=root.join("pack/camera.ges");
-    scene.save_ges(document.to_str().unwrap(),None).unwrap();
-    let reg=asset_ids::AssetRegistry::scan(root);
-    let mut world=World::from_scene_in(&SceneData::empty(),&reg);
-    world.post.lens_dirt=scene.advanced_post.lens_dirt;
-    world.scene_dirt.selected=Some(reference.clone());
+    let uid = asset_ids::ensure_uid(&path, MetaKind::Texture).unwrap();
+    let mut scene = SceneData::empty();
+    let reference = GesRef {
+        uid,
+        path: "pack/dust.png".into(),
+    };
+    scene.advanced_post.dirt_mask = Some(reference.clone());
+    scene.advanced_post.lens_dirt.enabled = true;
+    let cube_path = root.join("pack/look.cube");
+    let identity = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+    std::fs::write(&cube_path, identity).unwrap();
+    let cube_uid = asset_ids::ensure_uid(&cube_path, MetaKind::ColorLut).unwrap();
+    scene.advanced_post.lut_asset = Some(GesRef {
+        uid: cube_uid,
+        path: "pack/look.cube".into(),
+    });
+    let document = root.join("pack/camera.ges");
+    scene.save_ges(document.to_str().unwrap(), None).unwrap();
+    let reg = asset_ids::AssetRegistry::scan(root);
+    let mut world = World::from_scene_in(&SceneData::empty(), &reg);
+    world.post.lens_dirt = scene.advanced_post.lens_dirt;
+    world.scene_dirt.selected = Some(reference.clone());
     world.reload_scene_dirt_in(root);
-    let mask=world.scene_dirt.mask.clone().expect("loaded mask");
-    assert_eq!(mask.dimensions(),(2,2));
-    assert_eq!(mask.luma8(),&[0,62,128,255]);
+    let mask = world.scene_dirt.mask.clone().expect("loaded mask");
+    assert_eq!(mask.dimensions(), (2, 2));
+    assert_eq!(mask.luma8(), &[0, 62, 128, 255]);
 
-    std::fs::write(&path,b"broken PNG").unwrap();
-    world.reload_selected_dirt_if_changed(root,"another.png");
-    let snap=world.extract(1.,60.,0.1,100.);
-    assert!(Arc::ptr_eq(&mask,snap.lens_dirt_mask.as_ref().unwrap()));
+    std::fs::write(&path, b"broken PNG").unwrap();
+    world.reload_selected_dirt_if_changed(root, "another.png");
+    let snap = world.extract(1., 60., 0.1, 100.);
+    assert!(Arc::ptr_eq(&mask, snap.lens_dirt_mask.as_ref().unwrap()));
     // A broken selected source must not retain old pixels or use built-in dust.
-    let _=world.reimport_asset_in(root,"pack/dust.png");
+    let _ = world.reimport_asset_in(root, "pack/dust.png");
     assert!(world.scene_dirt.mask.is_none() && world.scene_dirt.error.is_some());
-    assert!(!world.extract(1.,60.,0.1,100.).post.lens_dirt.enabled);
+    assert!(!world.extract(1., 60., 0.1, 100.).post.lens_dirt.enabled);
     assert!(world.advanced_post_state().lens_dirt.enabled);
     save_mask(10);
-    world.reload_selected_dirt_if_changed(root,"pack/dust.png");
-    let replacement=world.scene_dirt.mask.as_ref().unwrap();
-    assert_ne!(mask.key(),replacement.key());
-    assert_eq!(replacement.luma8()[1],10);
+    world.reload_selected_dirt_if_changed(root, "pack/dust.png");
+    let replacement = world.scene_dirt.mask.as_ref().unwrap();
+    assert_ne!(mask.key(), replacement.key());
+    assert_eq!(replacement.luma8()[1], 10);
 
-    let index=crate::refs_index::RefsIndex::build(root);
-    assert_eq!(deletion_users(&index,&[("pack/dust.png".into(),false)]),["pack/camera.ges"]);
-    let project=crate::project::ProjectSettings{scenes:vec![GesRef{uid:0,path:"pack/camera.ges".into()}],..Default::default()};
-    let unrelated_path=root.join("other/unreferenced.png");
+    let index = crate::refs_index::RefsIndex::build(root);
+    assert_eq!(
+        deletion_users(&index, &[("pack/dust.png".into(), false)]),
+        ["pack/camera.ges"]
+    );
+    let project = crate::project::ProjectSettings {
+        scenes: vec![GesRef {
+            uid: 0,
+            path: "pack/camera.ges".into(),
+        }],
+        ..Default::default()
+    };
+    let unrelated_path = root.join("other/unreferenced.png");
     touch(&unrelated_path);
-    std::fs::copy(&path,&unrelated_path).unwrap();
-    let unrelated_uid=asset_ids::ensure_uid(&unrelated_path,MetaKind::Texture).unwrap();
-    let mut unrelated=SceneData::empty();
-    unrelated.advanced_post.dirt_mask=Some(GesRef{uid:unrelated_uid,path:"other/unreferenced.png".into()});
-    unrelated.save_ges(root.join("other/other.ges").to_str().unwrap(),None).unwrap();
-    let build=crate::build::collect::collect(&project,root).unwrap();
-    assert!(!build.contains_dst("other/unreferenced.png") && !build.contains_dst("other/unreferenced.png.meta"));
+    std::fs::copy(&path, &unrelated_path).unwrap();
+    let unrelated_uid = asset_ids::ensure_uid(&unrelated_path, MetaKind::Texture).unwrap();
+    let mut unrelated = SceneData::empty();
+    unrelated.advanced_post.dirt_mask = Some(GesRef {
+        uid: unrelated_uid,
+        path: "other/unreferenced.png".into(),
+    });
+    unrelated
+        .save_ges(root.join("other/other.ges").to_str().unwrap(), None)
+        .unwrap();
+    let build = crate::build::collect::collect(&project, root).unwrap();
+    assert!(
+        !build.contains_dst("other/unreferenced.png")
+            && !build.contains_dst("other/unreferenced.png.meta")
+    );
     assert!(build.contains_dst("pack/dust.png") && build.contains_dst("pack/dust.png.meta"));
     // The same CPU loader reads only the copied Player tree (no Editor source fallback).
-    let packed=TempRoot::new("optics_player");
-    let project_src=packed.0.join("source.gproj");
+    let packed = TempRoot::new("optics_player");
+    let project_src = packed.0.join("source.gproj");
     project.save(&project_src).unwrap();
-    let out=packed.0.join("build");
-    crate::build::package::package(&build,&project_src,&packed.0.join("no-audio.dll"),&out,"qa",&Default::default()).unwrap();
-    let data=out.join("data");
-    let package_assets=data.join("assets");
-    assert!(!package_assets.join("pack/dust.png.meta").exists() && !package_assets.join("pack/look.cube.meta").exists());
+    let out = packed.0.join("build");
+    crate::build::package::package(
+        &build,
+        &project_src,
+        &packed.0.join("no-audio.dll"),
+        &out,
+        "qa",
+        &Default::default(),
+    )
+    .unwrap();
+    let data = out.join("data");
+    let package_assets = data.join("assets");
+    assert!(
+        !package_assets.join("pack/dust.png.meta").exists()
+            && !package_assets.join("pack/look.cube.meta").exists()
+    );
     // An ordinary editor registry may never authorize an absent sidecar.
     world.reload_scene_dirt_in(&package_assets);
     assert!(world.scene_dirt.mask.is_none());
-    let saved_registry=world.assets.clone();
-    world.assets=asset_ids::AssetRegistry::from_uids(&std::fs::read_to_string(data.join("uids.map")).unwrap()).unwrap();
+    let saved_registry = world.assets.clone();
+    world.assets = asset_ids::AssetRegistry::from_uids(
+        &std::fs::read_to_string(data.join("uids.map")).unwrap(),
+    )
+    .unwrap();
     world.reload_scene_dirt_in(&package_assets);
-    assert_eq!(world.scene_dirt.mask.as_ref().unwrap().luma8(),&[0,10,128,255]);
-    world.scene_lut.selected=scene.advanced_post.lut_asset.clone();
+    assert_eq!(
+        world.scene_dirt.mask.as_ref().unwrap().luma8(),
+        &[0, 10, 128, 255]
+    );
+    world.scene_lut.selected = scene.advanced_post.lut_asset.clone();
     world.reload_scene_lut_in(&package_assets);
-    assert_eq!(world.scene_lut.table.as_ref().unwrap().size(),2);
+    assert_eq!(world.scene_lut.table.as_ref().unwrap().size(), 2);
     // A present, conflicting editor sidecar cannot fall back to a package UID.
-    std::fs::write(package_assets.join("pack/dust.png.meta"),"uid: 3\nkind: Texture").unwrap();
+    std::fs::write(
+        package_assets.join("pack/dust.png.meta"),
+        "uid: 3\nkind: Texture",
+    )
+    .unwrap();
     world.reload_scene_dirt_in(&package_assets);
     assert!(world.scene_dirt.mask.is_none());
-    world.assets=saved_registry;
+    world.assets = saved_registry;
 
     std::fs::create_dir(root.join("dest")).unwrap();
-    let report=transfer_files(root,&["pack".into()],"dest",true);
-    assert!(report.errors.is_empty(),"{report:?}");
-    let duplicate=asset_ids::read_meta(&root.join("dest/pack/dust.png")).unwrap().uid;
-    assert_ne!(duplicate,uid);
-    let verify=|prefix:&str,expected_uid:u64|{
-        let p=root.join(prefix).join("camera.ges");
-        let s=SceneData::load(p.to_str().unwrap(),&asset_ids::AssetRegistry::empty()).unwrap();
-        assert_eq!(s.advanced_post.dirt_mask,Some(GesRef{uid:expected_uid,path:format!("{prefix}/dust.png")}));
+    let report = transfer_files(root, &["pack".into()], "dest", true);
+    assert!(report.errors.is_empty(), "{report:?}");
+    let duplicate = asset_ids::read_meta(&root.join("dest/pack/dust.png"))
+        .unwrap()
+        .uid;
+    assert_ne!(duplicate, uid);
+    let verify = |prefix: &str, expected_uid: u64| {
+        let p = root.join(prefix).join("camera.ges");
+        let s = SceneData::load(p.to_str().unwrap(), &asset_ids::AssetRegistry::empty()).unwrap();
+        assert_eq!(
+            s.advanced_post.dirt_mask,
+            Some(GesRef {
+                uid: expected_uid,
+                path: format!("{prefix}/dust.png")
+            })
+        );
     };
-    verify("pack",uid);verify("dest/pack",duplicate);
-    let index=crate::refs_index::RefsIndex::build(root);
-    rename_entry_in(root,&index,"dest/pack","moved",&[]).unwrap();
-    verify("dest/moved",duplicate);
-    std::fs::copy(asset_ids::meta_path_of(&root.join("dest/moved/dust.png")),asset_ids::meta_path_of(&path)).unwrap();
-    world.reload_selected_dirt_if_changed(root,"pack/dust.png");
-    assert!(world.scene_dirt.mask.is_none(),"reused path must not hijack mask UID");
+    verify("pack", uid);
+    verify("dest/pack", duplicate);
+    let index = crate::refs_index::RefsIndex::build(root);
+    rename_entry_in(root, &index, "dest/pack", "moved", &[]).unwrap();
+    verify("dest/moved", duplicate);
+    std::fs::copy(
+        asset_ids::meta_path_of(&root.join("dest/moved/dust.png")),
+        asset_ids::meta_path_of(&path),
+    )
+    .unwrap();
+    world.reload_selected_dirt_if_changed(root, "pack/dust.png");
+    assert!(
+        world.scene_dirt.mask.is_none(),
+        "reused path must not hijack mask UID"
+    );
     std::fs::remove_file(&path).unwrap();
-    world.reload_selected_dirt_if_changed(root,"pack/dust.png");
-    assert!(world.scene_dirt.mask.is_none() && !world.extract(1.,60.,0.1,100.).post.lens_dirt.enabled);
+    world.reload_selected_dirt_if_changed(root, "pack/dust.png");
+    assert!(
+        world.scene_dirt.mask.is_none()
+            && !world.extract(1., 60., 0.1, 100.).post.lens_dirt.enabled
+    );
 }
 
 #[test]
 fn local_post_two_masks_build_copy_rename_and_roundtrip_uid_references() {
-    use crate::scene::{GesRef,LocalPostInput,SceneData,ScenePostVolume};
-    let temp=TempRoot::new("local_optics_graph");
-    let root=&temp.0;
-    let pack=root.join("pack");std::fs::create_dir_all(&pack).unwrap();
-    let mut scene=SceneData::empty();
-    let mut ids=Vec::new();
-    for (i,name) in ["one","two"].into_iter().enumerate() {
-        let path=format!("pack/{name}.png");
-        image::GrayImage::from_raw(1,1,vec![120+i as u8]).unwrap().save(root.join(&path)).unwrap();
-        let uid=asset_ids::ensure_uid(&root.join(&path),MetaKind::Texture).unwrap();ids.push(uid);
-        let mut profile=crate::scene::LocalPostProfile::default();
-        profile.resources.dirt_mask=Some(LocalPostInput::Asset(GesRef{uid,path}));
-        scene.post_volumes.push(ScenePostVolume{
-            id:500+i as u64,name:name.into(),tags:vec![],parent:None,pos:[0.;3],rot_x:0.,rot_y:0.,rot_z:0.,
-            scale:[1.;3],unbound:true,priority:i as f32,blend_radius:1.,blend_weight:1.,
-            settings:Default::default(),shape:Default::default(),profile,
+    use crate::scene::{GesRef, LocalPostInput, SceneData, ScenePostVolume};
+    let temp = TempRoot::new("local_optics_graph");
+    let root = &temp.0;
+    let pack = root.join("pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    let mut scene = SceneData::empty();
+    let mut ids = Vec::new();
+    for (i, name) in ["one", "two"].into_iter().enumerate() {
+        let path = format!("pack/{name}.png");
+        image::GrayImage::from_raw(1, 1, vec![120 + i as u8])
+            .unwrap()
+            .save(root.join(&path))
+            .unwrap();
+        let uid = asset_ids::ensure_uid(&root.join(&path), MetaKind::Texture).unwrap();
+        ids.push(uid);
+        let mut profile = crate::scene::LocalPostProfile::default();
+        profile.resources.dirt_mask = Some(LocalPostInput::Asset(GesRef { uid, path }));
+        scene.post_volumes.push(ScenePostVolume {
+            id: 500 + i as u64,
+            name: name.into(),
+            tags: vec![],
+            parent: None,
+            pos: [0.; 3],
+            rot_x: 0.,
+            rot_y: 0.,
+            rot_z: 0.,
+            scale: [1.; 3],
+            unbound: true,
+            priority: i as f32,
+            blend_radius: 1.,
+            blend_weight: 1.,
+            settings: Default::default(),
+            shape: Default::default(),
+            profile,
         });
     }
-    let file=pack.join("zones.ges");scene.save_ges(file.to_str().unwrap(),None).unwrap();
-    let project=crate::project::ProjectSettings{scenes:vec![GesRef{uid:0,path:"pack/zones.ges".into()}],..Default::default()};
-    let plan=crate::build::collect::collect(&project,root).unwrap();
-    assert!(plan.contains_dst("pack/one.png")&&plan.contains_dst("pack/two.png"),"ship original source images for both masks");
+    let file = pack.join("zones.ges");
+    scene.save_ges(file.to_str().unwrap(), None).unwrap();
+    let project = crate::project::ProjectSettings {
+        scenes: vec![GesRef {
+            uid: 0,
+            path: "pack/zones.ges".into(),
+        }],
+        ..Default::default()
+    };
+    let plan = crate::build::collect::collect(&project, root).unwrap();
+    assert!(
+        plan.contains_dst("pack/one.png") && plan.contains_dst("pack/two.png"),
+        "ship original source images for both masks"
+    );
     std::fs::create_dir(root.join("dest")).unwrap();
-    let report=transfer_files(root,&["pack".into()],"dest",true);assert!(report.errors.is_empty(),"{report:?}");
-    let from=|file:&Path| SceneData::load(file.to_str().unwrap(),&asset_ids::AssetRegistry::empty()).unwrap();
-    let check=|s:SceneData,dir:&str,old:bool|{
-        for (i,(v,name)) in s.post_volumes.iter().zip(["one","two"]).enumerate() {
-            let a=v.profile.resources.dirt_mask.as_ref().unwrap().asset().unwrap();
-            assert_eq!(a.path,format!("{dir}/{name}.png"));
-            assert_eq!(asset_ids::read_meta(&root.join(&a.path)).unwrap().uid,a.uid);
-            assert_eq!(a.uid==ids[i],old);
+    let report = transfer_files(root, &["pack".into()], "dest", true);
+    assert!(report.errors.is_empty(), "{report:?}");
+    let from = |file: &Path| {
+        SceneData::load(file.to_str().unwrap(), &asset_ids::AssetRegistry::empty()).unwrap()
+    };
+    let check = |s: SceneData, dir: &str, old: bool| {
+        for (i, (v, name)) in s.post_volumes.iter().zip(["one", "two"]).enumerate() {
+            let a = v
+                .profile
+                .resources
+                .dirt_mask
+                .as_ref()
+                .unwrap()
+                .asset()
+                .unwrap();
+            assert_eq!(a.path, format!("{dir}/{name}.png"));
+            assert_eq!(
+                asset_ids::read_meta(&root.join(&a.path)).unwrap().uid,
+                a.uid
+            );
+            assert_eq!(a.uid == ids[i], old);
         }
     };
-    check(from(&file),"pack",true);
-    check(from(&root.join("dest/pack/zones.ges")),"dest/pack",false);
-    let index=crate::refs_index::RefsIndex::build(root);
-    rename_entry_in(root,&index,"dest/pack","moved",&[]).unwrap();
-    check(from(&root.join("dest/moved/zones.ges")),"dest/moved",false);
+    check(from(&file), "pack", true);
+    check(from(&root.join("dest/pack/zones.ges")), "dest/pack", false);
+    let index = crate::refs_index::RefsIndex::build(root);
+    rename_entry_in(root, &index, "dest/pack", "moved", &[]).unwrap();
+    check(
+        from(&root.join("dest/moved/zones.ges")),
+        "dest/moved",
+        false,
+    );
 }
 
 #[test]

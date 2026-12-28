@@ -272,7 +272,6 @@ impl FrameResources {
         &self.post_groups[idx]
     }
 
-
     /// Компиляция surface-вариантов (SG2): новые (uid, hash) собираются,
     /// изменившиеся — пересобираются. Ошибка кодогенерации/валидации не
     /// роняет кадр: вариант помечается error, gbuffer-пасс рисует его
@@ -513,8 +512,11 @@ impl FrameResources {
             * 4) as u32
     }
     pub(crate) fn camera_graph_indirect_offset(&self, gd: &GraphDraw, late: bool) -> Option<u64> {
-        self.frame_two_phase.then(|| (cull_camera_graph_args_base(self.frame_mesh_count, late, self.instance_capacity)
-            + self.camera_graph_slot(gd.byte_offset) * CULL_ARGS_STRIDE) * 4)
+        self.frame_two_phase.then(|| {
+            (cull_camera_graph_args_base(self.frame_mesh_count, late, self.instance_capacity)
+                + self.camera_graph_slot(gd.byte_offset) * CULL_ARGS_STRIDE)
+                * 4
+        })
     }
 
     pub(crate) fn draw_camera_graph<'a>(
@@ -1010,7 +1012,11 @@ impl FrameResources {
     }
 
     pub(crate) fn taa_input_group(&self, parity: u32, pre_active: bool) -> &BindGroup {
-        if pre_active { &self.groups.taa_pre[(parity & 1) as usize] } else { self.taa_group(parity) }
+        if pre_active {
+            &self.groups.taa_pre[(parity & 1) as usize]
+        } else {
+            self.taa_group(parity)
+        }
     }
 
     /// View-выход TAA по паритету (совпадает с тем, что читает композит).
@@ -1061,13 +1067,20 @@ impl FrameResources {
         &self.groups.bloom_up[idx]
     }
 
-    pub(crate) fn composite_group(&self, parity: u32, color: crate::post_chain::HdrColor) -> &BindGroup {
+    pub(crate) fn composite_group(
+        &self,
+        parity: u32,
+        color: crate::post_chain::HdrColor,
+    ) -> &BindGroup {
         &self.groups.composite[(parity % 2) as usize][color.composite_slot()]
     }
 
     pub(crate) fn presentation_groups(&self, bypass_cas: bool) -> (&BindGroup, &BindGroup) {
-        if bypass_cas { (&self.groups.blit_fallback, &self.groups.easu_fallback) }
-        else { (self.blit_group(), self.easu_group()) }
+        if bypass_cas {
+            (&self.groups.blit_fallback, &self.groups.easu_fallback)
+        } else {
+            (self.blit_group(), self.easu_group())
+        }
     }
 
     pub fn blit_group(&self) -> &BindGroup {

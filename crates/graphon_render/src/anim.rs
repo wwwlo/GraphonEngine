@@ -78,8 +78,8 @@ pub use retarget::*;
 mod controller;
 mod layered;
 mod root_motion;
-mod skin_palette;
 mod sample;
+mod skin_palette;
 mod types;
 
 pub use controller::*;

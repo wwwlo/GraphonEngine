@@ -117,10 +117,9 @@ fn crossing_slabs_choose_nearest_surface_on_both_sides() {
     };
 
     assert_eq!(r.resources.hybrid.buffer.as_ref().unwrap().layers, 4);
-    assert!(
-        r.transparency_status(s.transparency_mode)
-            .contains("K8 unavailable")
-    );
+    assert!(r
+        .transparency_status(s.transparency_mode)
+        .contains("K8 unavailable"));
     // K+1 at one location must choose the original full-frame path *now*,
     // including motion and transparent-depth products, not a truncated approximation.
     let mut extra = slab(112, 91, 0.0);
@@ -202,14 +201,13 @@ fn crossing_slabs_choose_nearest_surface_on_both_sides() {
         "budget fallback differed from explicit Sorted"
     );
     assert!(!r.resources.hybrid.active && r.resources.hybrid.buffer.is_none());
-    assert!(
-        r.resources
-            .hybrid
-            .reason
-            .as_deref()
-            .unwrap()
-            .contains("budget")
-    );
+    assert!(r
+        .resources
+        .hybrid
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("budget"));
     r.set_hybrid_refraction_budget(crate::resources::hybrid_kbuffer::DEFAULT_BUDGET);
 
     let mut core = vec![opaque.clone()];
@@ -483,12 +481,11 @@ fn deformed_transparent_sheet_keeps_sorted_color_depth_and_motion() {
         q.write_buffer(&stream.current, 0, &bytes(&moved));
         let capture = |r: &mut Renderer, s: &mut RenderSnapshot| {
             picture(&d, &q, r, s, V::Final, sz);
-            assert!(
-                r.resources
-                    .deformable_gpu
-                    .previous_positions(MeshId::PLANE)
-                    .is_some()
-            );
+            assert!(r
+                .resources
+                .deformable_gpu
+                .previous_positions(MeshId::PLANE)
+                .is_some());
             if mode == TransparencyMode::Hybrid {
                 assert!(r.resources.hybrid.active);
                 assert!(!r.resources.hybrid.direct_geometry);

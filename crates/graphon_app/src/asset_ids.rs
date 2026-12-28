@@ -1305,7 +1305,13 @@ impl AssetRegistry {
         report
     }
 
-    fn merge_row(&mut self, rel: String, uid: u64, origin: &str, report: &mut UidMergeReport) -> bool {
+    fn merge_row(
+        &mut self,
+        rel: String,
+        uid: u64,
+        origin: &str,
+        report: &mut UidMergeReport,
+    ) -> bool {
         if uid == 0 || rel.is_empty() {
             return false;
         }
@@ -1342,14 +1348,22 @@ impl AssetRegistry {
 
     /// Register a just-published editor asset. Does not mark it as a packaged UID
     /// and never replaces an existing identity. Avoid a full project rescan per bake.
-    pub(crate) fn register_generated(&mut self, uid:u64, rel:&str)->bool {
-        if self.uid_of(rel).is_some_and(|old|old!=uid) {return false;}
-        self.merge_row(rel.to_owned(),uid,"generated",&mut UidMergeReport::default())
+    pub(crate) fn register_generated(&mut self, uid: u64, rel: &str) -> bool {
+        if self.uid_of(rel).is_some_and(|old| old != uid) {
+            return false;
+        }
+        self.merge_row(
+            rel.to_owned(),
+            uid,
+            "generated",
+            &mut UidMergeReport::default(),
+        )
     }
 
     /// The absence of a local .meta is legitimate only for entries explicitly loaded from a map.
     pub(crate) fn packaged_uid_of(&self, rel: &str) -> Option<u64> {
-        self.uid_of(rel).filter(|uid| self.mapped_uids.contains(uid))
+        self.uid_of(rel)
+            .filter(|uid| self.mapped_uids.contains(uid))
     }
 
     /// uid ассета по пути относительно корня (None — не найден).

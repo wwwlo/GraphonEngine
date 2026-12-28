@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 use graphon_render::mesh::{MeshId, MeshLibrary};
 use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
-    DirectionalSnapshot, MaterialSnapshot, OcclusionSettings, SaoSettings, ShadowSettings,
-    PostEffectOrder, SsaoSettings, MAX_DECALS, MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
+    DirectionalSnapshot, MaterialSnapshot, OcclusionSettings, PostEffectOrder, SaoSettings,
+    ShadowSettings, SsaoSettings, MAX_DECALS, MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
 };
 use graphon_render::textures::TextureLibrary;
 
@@ -50,15 +50,15 @@ pub use fog_medium::{
 };
 mod demo;
 pub mod gei;
+mod local_post_profile;
 mod patch;
 mod post_effect_order;
-mod local_post_profile;
 pub use local_post_profile::{LocalEffect, LocalPostProfile, PostVolumeShape};
 mod local_post_resources;
 pub use local_post_resources::{LocalDefault, LocalPostInput, LocalPostResources};
 mod advanced_post;
 pub use advanced_post::AdvancedPost;
-pub(crate) use advanced_post::{cube_rel,cube_dependency,dirt_rel,dirt_dependency};
+pub(crate) use advanced_post::{cube_dependency, cube_rel, dirt_dependency, dirt_rel};
 #[cfg(test)]
 mod advanced_post_tests;
 
@@ -117,6 +117,7 @@ impl SceneData {
             shadows: ShadowSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             atmosphere: Default::default(),
+            time_of_day: Default::default(),
             cloud_thickness_map: None,
             sky_env_rel: None,
             navmesh_rel: None,
@@ -710,10 +711,17 @@ scatter:
     fn cloud_thickness_map_reference_survives_scene_roundtrip() {
         let baseline = scene_with_camera().to_ges_string(None).unwrap();
         assert!(!baseline.contains("cloud_thickness_map:"));
-        let scene = baseline.replacen("settings:", "settings:\n  cloud_thickness_map: {uid: 73, path: textures/clouds.png}", 1);
+        let scene = baseline.replacen(
+            "settings:",
+            "settings:\n  cloud_thickness_map: {uid: 73, path: textures/clouds.png}",
+            1,
+        );
         let back = SceneData::from_ges_str(&scene, &AssetRegistry::empty()).unwrap();
         let saved = back.to_ges_string(None).unwrap();
-        assert!(saved.contains("cloud_thickness_map:"), "the authored cloud texture was discarded");
+        assert!(
+            saved.contains("cloud_thickness_map:"),
+            "the authored cloud texture was discarded"
+        );
         assert!(saved.contains("textures/clouds.png") && saved.contains("uid: 73"));
     }
 
@@ -2826,7 +2834,8 @@ nodes:
         let mut s = SceneData::demo();
         let host_id = s.objects[0].id;
         s.post_volumes.push(crate::scene::ScenePostVolume {
-            shape:Default::default(), profile:Default::default(),
+            shape: Default::default(),
+            profile: Default::default(),
             tags: Vec::new(),
             id: 900,
             name: "тепло".into(),
@@ -2868,7 +2877,8 @@ nodes:
         // unbound тоже переживает файл.
         let mut s2 = SceneData::demo();
         s2.post_volumes.push(crate::scene::ScenePostVolume {
-            shape:Default::default(), profile:Default::default(),
+            shape: Default::default(),
+            profile: Default::default(),
             tags: Vec::new(),
             id: 901,
             name: "глобальный".into(),

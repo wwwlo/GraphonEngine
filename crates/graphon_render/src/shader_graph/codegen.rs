@@ -558,6 +558,80 @@ pub fn fragment_source_export(
     graph: &ShaderGraph,
     fns: &dyn SgFnSource,
 ) -> Result<String, SgError> {
+    // Raw expressions erase port names. Logical texture handles are inlined
+    // into samples and can no longer be traced back to the original edges.
+    let plan = plan_functions(graph, fns)?;
+    let mut graphs = vec![flatten(graph)];
+    for (name, uid, path) in &plan.order {
+        let body = fns
+            .resolve_fn(*uid, path)
+            .ok_or_else(|| SgError::FnMissing {
+                node: 0,
+                path: path.clone(),
+            })?;
+        let mut body = flatten(body);
+        body.name = name.clone();
+        graphs.push(body);
+    }
+    if !graphs.iter().flat_map(|g| &g.nodes).any(|n| {
+        matches!(
+            n.kind,
+            SgNodeKind::CustomExpr { .. }
+                | SgNodeKind::TextureAssetParameter { .. }
+                | SgNodeKind::TextureAsset2D { .. }
+                | SgNodeKind::TextureArrayParameter { .. }
+                | SgNodeKind::TextureArrayAsset { .. }
+        )
+    }) {
+        return export_source(base, graph, fns);
+    }
+    // Use SG19 import identities, including for calls inside other functions.
+    for node in graphs.iter_mut().flat_map(|g| &mut g.nodes) {
+        if let SgNodeKind::FunctionCall {
+            name, uid, path, ..
+        } = &mut node.kind
+        {
+            *name = plan
+                .names
+                .get(&(*uid, path.clone()))
+                .ok_or_else(|| SgError::FnMissing {
+                    node: node.id,
+                    path: path.clone(),
+                })?
+                .clone();
+            *uid = 0;
+            *path = format!("fn:{name}");
+        }
+    }
+    let yaml = serde_yaml_ng::to_string(&graphs).map_err(|e| SgError::BadFunction {
+        node: 0,
+        reason: e.to_string(),
+    })?;
+    let mut source = String::from(SG_EXPORT_HEADER);
+    for line in yaml.lines() {
+        source.push_str("//|");
+        source.push_str(line);
+        source.push('\n');
+    }
+    source.push_str(&export_source(
+        base,
+        &graphs[0],
+        &ExportFunctions(&graphs[1..]),
+    )?);
+    Ok(source)
+}
+
+pub(crate) const SG_EXPORT_HEADER: &str = "// graphon-export-v1\n";
+
+pub(crate) struct ExportFunctions<'a>(pub &'a [ShaderGraph]);
+impl SgFnSource for ExportFunctions<'_> {
+    fn resolve_fn(&self, uid: u64, path: &str) -> Option<&ShaderGraph> {
+        let name = path.strip_prefix("fn:")?;
+        self.0.iter().find(|g| uid == 0 && g.name == name)
+    }
+}
+
+fn export_source(base: &str, graph: &ShaderGraph, fns: &dyn SgFnSource) -> Result<String, SgError> {
     generate_fragment(
         base,
         graph,

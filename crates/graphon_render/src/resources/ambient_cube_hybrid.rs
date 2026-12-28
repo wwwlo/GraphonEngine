@@ -36,6 +36,7 @@ impl Program {
             &[
                 buffer(0, BufferBindingType::Uniform),
                 buffer(1, BufferBindingType::Uniform),
+                buffer(super::CELESTIAL_BINDING, BufferBindingType::Uniform),
             ],
         );
         let jobs = local(
@@ -122,7 +123,8 @@ impl Hybrid {
         table: &Buffer,
         frame: &Buffer,
         lights: &Buffer,
-        sky: &TextureView, sampler: &Sampler,
+        sky: &TextureView,
+        sampler: &Sampler,
     ) -> Result<(), String> {
         if self
             .groups
@@ -162,8 +164,14 @@ impl Hybrid {
                 pipeline: p.integrate.clone(),
                 table: table.clone(),
                 sky: sky.clone(),
-                frame: bind(d, &p.integrate, 0, &[(0, frame), (1, lights)]),
-                jobs: super::bind_sky_jobs(d, &p.integrate, &[(14, table), (15, &b.jobs)], sky, sampler),
+                frame: super::bind_ambient_frame(d, &p.integrate, frame, lights),
+                jobs: super::bind_sky_jobs(
+                    d,
+                    &p.integrate,
+                    &[(14, table), (15, &b.jobs)],
+                    sky,
+                    sampler,
+                ),
                 scan_frame: bind(d, &p.compact, 0, &[(0, frame)]),
                 scan_jobs: bind(
                     d,

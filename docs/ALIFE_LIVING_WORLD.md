@@ -136,3 +136,16 @@ Core: three-region Dijkstra/closure/disconnected island, local movement, exact d
 - `opaque_shader_leases` is an optional map keyed by source fingerprint (inspect via `alife_opaque_shader_fingerprints`). `color`, `data` and `environment` maps declare slot-to-asset-name dependencies, including every slot reachable through dynamic indices. Unknown shader, source change or slot mismatch disables eviction rather than risking a wrong texture. Numeric environment slots preserve their fixed prefix. No arbitrary WGSL static-analysis completeness is claimed.
 - Gameplay spawned meshes/lights/prefabs now immediately receive region ownership; expired FX are excluded from dormant snapshots. Default region selection is containing loaded region by stable ID, otherwise current player region.
 - New tests: 100 real World dormant unload/reload iterations with stable ID/body pose/velocity; physical partial ragdoll restore; live pool round-trip and duplicate rejection; audio PCM eviction; opaque lease validation. CI includes these tests. No successful compile or runtime execution confirmed.
+
+## Сезон календаря сцены
+
+У правила `PopulationSpawner` есть дополнительное необязательное поле `calendar_season`. Старые правила без поля работают как раньше. Пример двух **одновременно обязательных** условий в теле `rule`:
+
+```yaml
+season_days: [2, 5, 7]   # по прежним игровым дням, диапазон [2, 5) в цикле из 7
+calendar_season: winter  # по местной гражданской дате сцены и выбранному полушарию
+```
+
+Варианты: `spring`, `summer`, `autumn`, `winter`. Правило с календарным условием не создаёт агентов при отсутствии календарных данных или отключённых сезонах; отсутствие поля не накладывает новых условий. Это фильтр новых появлений, а не удаление существующих агентов при смене сезона.
+
+World передаёт сезон в `LivingWorld::advance_with_calendar` отдельно для каждого **подтверждённого** тика, включая catch-up и одиночный отладочный шаг. Для одного тика применяется та же локальная дата, смещение и полушарие, что и у Behavior Graph. Календарь не создаёт второго источника тиков. Фильтр не меняет age, cooldown, лимиты популяции или их восстановление; после загрузки на следующем тике сезон берётся из восстановленных часов сцены, не из устаревшей копии.

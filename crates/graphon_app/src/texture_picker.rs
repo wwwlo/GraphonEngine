@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use egui::{Color32, Context, Id, Key, Modifiers, Response, Ui};
 pub(crate) use layout::SavedPreferences;
 use layout::{Grips, Panes, Placement, Preferences, PADDING};
-use preview::PreviewCache;
 pub(crate) use preview::source_dimensions as source_texture_dimensions;
+use preview::PreviewCache;
 
 pub(crate) fn read_import_thumbnail(key: &str) -> Option<egui::ColorImage> {
     preview::read_editor_thumbnail(key)

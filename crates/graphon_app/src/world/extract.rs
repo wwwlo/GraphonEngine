@@ -329,7 +329,11 @@ impl World {
             self.view_camera
                 .and_then(|id| self.cameras.iter().find(|camera| camera.id == id))
         };
-        let source = (self.playing, rendered_camera.map(|c| c.id));
+        // A lighting cut must not blend yesterday's TAA/CSM into the new sky.
+        // Ordinary ticks keep the same serial. Manual clocks do not affect lighting.
+        let lighting = (self.time_of_day.mode != super::time_of_day::TimeMode::Manual)
+            .then_some(self.time_state.discontinuity);
+        let source = (self.playing, rendered_camera.map(|c| c.id), lighting);
         let reset_history = source != self.last_view_source.get();
         self.last_view_source.set(source);
 
@@ -693,6 +697,7 @@ impl World {
         let mut post_entries = self.post_frame_entries(rendered_camera);
         self.append_volume_post_graphs(&active_volumes, &mut post_entries, &mut local_post);
         let sky_source = self.sky_source();
+        let daylight = self.resolved_daylight();
         // Стек compute-графов (SG15): страницы — сразу за пост-цепочкой.
         let compute_entries = self.sg_frame_entries(self.compute_graph_uids.iter().map(|uid| {
             (
@@ -1448,9 +1453,10 @@ impl World {
                 });
                 decals
             },
-            sun: Some(self.sun),
-            ambient_sky: self.ambient_sky,
-            ambient_ground: self.ambient_ground,
+            sun: Some(daylight.sun),
+            celestial: daylight.celestial,
+            ambient_sky: daylight.ambient_sky,
+            ambient_ground: daylight.ambient_ground,
             lights: self
                 .lights
                 .iter()
@@ -3618,4 +3624,145 @@ mod decal_override_tests {
                 && d.sg_params_key == entry.params_key));
         }
     }
+}
+
+/// Serialized scene, runtime snapshot and scene exported from the running world all
+/// retain authored sunlight, even for an unavailable explicitly selected sky source.
+#[cfg(test)]
+#[test]
+fn time_of_day_legacy_snapshot() {
+    use crate::{asset_ids::AssetRegistry, scene::SceneData, world::World};
+    use graphon_render::snapshot::SkySource;
+
+    let assets = AssetRegistry::empty();
+    for mode in ["procedural", "atmosphere", "hdri", "graph"] {
+        let yaml = format!(
+            "scene: {{version: 1, name: Legacy manual light}}\n\
+             settings:\n  camera: {{orbit_radius: 9.5, height: 4.4, target: [0, 1, 0]}}\n  \
+             sun: {{dir: [0, 3, 4], color: [0.125, 0.5, 0.875], intensity: 3.25, size: 0.03125}}\n  \
+             ambient: {{sky: [0, 0, 0], sky_gain: 1, ground: [0, 0, 0], ground_gain: 1}}\n  \
+             sky_mode: {mode}\nnodes: []\n"
+        );
+        let scene = SceneData::from_ges_str(&yaml, &assets).expect("old .ges");
+        let before = World::from_scene_in(&scene, &assets);
+        let saved = SceneData::from_world(&before).to_ges_string(None).unwrap();
+        assert!(
+            !saved.contains("time_of_day:"),
+            "default clock must be omitted"
+        );
+        let after =
+            World::from_scene_in(&SceneData::from_ges_str(&saved, &assets).unwrap(), &assets);
+        for world in [&before, &after] {
+            let frame = world.extract(16.0 / 9.0, 50.0, 0.1, 500.0);
+            let sun = frame.sun.expect("manual directional light");
+            assert!(sun
+                .dir_to_light
+                .abs_diff_eq(glam::vec3(0.0, 0.6, 0.8), 1e-6));
+            assert_eq!(sun.color, glam::vec3(0.125, 0.5, 0.875));
+            assert_eq!(sun.intensity, 3.25);
+            assert_eq!(sun.sun_size, 0.03125);
+            let actual = match frame.sky_source {
+                SkySource::Procedural => "procedural",
+                SkySource::Atmosphere(_) => "atmosphere",
+                SkySource::Hdri(None) => "hdri",
+                SkySource::Graph(None) => "graph",
+                _ => panic!("a missing selected source must stay missing"),
+            };
+            assert_eq!(actual, mode);
+        }
+    }
+}
+
+/// A real save-file boundary is intentional: verify the editor's snapshot/restore
+/// lifecycle together with the player-facing .gesave path, not just clock arithmetic.
+#[cfg(test)]
+#[test]
+fn time_of_day_play_pause_disk_save_load_stop() {
+    use crate::{
+        asset_ids::AssetRegistry,
+        scene::SceneData,
+        world::time_of_day::{
+            clock::{CivilDateTime, DAY_US},
+            TimeMode,
+        },
+        world::{SaveFile, World},
+    };
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "graphon-time-of-day-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let scene_path = dir.join("source.ges");
+    let save_path = dir.join("pause.gesave");
+    let mut scene = SceneData::empty();
+    scene.time_of_day.mode = TimeMode::Astronomy;
+    let clock = &mut scene.time_of_day.clock;
+    clock.initial_local = CivilDateTime {
+        year: 2024,
+        month: 2,
+        day: 28,
+        hour: 12,
+        minute: 0,
+        second: 0,
+    };
+    clock.utc_offset_minutes = 330;
+    clock.run_on_play = true;
+    clock.speed = 86_400.;
+    let start = clock.initial_local.to_utc_micros(330).unwrap();
+    scene.save_ges(scene_path.to_str().unwrap(), None).unwrap();
+    let source = fs::read(&scene_path).unwrap();
+    let registry = AssetRegistry::empty();
+    let loaded = SceneData::load(scene_path.to_str().unwrap(), &registry).unwrap();
+    let mut world = World::from_scene_in(&loaded, &registry);
+    let authored = SceneData::from_world(&world).to_ges_string(None).unwrap();
+    assert!(world.preview_time_of_day(start - DAY_US));
+    let before_play = world.snapshot();
+    world.start_play();
+    world.update(1.);
+    let leap_day = start + DAY_US;
+    assert_eq!(world.time_state.utc_micros(), leap_day);
+    assert_eq!(CivilDateTime::from_utc_micros(leap_day, 330).day, 29);
+
+    world.paused = true;
+    world.update(2.);
+    assert_eq!(world.time_state.utc_micros(), leap_day);
+    world.paused = false;
+    assert!(world.set_time_of_day_paused(true));
+    assert!(world.set_time_of_day_speed(0.));
+    world
+        .save_to_file(&save_path, "Paused at leap day")
+        .unwrap();
+    assert!(world.seek_time_of_day(start + 5 * DAY_US));
+    world
+        .apply_save(&SaveFile::load(&save_path).unwrap())
+        .unwrap();
+    assert_eq!(world.time_state.speed, 0.);
+    assert!(world.time_state.paused);
+    world.update(2.);
+    assert_eq!(world.time_state.utc_micros(), leap_day);
+    assert!(world.set_time_of_day_speed(86_400.));
+    assert!(world.set_time_of_day_paused(false));
+    world.update(0.5);
+    assert_eq!(world.time_state.utc_micros(), leap_day + DAY_US / 2);
+    world.stop_play();
+    world.restore(before_play);
+    assert!(!world.playing);
+    assert_eq!(world.time_state.utc_micros(), start - DAY_US);
+    assert_eq!(
+        SceneData::from_world(&world).to_ges_string(None).unwrap(),
+        authored
+    );
+    assert_eq!(fs::read(&scene_path).unwrap(), source);
+    fs::remove_file(save_path).unwrap();
+    fs::remove_file(scene_path).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

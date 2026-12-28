@@ -1,4 +1,4 @@
-use super::{IMAGE_WORKGROUP, SsrMissDispatch, TRACE_WORKGROUP, dispatch_limits};
+use super::{dispatch_limits, SsrMissDispatch, IMAGE_WORKGROUP, TRACE_WORKGROUP};
 use std::sync::mpsc;
 use wgpu::*;
 
@@ -304,12 +304,10 @@ fn actual_vulkan_indirect_handles_zero_tails_odd_extent_overflow_and_resize() {
         let result = odd.trace(&device, &queue, &p, &consumer, &mask, false);
         assert_eq!(result[0], count);
         assert_eq!(result[1..4], expected_args(&device, count));
-        assert!(
-            result[4..]
-                .iter()
-                .zip(mask)
-                .all(|(&seen, m)| seen == u32::from(m != 0))
-        );
+        assert!(result[4..]
+            .iter()
+            .zip(mask)
+            .all(|(&seen, m)| seen == u32::from(m != 0)));
         println!("13x7 count {count}: {:?}", &result[1..4]);
     }
 

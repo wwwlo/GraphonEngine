@@ -384,7 +384,9 @@ pub fn show(
     // Do not drain the renderer's shared slot from inside a layout callback.
     if let Some(report) = frame_report {
         let old = session.render_graph_panel.report.as_ref();
-        if !old.is_some_and(|r| (r.profiler_stream_id, r.frame_index) == (report.profiler_stream_id, report.frame_index)) {
+        if !old.is_some_and(|r| {
+            (r.profiler_stream_id, r.frame_index) == (report.profiler_stream_id, report.frame_index)
+        }) {
             session.render_graph_panel.report = Some(report.clone());
         }
     }
@@ -444,13 +446,23 @@ fn panel_ui(
                 "кадр {} · {:.1} мс CPU",
                 report.frame_index,
                 report.stages.iter().map(|s| s.cpu_ms).sum::<f32>()
-            )).on_hover_ui(|ui| {
+            ))
+            .on_hover_ui(|ui| {
                 ui.label("На схеме показаны возможные связи ресурсов, а не порядок запуска.");
-                let sequence = report.post_effect_order.effects().iter().map(|effect| effect.key()).collect::<Vec<_>>().join(" → ");
-                ui.label(format!("Порядок HDR этого кадра: {sequence}. Отключённые эффекты пропускаются."));
+                let sequence = report
+                    .post_effect_order
+                    .effects()
+                    .iter()
+                    .map(|effect| effect.key())
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+                ui.label(format!(
+                    "Порядок HDR этого кадра: {sequence}. Отключённые эффекты пропускаются."
+                ));
             });
         } else {
-            ui.weak("отчёт ещё не приходил").on_hover_text("Схема ресурсов. Порядок HDR задаётся в разделе «Пост-обработка».");
+            ui.weak("отчёт ещё не приходил")
+                .on_hover_text("Схема ресурсов. Порядок HDR задаётся в разделе «Пост-обработка».");
         }
         ui.separator();
         // Легенда форматов (сокеты-цвета, как в нодовых композиторах).
@@ -1043,7 +1055,19 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
             );
         }
         "volumetric_fog" | "fog_scatter" | "fog_apply" => {
-            ui.label(format!("Global Fog: {} · Local Fog: {}", if world.fog_enabled {"вкл"}else{"выкл"}, if world.local_fog_enabled {"вкл"}else{"выкл"}));
+            ui.label(format!(
+                "Global Fog: {} · Local Fog: {}",
+                if world.fog_enabled {
+                    "вкл"
+                } else {
+                    "выкл"
+                },
+                if world.local_fog_enabled {
+                    "вкл"
+                } else {
+                    "выкл"
+                }
+            ));
             ui.weak("Изменить: главное окно → Туман");
         }
         // Z-prepass: depth-only проход перед тенями/gbuffer. Обычно

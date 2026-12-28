@@ -2881,10 +2881,23 @@ impl World {
                     64,
                     std::mem::take(&mut s.batch_scratch),
                 );
-                if let Err(e) =
-                    s.living
-                        .advance(elapsed, &mut executor, |_| Action::None, &mut s.reports)
-                {
+                if let Err(e) = s.living.advance_with_calendar(
+                    elapsed,
+                    &mut executor,
+                    |_| Action::None,
+                    &mut s.reports,
+                    |committed| {
+                        let utc = self.time_state.utc_at_committed_tick(committed);
+                        self.time_of_day
+                            .seasons
+                            .season(
+                                utc,
+                                self.time_of_day.clock.utc_offset_minutes,
+                                self.time_of_day.observer.latitude_deg,
+                            )
+                            .map(|(season, _)| season)
+                    },
+                ) {
                     log::warn!("A-Life advance: {e:?}");
                 }
                 s.batch_scratch = executor.into_reusable_scratch();
@@ -4231,6 +4244,8 @@ impl World {
         if session.living.runtime().clock().tick() <= before {
             return Err("A-Life single step did not commit".into());
         }
+        // Debug stepping does not enter World::update; consume this committed tick once.
+        self.advance_debug_calendar();
         Ok(())
     }
     pub fn alife_debug_select(&mut self, agent: Option<AgentId>) -> Result<(), String> {
@@ -5469,8 +5484,18 @@ impl SimulationSession {
                 .post_sg_params
                 .values()
                 .chain(world.compute_sg_params.values())
-                .chain(world.cameras.iter().flat_map(|c| c.post_stack.iter().map(|e| &e.params)))
-                .chain(world.post_volumes.iter().flat_map(|v| v.profile.resources.post_stack.iter().map(|e| &e.params)))
+                .chain(
+                    world
+                        .cameras
+                        .iter()
+                        .flat_map(|c| c.post_stack.iter().map(|e| &e.params)),
+                )
+                .chain(
+                    world
+                        .post_volumes
+                        .iter()
+                        .flat_map(|v| v.profile.resources.post_stack.iter().map(|e| &e.params)),
+                )
             {
                 for v in params.values() {
                     visit_param(v);

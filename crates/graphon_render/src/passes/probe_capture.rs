@@ -22,7 +22,10 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("probes выключены/нет проб");
         return;
     }
-    if !matches!(ctx.snapshot.debug_view.scene_view(), crate::debug_view::DebugView::Final) {
+    if !matches!(
+        ctx.snapshot.debug_view.scene_view(),
+        crate::debug_view::DebugView::Final
+    ) {
         ctx.note_skip("не Final-вид");
         return;
     }
@@ -64,16 +67,22 @@ pub fn run(ctx: &mut FrameContext) {
             // than graph_draws. The capture list is camera-independent.
             if let Some(base) = &ctx.resources.probe_base {
                 for (mesh, indices) in &base.draws {
-                    let gpu=ctx.resources.mesh(*mesh);
-                    let Some((first,count))=ctx.snapshot.meshes.asset(*mesh).lod_absolute_range(0) else { continue; };
-                    if let Some(skin)=&gpu.skin_buffer {
+                    let gpu = ctx.resources.mesh(*mesh);
+                    let Some((first, count)) =
+                        ctx.snapshot.meshes.asset(*mesh).lod_absolute_range(0)
+                    else {
+                        continue;
+                    };
+                    if let Some(skin) = &gpu.skin_buffer {
                         pass.set_pipeline(&ctx.resources.planar_lit_skinned_pipeline);
-                        pass.set_vertex_buffer(1,skin.slice(..));
-                    } else { pass.set_pipeline(&ctx.resources.planar_lit_pipeline); }
-                    pass.set_bind_group(2,&base.group,&[0]);
-                    pass.set_vertex_buffer(0,gpu.vertex_buffer.slice(..));
-                    pass.set_index_buffer(gpu.index_buffer.slice(..),wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(first..first+count,0,indices.clone());
+                        pass.set_vertex_buffer(1, skin.slice(..));
+                    } else {
+                        pass.set_pipeline(&ctx.resources.planar_lit_pipeline);
+                    }
+                    pass.set_bind_group(2, &base.group, &[0]);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(first..first + count, 0, indices.clone());
                 }
             }
             // Те же CPU-бакеты, что main-кадр рисует в gbuffer и forward_lit
@@ -135,7 +144,6 @@ pub fn run(ctx: &mut FrameContext) {
                 }
                 let live_sg = !default_section && pipes.is_some();
                 if live_sg {
-
                     // Capture-safe geometry_sg: planar отключён, а ручная
                     // reflection-нода читает dummy cube + нулевые params —
                     // иначе sampled cube-array конфликтует с записываемой гранью.
@@ -145,7 +153,6 @@ pub fn run(ctx: &mut FrameContext) {
                         &[gd.byte_offset, gd.params_offset],
                     );
                 } else {
-
                     pass.set_bind_group(2, geometry, &[gd.byte_offset]);
                 }
                 pass.draw_indexed(
@@ -168,5 +175,5 @@ pub fn run(ctx: &mut FrameContext) {
             None,
         );
     }
-    ctx.side_effects.captured_probe = Some((slot as usize, ctx.resources.sky_plan.key));
+    ctx.side_effects.captured_probe = Some((slot as usize, ctx.resources.sky_plan.probe_key));
 }

@@ -109,10 +109,7 @@ fn ssrtgi_transport_inline_hybrid_has_one_walk_no_legacy_retry_or_batch_bindings
             1
         );
         assert_eq!(
-            fallback
-                .iter()
-                .filter(|f| *f == "hybrid_hit_light")
-                .count(),
+            fallback.iter().filter(|f| *f == "hybrid_hit_light").count(),
             1
         );
         assert!(!fallback.iter().any(|f| matches!(
@@ -120,8 +117,14 @@ fn ssrtgi_transport_inline_hybrid_has_one_walk_no_legacy_retry_or_batch_bindings
             "hit_proxies_bounded" | "ws_trace_cell" | "proxy_hit_normal"
         )));
         let shade = calls(&m, "hybrid_hit_light");
-        assert_eq!(shade.iter().filter(|f| *f == "proxy_direct_light").count(), 1);
-        assert!(!shade.iter().any(|f| matches!(f.as_str(), "hybrid_closest_candidate" | "hit_proxies_bounded")));
+        assert_eq!(
+            shade.iter().filter(|f| *f == "proxy_direct_light").count(),
+            1
+        );
+        assert!(!shade.iter().any(|f| matches!(
+            f.as_str(),
+            "hybrid_closest_candidate" | "hit_proxies_bounded"
+        )));
         let core = calls(&m, "hybrid_closest_candidate");
         assert_eq!(
             core.iter().filter(|f| *f == "proxy_walk_closest").count(),
@@ -313,35 +316,90 @@ fn check_nee(@builtin(global_invocation_id) id:vec3u){
 #[test]
 fn ambient_hybrid_exact_and_clip_share_the_primary_query_and_six_face_abi() {
     for cache in [false, true] {
-        let options=crate::bvh::ProxyBvhOptions::default();
-        let update=super::resolve_ambient_hybrid_update_source(cache, options);
-        let (m,info)=parse(&update);
-        let incident=calls(&m,"ac_incident");
-        assert_eq!(incident.iter().filter(|f| *f=="hybrid_closest_candidate").count(),1);
-        assert_eq!(incident.iter().filter(|f| *f=="hybrid_hit_light").count(),1);
-        assert!(!incident.iter().any(|f| f=="hit_proxies_bounded"));
-        let source=calls(&m,"ac_classify_at");
-        assert!(source.iter().any(|f| f=="terrain_reuse_blocked"));
-        assert!(source.iter().any(|f| f=="ac_placement_witness"));
-        let p=m.types.iter().find(|(_,t)|t.name.as_deref()==Some("AcProbe")).unwrap().1;
-        assert!(matches!(p.inner,naga::TypeInner::Struct{span:160,..}));
-        for (name,group,binding) in [("ambient_out",1,14),("ac_jobs",1,15),("proxies",2,6)] {
-            let g=m.global_variables.iter().find(|(_,v)|v.name.as_deref()==Some(name)).unwrap().1;
-            assert_eq!(g.binding.as_ref().map(|b|(b.group,b.binding)),Some((group,binding)));
+        let options = crate::bvh::ProxyBvhOptions::default();
+        let update = super::resolve_ambient_hybrid_update_source(cache, options);
+        let (m, info) = parse(&update);
+        let incident = calls(&m, "ac_incident");
+        assert_eq!(
+            incident
+                .iter()
+                .filter(|f| *f == "hybrid_closest_candidate")
+                .count(),
+            1
+        );
+        assert_eq!(
+            incident.iter().filter(|f| *f == "hybrid_hit_light").count(),
+            1
+        );
+        assert!(!incident.iter().any(|f| f == "hit_proxies_bounded"));
+        let source = calls(&m, "ac_classify_at");
+        assert!(source.iter().any(|f| f == "terrain_reuse_blocked"));
+        assert!(source.iter().any(|f| f == "ac_placement_witness"));
+        let p = m
+            .types
+            .iter()
+            .find(|(_, t)| t.name.as_deref() == Some("AcProbe"))
+            .unwrap()
+            .1;
+        assert!(matches!(p.inner, naga::TypeInner::Struct { span: 160, .. }));
+        for (name, group, binding) in [
+            ("ambient_out", 1, 14),
+            ("ac_jobs", 1, 15),
+            ("proxies", 2, 6),
+        ] {
+            let g = m
+                .global_variables
+                .iter()
+                .find(|(_, v)| v.name.as_deref() == Some(name))
+                .unwrap()
+                .1;
+            assert_eq!(
+                g.binding.as_ref().map(|b| (b.group, b.binding)),
+                Some((group, binding))
+            );
         }
-        let entry=m.entry_points.iter().find(|e|e.name=="update_ambient_cube").unwrap();
-        assert_eq!(entry.workgroup_size,[64,1,1]);
-        naga::back::pipeline_constants::process_overrides(&m,&info,
-            Some((ShaderStage::Compute,"update_ambient_cube")),&Default::default()).unwrap();
-        let (m,info)=parse(&resolve_ssrtgi_hybrid_source(cache,options));
+        let entry = m
+            .entry_points
+            .iter()
+            .find(|e| e.name == "update_ambient_cube")
+            .unwrap();
+        assert_eq!(entry.workgroup_size, [64, 1, 1]);
+        naga::back::pipeline_constants::process_overrides(
+            &m,
+            &info,
+            Some((ShaderStage::Compute, "update_ambient_cube")),
+            &Default::default(),
+        )
+        .unwrap();
+        let (m, info) = parse(&resolve_ssrtgi_hybrid_source(cache, options));
         let lookup = calls(&m, "ac_lookup");
-        assert_eq!(lookup.iter().filter(|f| *f=="ac_receiver_in_sphere").count(),1);
-        assert!(!calls(&m,"ac_visible").iter().any(|f| f=="ac_receiver_in_sphere"));
-        assert!(!calls(&m,"ac_receiver_in_sphere").iter().any(|f| f=="hybrid_closest_candidate"));
-        for page in [0.,9.,13.] {
-            let opts=[("PT_AUDIT_PAGE".to_owned(),page),("GE_HYBRID_AMBIENT".to_owned(),1.)].into_iter().collect();
-            naga::back::pipeline_constants::process_overrides(&m,&info,
-                Some((ShaderStage::Fragment,"fs_gi_trace")),&opts).unwrap();
+        assert_eq!(
+            lookup
+                .iter()
+                .filter(|f| *f == "ac_receiver_in_sphere")
+                .count(),
+            1
+        );
+        assert!(!calls(&m, "ac_visible")
+            .iter()
+            .any(|f| f == "ac_receiver_in_sphere"));
+        assert!(!calls(&m, "ac_receiver_in_sphere")
+            .iter()
+            .any(|f| f == "hybrid_closest_candidate"));
+        for page in [0., 9., 13.] {
+            let opts = [
+                ("PT_AUDIT_PAGE".to_owned(), page),
+                ("GE_HYBRID_AMBIENT".to_owned(), 1.),
+            ]
+            .into_iter()
+            .collect();
+            naga::back::pipeline_constants::process_overrides(
+                &m,
+                &info,
+                Some((ShaderStage::Fragment, "fs_gi_trace")),
+                &opts,
+            )
+            .unwrap();
         }
     }
 }
@@ -353,11 +411,16 @@ fn runtime_miss_programs_reach_selected_sky_but_authored_sky_is_independent() {
     fn check(source: &str, entries: &[&str], selected: bool) {
         let (module, info) = parse(source);
         for &name in entries {
-            let i = module.entry_points.iter().position(|ep| ep.name == name).expect(name);
+            let i = module
+                .entry_points
+                .iter()
+                .position(|ep| ep.name == name)
+                .expect(name);
             let uses = info.get_entry_point(i);
             for slot in [82, 83] {
                 let found = module.global_variables.iter().any(|(g, v)| {
-                    v.binding.is_some_and(|b| b.group == 1 && b.binding == slot) && !uses[g].is_empty()
+                    v.binding.is_some_and(|b| b.group == 1 && b.binding == slot)
+                        && !uses[g].is_empty()
                 });
                 assert_eq!(found, selected, "{name} uses selected sky binding {slot}");
             }
@@ -366,19 +429,43 @@ fn runtime_miss_programs_reach_selected_sky_but_authored_sky_is_independent() {
     let gi = include_str!("../../../../shaders/gi_trace.wgsl");
     let pt = include_str!("../../../../shaders/pathtrace.wgsl");
     for triangles in [false, true] {
-        check(&super::resolve_ray_source(gi, triangles), &["fs_gi_trace", "fs_gi_trace_directional"], true);
-        check(&super::resolve_ray_source(pt, triangles), &["cs_trace"], true);
+        check(
+            &super::resolve_ray_source(gi, triangles),
+            &["fs_gi_trace", "fs_gi_trace_directional"],
+            true,
+        );
+        check(
+            &super::resolve_ray_source(pt, triangles),
+            &["cs_trace"],
+            true,
+        );
     }
-    let wf = format!("{}\n{}", super::resolve_ray_source(pt, true), include_str!("../../../../shaders/pathtrace_wavefront.wgsl"));
+    let wf = format!(
+        "{}\n{}",
+        super::resolve_ray_source(pt, true),
+        include_str!("../../../../shaders/pathtrace_wavefront.wgsl")
+    );
     check(&wf, &["wf_shade"], true);
     for cache in [false, true] {
         let src = resolve_ssrtgi_hybrid_source(cache, Default::default());
-        let queued = format!("{}\n{}", src, include_str!("../../../../shaders/ssrtgi_miss_queue.wgsl"));
+        let queued = format!(
+            "{}\n{}",
+            src,
+            include_str!("../../../../shaders/ssrtgi_miss_queue.wgsl")
+        );
         check(&src, &["fs_gi_trace"], true);
         check(&queued, &["cs_gi_misses"], true);
         let ambient = super::resolve_ambient_hybrid_update_source(cache, Default::default());
         check(&ambient, &["update_ambient_cube"], true);
     }
-    check(&super::resolve_imports(include_str!("../../../../shaders/glass.wgsl")), &["fs_glass", "fs_glass_oit_alpha"], true);
-    check(&super::resolve_imports(include_str!("../../../../shaders/sky_graph.wgsl")), &["fs_sky_graph"], false);
+    check(
+        &super::resolve_imports(include_str!("../../../../shaders/glass.wgsl")),
+        &["fs_glass", "fs_glass_oit_alpha"],
+        true,
+    );
+    check(
+        &super::resolve_imports(include_str!("../../../../shaders/sky_graph.wgsl")),
+        &["fs_sky_graph"],
+        false,
+    );
 }

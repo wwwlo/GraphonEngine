@@ -99,8 +99,10 @@ impl RendererClipmap {
             // Expected words and physical texture dimensions are a single lifetime.
             // Dropping the old cache before allocating the other layout keeps CPU and
             // GPU tags coherent; consumers rebind by actual buffer/texture identity.
-            self.abort(); self.config.sparse_bricks=sparse;
-            self.failed_generation=None; self.capability=None;
+            self.abort();
+            self.config.sparse_bricks = sparse;
+            self.failed_generation = None;
+            self.capability = None;
         }
         enabled
             && self
@@ -110,8 +112,14 @@ impl RendererClipmap {
     }
 
     /// Only expose pages belonging to the full, currently published exact terrain.
-    pub fn matching(&self, generation: u64, field_key: Option<[u8; 32]>) -> Option<ClipmapBindings<'_>> {
-        if self.status.phase != SdfClipmapPhase::Active || self.status.source_generation != generation {
+    pub fn matching(
+        &self,
+        generation: u64,
+        field_key: Option<[u8; 32]>,
+    ) -> Option<ClipmapBindings<'_>> {
+        if self.status.phase != SdfClipmapPhase::Active
+            || self.status.source_generation != generation
+        {
             return None;
         }
         let bindings = self.gpu.as_ref()?.bindings();
@@ -192,7 +200,8 @@ impl RendererClipmap {
         &mut self,
         device: &Device,
         queue: &Queue,
-        terrain: &TerrainCache, hybrid_source: Option<(&Buffer,u32)>,
+        terrain: &TerrainCache,
+        hybrid_source: Option<(&Buffer, u32)>,
     ) -> Result<(), String> {
         let generation = terrain.generation();
         let Some((epoch, index)) = &self.index else {
@@ -258,7 +267,7 @@ impl RendererClipmap {
         uploads: &mut FrameUploads<'_>,
         terrain: &TerrainCache,
         enabled: bool,
-        hybrid_source: Option<(&Buffer,u32)>,
+        hybrid_source: Option<(&Buffer, u32)>,
         scene: u64,
         eye: [f32; 3],
     ) {

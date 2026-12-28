@@ -236,8 +236,11 @@ fn main() {
     let n = warmup.checked_add(samples).unwrap();
     assert!(warmup >= 3 && samples >= 4 && n <= 4096 && w > 0 && h > 0);
     let diagnostics = flag("GRAPHON_TRANSPORT_DIAGNOSTICS");
-    let motion_captures: Vec<u32> = std::env::var("TRANSPORT_MOTION_FRAMES").unwrap_or_default()
-        .split(',').filter_map(|s| s.parse().ok()).collect();
+    let motion_captures: Vec<u32> = std::env::var("TRANSPORT_MOTION_FRAMES")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|s| s.parse().ok())
+        .collect();
     let audit = std::env::var("GRAPHON_PATH_AUDIT").ok();
     let ssrtgi_audit = std::env::var("GRAPHON_SSRTGI_AUDIT").ok();
     if let Some(page) = ssrtgi_audit.as_deref() {
@@ -500,7 +503,10 @@ fn main() {
             ssrtgi::validate(&s, directional_pivot, raster_first);
             ssrtgi::world_cascade_fixture(&mut s, change, i >= pivot);
             if diagnostics && !motion_captures.is_empty() {
-                manifest.push_str(&format!("motion_vp_{i}={:?}\n", s.camera.view_proj.to_cols_array()));
+                manifest.push_str(&format!(
+                    "motion_vp_{i}={:?}\n",
+                    s.camera.view_proj.to_cols_array()
+                ));
             }
         }
         // Only the synthetic workload ensures the transport consumer is enabled.

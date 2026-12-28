@@ -63,7 +63,11 @@ pub(crate) fn choose_project_post(title: &str) -> Result<Option<String>, String>
     choose_project_asset(title, "Post Graph / Post shader", &["gsg", "wgsl"])
 }
 
-pub(crate) fn choose_project_asset(title: &str, label: &str, extensions: &[&str]) -> Result<Option<String>, String> {
+pub(crate) fn choose_project_asset(
+    title: &str,
+    label: &str,
+    extensions: &[&str],
+) -> Result<Option<String>, String> {
     let Ok(root) = Path::new(crate::asset_ids::ASSETS_ROOT).canonicalize() else {
         return Err("Папка assets проекта недоступна".into());
     };

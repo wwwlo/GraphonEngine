@@ -91,7 +91,10 @@ impl SgSampleView {
             // cube array. Sample unconditionally to keep automatic derivatives valid.
             let ix = format!("f32({})", args[3]);
             let finite = format!("((bitcast<u32>({ix}) & 0x7f800000u) != 0x7f800000u)");
-            let ok = format!("({finite} && {ix} >= 0.0 && {ix} < f32(textureNumLayers({})))", args[0]);
+            let ok = format!(
+                "({finite} && {ix} >= 0.0 && {ix} < f32(textureNumLayers({})))",
+                args[0]
+            );
             args[3] = format!("i32(select(0.0, {ix}, {ok}))");
             let sampled = format!("{op}({})", args.join(", "));
             return format!("select(vec4f(1.0, 0.0, 1.0, 1.0), {sampled}, {ok})");

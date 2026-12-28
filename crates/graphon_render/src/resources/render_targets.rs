@@ -608,7 +608,15 @@ impl RenderTargets {
         full: (u32, u32),
         normals_mode: gbuffer_spec::NormalsMode,
     ) -> Self {
-        Self::new_with_gi(device, target_format, internal, full, normals_mode, 4, false)
+        Self::new_with_gi(
+            device,
+            target_format,
+            internal,
+            full,
+            normals_mode,
+            4,
+            false,
+        )
     }
 
     pub(super) fn new_with_gi(

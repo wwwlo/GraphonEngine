@@ -473,6 +473,23 @@ impl World {
     /// Текущее значение свойства мира/света — для «⏺» панели.
     pub fn sequence_property_value(&self, entity: u64, path: &str) -> Option<SeqValue> {
         if entity == 0 {
+            if path == "time_of_day.hours" {
+                return Some(SeqValue::F32(self.displayed_local_hour()));
+            }
+            if self.time_of_day.mode != super::time_of_day::TimeMode::Manual
+                && super::time_of_day::SunOverrides::is_light_path(path)
+            {
+                let v = self.resolved_daylight();
+                return match path {
+                    "sun.azimuth" => Some(SeqValue::F32(v.azimuth_deg)),
+                    "sun.elevation" => Some(SeqValue::F32(v.elevation_deg)),
+                    "sun.intensity" => Some(SeqValue::F32(v.sun.intensity)),
+                    "sun.color" => Some(SeqValue::Vec3(v.sun.color.to_array())),
+                    "ambient.sky" => Some(SeqValue::Vec3(v.ambient_sky.to_array())),
+                    "ambient.ground" => Some(SeqValue::Vec3(v.ambient_ground.to_array())),
+                    _ => None,
+                };
+            }
             return match path {
                 "sun.azimuth" => {
                     let (az, _) = sun_angles(self.sun.dir_to_light);
@@ -687,6 +704,7 @@ impl World {
             self.sequence_takes.clear();
             self.sequence_layers.clear();
             self.sequence_play = None;
+            self.release_daylight_tracks();
         } else {
             if i < self.sequence_active {
                 self.sequence_active -= 1;
@@ -1131,6 +1149,7 @@ impl World {
     /// Вход в Play: только слои с разрешённым автозапуском.
     pub(crate) fn start_sequence_play(&mut self) {
         self.sequence_play = None;
+        self.release_daylight_tracks();
         self.sequence_accum = 0.0;
         if let Some(asset) = self.sequence_asset.as_ref() {
             self.sequence_take = self.sequence_take.min(asset.take_count().saturating_sub(1));
@@ -1235,6 +1254,9 @@ impl World {
         }
         self.sequence_accum = 0.0;
         self.apply_play_sequence_time(time);
+        if self.time_overrides.hours.is_some() {
+            self.time_state.invalidate_history();
+        }
         true
     }
 
@@ -1248,9 +1270,17 @@ impl World {
         }
         self.emit_sequence_lifecycle("sequence-stopped");
         self.sequence_play = None;
+        self.release_daylight_tracks();
         self.sequence_accum = 0.0;
         self.finish_sequence_record();
         true
+    }
+
+    fn release_daylight_tracks(&mut self) {
+        if self.time_overrides.hours.is_some() {
+            self.time_state.invalidate_history();
+        }
+        self.time_overrides = Default::default();
     }
 
     fn emit_sequence_lifecycle(&mut self, event: &str) {
@@ -1319,6 +1349,7 @@ impl World {
     pub(crate) fn stop_sequence_play(&mut self) {
         self.finish_sequence_record();
         self.sequence_play = None;
+        self.release_daylight_tracks();
         self.sequence_accum = 0.0;
     }
 
@@ -1358,6 +1389,7 @@ impl World {
         if finished {
             // Сначала финальный кадр/кат, только потом событие с позой камеры.
             self.emit_sequence_lifecycle("sequence-finished");
+            self.release_daylight_tracks();
             self.finish_sequence_record();
             self.sequence_accum = 0.0;
         }
@@ -1619,6 +1651,7 @@ impl World {
         self.seq_scrub_applied_layers.clear();
         self.seq_scrub_warned_clips.clear();
         self.seq_scrub_active = false;
+        self.release_daylight_tracks();
         self.seq_scrub_view_camera = None;
         self.seq_scrub_active_camera = None;
     }
@@ -1642,6 +1675,7 @@ impl World {
         self.seq_scrub_applied_layers.clear();
         self.seq_scrub_warned_clips.clear();
         self.seq_scrub_active = false;
+        self.release_daylight_tracks();
         // База `None` — тоже валидное состояние (активной камеры нет).
         let base = self.seq_scrub_active_camera;
         for (i, c) in self.cameras.iter_mut().enumerate() {
@@ -2033,12 +2067,24 @@ impl World {
         }
 
         // 6) Свойства: last-wins.
+        let had_hours = self.time_overrides.hours.is_some();
+        self.time_overrides = Default::default();
         let mut enabled_values = BTreeMap::new();
         for (take, asset) in sources {
             for track in asset.take_tracks(*take) {
                 let SeqTrack::Property { entity, path, keys } = track else {
                     continue;
                 };
+                // Clamped legacy tracks remain untouched. In automatic mode an
+                // inactive layer must not hold daylight after its take ends.
+                let automatic_channel = self.time_of_day.mode
+                    != super::time_of_day::TimeMode::Manual
+                    && super::time_of_day::SunOverrides::is_light_path(path);
+                if (path == "time_of_day.hours" || automatic_channel)
+                    && (t > asset.take_duration(*take) || keys.first().is_none_or(|key| t < key.t))
+                {
+                    continue;
+                }
                 let Some(value) = sample_property_for_path(keys, path, t) else {
                     continue;
                 };
@@ -2055,6 +2101,9 @@ impl World {
         }
         for ((entity, path), value) in enabled_values {
             self.apply_sequence_property(entity, path, value);
+        }
+        if had_hours != self.time_overrides.hours.is_some() {
+            self.time_state.invalidate_history();
         }
     }
 
@@ -2123,6 +2172,12 @@ impl World {
     /// Свойство секвенции: сцена (солнце/амбиент/пост/туман) или свет.
     fn apply_sequence_property(&mut self, entity: u64, path: &str, value: SeqValue) {
         if entity == 0 {
+            if (path == "time_of_day.hours"
+                || self.time_of_day.mode != super::time_of_day::TimeMode::Manual)
+                && self.time_overrides.apply(path, value)
+            {
+                return;
+            }
             match (path, value) {
                 ("sun.azimuth", SeqValue::F32(az)) => {
                     let (_, el) = sun_angles(self.sun.dir_to_light);
@@ -3472,6 +3527,50 @@ mod tests {
             "ключи B до ката: {:?}",
             cam_b.iter().map(|k| k.t).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn time_of_day_resolve_releases_tracks_without_altering_authored_values() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        world.time_of_day.mode = super::super::time_of_day::TimeMode::Curve;
+        world.time_state.utc_micros = 12 * 3_600_000_000;
+        world.time_of_day.clock.utc_offset_minutes = 0;
+        let base = world.sun;
+        let pre = world.resolved_daylight();
+        let exposure = world.exposure;
+        let mut a = asset();
+        a.tracks = [
+            ("sun.azimuth", 14.),
+            ("sun.intensity", 3.5),
+            ("time_of_day.hours", 6.),
+        ]
+        .into_iter()
+        .map(|(path, v)| SeqTrack::Property {
+            entity: 0,
+            path: path.into(),
+            keys: vec![PropertyKey {
+                t: 0.,
+                value: SeqValue::F32(v),
+                ease: SeqEase::Linear,
+            }],
+        })
+        .collect();
+        world.apply_sequence_frame(&a, 0, 0.);
+        let changed = world.extract(1., 60., 0.1, 100.);
+        let sun = changed.sun.unwrap();
+        assert_eq!(sun.intensity, 3.5);
+        assert!(sun
+            .dir_to_light
+            .abs_diff_eq(sun_dir_from_angles(14., 0.), 1e-5));
+        assert_eq!(world.time_state.utc_micros(), 12 * 3_600_000_000);
+        assert_eq!(world.sun.dir_to_light, base.dir_to_light);
+        assert_eq!(world.sun.intensity, base.intensity);
+        world.stop_sequence_play();
+        let after = world.resolved_daylight();
+        assert_eq!(after.sun.dir_to_light, pre.sun.dir_to_light);
+        assert_eq!(after.sun.intensity, pre.sun.intensity);
+        assert_eq!(world.exposure, exposure);
+        assert_eq!(world.time_overrides, Default::default());
     }
 
     #[test]

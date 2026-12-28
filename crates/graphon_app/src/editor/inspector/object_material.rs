@@ -88,7 +88,15 @@ pub(crate) fn material_ref_pick_ui(
     let uid = reference.map_or(0, |r| r.uid);
     let path = reference.map(|r| assets.path_of(uid).unwrap_or(&r.path).to_owned());
     let label = path.as_deref().map(caption);
-    let change = asset_pick_ui_impl(ui, id, kinds, path.as_deref(), label.as_deref(), uid, |_| true);
+    let change = asset_pick_ui_impl(
+        ui,
+        id,
+        kinds,
+        path.as_deref(),
+        label.as_deref(),
+        uid,
+        |_| true,
+    );
     (change, path)
 }
 

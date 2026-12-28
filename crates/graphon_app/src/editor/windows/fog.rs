@@ -303,8 +303,11 @@ mod tests {
                 ctx.set_pixels_per_point(dpi);
                 let mut world = World::from_scene(&crate::scene::SceneData::demo());
                 world.fog_noise = Some(crate::fog_noise::FogNoiseState {
-                    rel: "test/noise.png".into(), width: 1, height: 1,
-                    key: 6789, gray8: std::sync::Arc::new(vec![128]),
+                    rel: "test/noise.png".into(),
+                    width: 1,
+                    height: 1,
+                    key: 6789,
+                    gray8: std::sync::Arc::new(vec![128]),
                 });
                 world.fog_enabled = true;
                 world.local_fog_enabled = true;
@@ -353,10 +356,22 @@ mod tests {
                     }
                     let labels = draw(w, s, vec![]);
                     if label != "Туман" {
-                        for control in ["Авто", "3D", "3D × PNG", "Масштаб шума", "Сила глобального шума"] {
-                            assert!(labels.iter().any(|r| r.0 == control), "{control} clipped: {dock}/{dpi}");
+                        for control in [
+                            "Авто",
+                            "3D",
+                            "3D × PNG",
+                            "Масштаб шума",
+                            "Сила глобального шума",
+                        ] {
+                            assert!(
+                                labels.iter().any(|r| r.0 == control),
+                                "{control} clipped: {dock}/{dpi}"
+                            );
                         }
-                        assert!(labels.iter().any(|r| r.0 == "Анизотропия"), "phase control clipped: {dock}/{dpi}");
+                        assert!(
+                            labels.iter().any(|r| r.0 == "Анизотропия"),
+                            "phase control clipped: {dock}/{dpi}"
+                        );
                     }
                     let p = labels
                         .iter()
@@ -381,7 +396,11 @@ mod tests {
                 click(&mut world, &mut session, "Туман");
                 use graphon_render::snapshot::FogNoiseMode;
                 let mask = world.fog_noise.as_ref().map(|n| n.key);
-                for (label, mode) in [("3D", FogNoiseMode::Volume3d), ("3D × PNG", FogNoiseMode::Masked3d), ("Авто", FogNoiseMode::Auto)] {
+                for (label, mode) in [
+                    ("3D", FogNoiseMode::Volume3d),
+                    ("3D × PNG", FogNoiseMode::Masked3d),
+                    ("Авто", FogNoiseMode::Auto),
+                ] {
                     click(&mut world, &mut session, label);
                     assert_eq!(world.fog.noise_mode, mode, "{dock}/{dpi}");
                     assert_eq!(world.fog_noise.as_ref().map(|n| n.key), mask);

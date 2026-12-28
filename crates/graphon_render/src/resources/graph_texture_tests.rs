@@ -72,23 +72,19 @@ fn free_graph_typed_shapes_and_corrupt_assets() {
     let mut overlapped = src.clone();
     overlapped[80..88].copy_from_slice(&120u64.to_le_bytes());
     assert!(GraphTexture::from_ktx2(&overlapped).is_err());
-    assert!(
-        GraphImageBinding::parse("texture_3d<i32>")
-            .unwrap()
-            .check(parsed.format, parsed.dimension, 1, Features::empty())
-            .is_err()
-    );
-    assert!(
-        GraphImageBinding::parse("texture_depth_multisampled_2d")
-            .unwrap()
-            .check(
-                TextureFormat::Depth32Float,
-                TextureViewDimension::D2,
-                1,
-                Features::empty()
-            )
-            .is_err()
-    );
+    assert!(GraphImageBinding::parse("texture_3d<i32>")
+        .unwrap()
+        .check(parsed.format, parsed.dimension, 1, Features::empty())
+        .is_err());
+    assert!(GraphImageBinding::parse("texture_depth_multisampled_2d")
+        .unwrap()
+        .check(
+            TextureFormat::Depth32Float,
+            TextureViewDimension::D2,
+            1,
+            Features::empty()
+        )
+        .is_err());
 }
 
 #[test]
@@ -979,12 +975,11 @@ fn p1_direct_stbn_r16_shared_pool_and_hot_reload_gpu() {
         "textureSampleLevel(source,sg_smp_point_clamp,(vec2f(id.xy%vec2u(16))+0.5)/16.0,i32((id.x/16u+4u*(id.y/16u))%8u),0.)",
         "let code=u32(round(color.r*65535.0)); textureStore(chain_out,vec2i(id.xy),vec4f(f32(code&255u)/255.,f32(code>>8u)/255.,0.,1.));",
     );
-    assert!(
-        g.graph
-            .nodes
-            .iter()
-            .any(|n| matches!(n.kind, SgNodeKind::SampleImage { .. }))
-    );
+    assert!(g
+        .graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, SgNodeKind::SampleImage { .. })));
     let verify = |frame: &mut FrameResources, data: &TextureLibrary, expected: &ScalarTexture| {
         let view = graph_view_for_p1(frame, &d, &q, &g, &c, data).unwrap();
         let id = data.id_of(key).unwrap();
@@ -1052,11 +1047,9 @@ fn p1_direct_stbn_r16_shared_pool_and_hot_reload_gpu() {
     ));
     frame.ensure_textures(&d, &q, &c, &data);
     assert_ne!(data.generation(id as usize), old_gen);
-    assert!(
-        frame
-            .checked_texture_descriptor(TextureRole::Data, id, old_gen)
-            .is_none()
-    );
+    assert!(frame
+        .checked_texture_descriptor(TextureRole::Data, id, old_gen)
+        .is_none());
     verify(&mut frame, &data, &changed);
     assert_eq!(old_pipeline, frame.sg_free_compute[0].pipeline);
     assert_ne!(old_group, frame.sg_free_compute[0].group1);
@@ -1080,11 +1073,9 @@ fn p1_direct_stbn_r16_shared_pool_and_hot_reload_gpu() {
     let live = [id - 1].into_iter().collect();
     assert_eq!(data.retire_unused(&live, &Default::default()), 1);
     frame.ensure_textures(&d, &q, &c, &data);
-    assert!(
-        frame
-            .checked_texture_descriptor(TextureRole::Data, id, generation)
-            .is_none()
-    );
+    assert!(frame
+        .checked_texture_descriptor(TextureRole::Data, id, generation)
+        .is_none());
     frame.ensure_free_compute(&d, &q, std::slice::from_ref(&g), &c, &data);
     assert!(
         frame.sg_free_compute.is_empty(),

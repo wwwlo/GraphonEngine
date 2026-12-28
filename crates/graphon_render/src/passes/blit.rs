@@ -28,14 +28,21 @@ pub fn run(ctx: &mut FrameContext) {
         let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("no current display color"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: ctx.target, depth_slice: None, resolve_target: None,
-                ops: wgpu::Operations { load: CLEAR_BLACK, store: wgpu::StoreOp::Store },
+                view: ctx.target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: CLEAR_BLACK,
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             ..Default::default()
         });
         return;
     };
-    if (0.999..=1.001).contains(&ctx.render_scale) || ctx.snapshot.debug_view.transparency_producers().is_some() {
+    if (0.999..=1.001).contains(&ctx.render_scale)
+        || ctx.snapshot.debug_view.transparency_producers().is_some()
+    {
         let label = display_pass_label(ctx, "blit passthrough");
         let stamp = ctx.gpu_stamp(label);
         fullscreen_draw(

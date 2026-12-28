@@ -18,10 +18,10 @@ mod assets;
 mod collection_authoring;
 #[cfg(test)]
 mod expansion_tests;
+mod style_editor;
+mod tree_navigation;
 #[cfg(test)]
 mod tree_navigation_tests;
-mod tree_navigation;
-mod style_editor;
 mod validation;
 
 const UI_SPEC: DockSpec = DockSpec {
@@ -1923,9 +1923,9 @@ fn body_ui(
 
     // Канвас — остаток.
     canvas_ui(ui, panel, changed);
-    let tree_has_keys = crate::tree_controls::TreeFocus::existing(
-        crate::tree_controls::TreeOwner::UiEditor.id(),
-    ).active(ui);
+    let tree_has_keys =
+        crate::tree_controls::TreeFocus::existing(crate::tree_controls::TreeOwner::UiEditor.id())
+            .active(ui);
     if !panel.preview
         && ui.is_enabled()
         && ui.memory(|m| m.top_modal_layer().is_none())

@@ -99,7 +99,11 @@ pub fn run<E: ComputeEncoder>(ctx: &mut FrameContext<'_, E>) {
 /// бит (весь стек атомарно заменяется built-in GTAO).
 fn stack_pipelines<E>(ctx: &FrameContext<'_, E>) -> Option<Vec<wgpu::ComputePipeline>> {
     checked_stack(&ctx.snapshot.compute_graphs, |g| {
-        let v = ctx.resources.surface_variants.iter().find(|v| v.uid == g.uid && v.error.is_none())?;
+        let v = ctx
+            .resources
+            .surface_variants
+            .iter()
+            .find(|v| v.uid == g.uid && v.error.is_none())?;
         v.compute.clone()
     })
 }
@@ -121,7 +125,10 @@ mod tests {
     fn oversized_stack_falls_back_without_resolving_foreign_pages() {
         let max = crate::resources::MAX_SG_COMPUTE_STACK;
         let graphs: Vec<_> = (0..=max).collect();
-        assert_eq!(checked_stack(&graphs[..max], |&id| Some(id)).unwrap(), graphs[..max]);
+        assert_eq!(
+            checked_stack(&graphs[..max], |&id| Some(id)).unwrap(),
+            graphs[..max]
+        );
         assert!(checked_stack::<_, usize>(&graphs, |_| panic!("foreign page")).is_none());
     }
 }

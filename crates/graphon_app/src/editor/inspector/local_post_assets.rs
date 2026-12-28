@@ -1,5 +1,5 @@
 //! Editor for opt-in spatial LUT/dirt and authored graph passes.
-use super::{EditorSession, World, camera_post};
+use super::{camera_post, EditorSession, World};
 use crate::scene::{GesRef, LocalDefault, LocalPostInput, LocalPostResources};
 
 pub(super) fn controls(

@@ -1,6 +1,6 @@
 //! Explicit counter readback for the fused PT diagnostic specialization.
 //! The diagnostic sample is NOT radiance; never pass it to image comparisons.
-use super::{B, Path, Renderer, buffer, fs, read};
+use super::{buffer, fs, read, Path, Renderer, B};
 use std::fmt::Write as _;
 
 pub(super) fn capture(

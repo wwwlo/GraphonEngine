@@ -688,9 +688,13 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         })
         .collect();
     assert!(
-        g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::SampleImage {
-            view: crate::shader_graph::SgSampleView::D2Array, mip: crate::shader_graph::SgMipMode::Standard,
-        }) && n.kind.inputs().len() == 4),
+        g.nodes.iter().any(|n| matches!(
+            n.kind,
+            SgNodeKind::SampleImage {
+                view: crate::shader_graph::SgSampleView::D2Array,
+                mip: crate::shader_graph::SgMipMode::Standard,
+            }
+        ) && n.kind.inputs().len() == 4),
         "сэмпл массива ×4: {calls:?}"
     );
     assert!(
@@ -739,9 +743,13 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert!(calls.contains(&(name.into(), args)), "{name}: {calls:?}");
     }
     let exported = free_source(&graph, &fns).expect("emit typed sampling");
-    assert!(graph.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::SampleImage {
-        view: crate::shader_graph::SgSampleView::D2Array, mip: crate::shader_graph::SgMipMode::Gradient,
-    })));
+    assert!(graph.nodes.iter().any(|n| matches!(
+        n.kind,
+        SgNodeKind::SampleImage {
+            view: crate::shader_graph::SgSampleView::D2Array,
+            mip: crate::shader_graph::SgMipMode::Gradient,
+        }
+    )));
     crate::shader_graph::validate_wgsl(&exported).expect("roundtrip WGSL validates");
 }
 
@@ -886,9 +894,13 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         );
     }
 
-    assert!(g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::SampleImage {
-        view: crate::shader_graph::SgSampleView::D2, mip: crate::shader_graph::SgMipMode::Bias,
-    }) && n.kind.inputs().len() == 4));
+    assert!(g.nodes.iter().any(|n| matches!(
+        n.kind,
+        SgNodeKind::SampleImage {
+            view: crate::shader_graph::SgSampleView::D2,
+            mip: crate::shader_graph::SgMipMode::Bias,
+        }
+    ) && n.kind.inputs().len() == 4));
     // comparison-сэмплер резолвится в пользовательский слот.
     let cmp = g
         .resources
@@ -1859,7 +1871,10 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     let (g, fns) = import_ok(src);
     assert!(g.nodes.iter().any(|n| matches!(
         &n.kind,
-        SgNodeKind::SampleImage { view: crate::shader_graph::SgSampleView::D2, mip: crate::shader_graph::SgMipMode::Lod }
+        SgNodeKind::SampleImage {
+            view: crate::shader_graph::SgSampleView::D2,
+            mip: crate::shader_graph::SgMipMode::Lod
+        }
     )));
     // Текстура/сэмплер — узлы-значения (FreeGlobal).
     assert!(g
@@ -2714,7 +2729,9 @@ fn p0_sample_image_native_rejects_mismatched_or_unbound_resource() {
     let (mut g, fns) = wgsl_to_free_graph(src, "typed-reject").unwrap();
     let mut missing = g.clone();
     missing.resources.retain(|r| r.name != "s");
-    assert!(free_source(&missing, &fns).unwrap_err().contains("not declared as sampler"));
+    assert!(free_source(&missing, &fns)
+        .unwrap_err()
+        .contains("not declared as sampler"));
     let n = g
         .nodes
         .iter_mut()
@@ -2724,17 +2741,13 @@ fn p0_sample_image_native_rejects_mismatched_or_unbound_resource() {
     if let SgNodeKind::SampleImage { view, .. } = &mut n.kind {
         *view = SgSampleView::Cube;
     }
-    assert!(
-        free_source(&g, &fns)
-            .unwrap_err()
-            .contains("texture_cube<f32>")
-    );
+    assert!(free_source(&g, &fns)
+        .unwrap_err()
+        .contains("texture_cube<f32>"));
     g.edges.retain(|e| e.to_node != id || e.to_port != 0);
-    assert!(
-        free_source(&g, &fns)
-            .unwrap_err()
-            .contains("connect native texture")
-    );
+    assert!(free_source(&g, &fns)
+        .unwrap_err()
+        .contains("connect native texture"));
     let mut surface = ShaderGraph::new_surface("no implicit native bindings");
     surface.nodes.push(SgNode::new(
         2,

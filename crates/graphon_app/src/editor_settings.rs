@@ -93,7 +93,11 @@ impl Default for WindowPrefs {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct UiPrefs {
     /// Workspace topology; flags and floating geometry below remain authoritative.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::editor::dock_layout::deserialize_workspace")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::editor::dock_layout::deserialize_workspace"
+    )]
     pub(crate) workspace_dock: Option<crate::editor::dock_layout::SavedDockLayout>,
     #[serde(default)]
     pub blue_noise: Option<crate::blue_noise::ui::WindowPrefs>,

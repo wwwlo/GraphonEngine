@@ -95,11 +95,10 @@ pub fn run(ctx: &mut FrameContext) {
             label: Some("ssr fallback"),
             timestamp_writes: stamp,
         });
-    c.set_pipeline(
-        ctx.resources
-            .ssr_fallback_pipeline
-            .get_for(ctx.snapshot.ray_backend.uses_triangles(), ctx.resources.terrain_sdf_published),
-    );
+    c.set_pipeline(ctx.resources.ssr_fallback_pipeline.get_for(
+        ctx.snapshot.ray_backend.uses_triangles(),
+        ctx.resources.terrain_sdf_published,
+    ));
     if let Some(native) = &ctx.resources.native_rt {
         c.set_bind_group(2, &native.group, &[]);
     }

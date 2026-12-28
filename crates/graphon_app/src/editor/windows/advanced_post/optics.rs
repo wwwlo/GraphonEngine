@@ -1,5 +1,5 @@
 //! Scene-owned physical optics and final reconstruction controls.
-use super::{AdvancedPost, EditorSession, GesRef, World, slider};
+use super::{slider, AdvancedPost, EditorSession, GesRef, World};
 use graphon_render::{
     AnamorphicStreaksSettings, LensDistortionSettings, SharpenDeblurMode, SharpenDeblurSettings,
 };

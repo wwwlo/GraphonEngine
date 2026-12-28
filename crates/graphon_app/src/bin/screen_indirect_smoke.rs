@@ -201,7 +201,11 @@ fn main() {
     });
 
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let scene = SceneData::load(&format!("{ASSETS_ROOT}/scenes/ssr_fallback_smoke.ges"), &reg).expect("сцена ssr_fallback_smoke.ges");
+    let scene = SceneData::load(
+        &format!("{ASSETS_ROOT}/scenes/ssr_fallback_smoke.ges"),
+        &reg,
+    )
+    .expect("сцена ssr_fallback_smoke.ges");
     let mut world = World::from_scene_in(&scene, &reg);
     world.set_free_camera(glam::Vec3::from(EYE), glam::Vec3::from(LOOK));
     world.gi_mode = if enabled || kind.is_none() {

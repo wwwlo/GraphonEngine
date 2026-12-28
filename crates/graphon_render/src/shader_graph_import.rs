@@ -94,7 +94,49 @@ pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
 /// Пины FunctionCall при импорте: uid=0, path = «fn:имя» — прикладной слой
 /// (крэйт app) резолвит по библиотеке или создаёт .gsf.
 pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), SgImportError> {
-    let full = legacy_skin::upgrade(src.replace("\r\n", "\n"));
+    let full = src.replace("\r\n", "\n");
+    if let Some(tagged) = full.strip_prefix(shader_graph::SG_EXPORT_HEADER) {
+        let mut yaml = String::new();
+        for line in tagged.lines().map_while(|line| line.strip_prefix("//|")) {
+            yaml.push_str(line);
+            yaml.push('\n');
+        }
+        let error = |reason| SgImportError::Inconsistent { reason };
+        let graphs: Vec<ShaderGraph> =
+            serde_yaml_ng::from_str(&yaml).map_err(|e| error(e.to_string()))?;
+        let mut graphs = graphs.into_iter();
+        let root = graphs
+            .next()
+            .ok_or_else(|| error("нет корневого графа".into()))?;
+        let functions: Vec<_> = graphs.collect();
+        if root.version != SG_VERSION
+            || functions.iter().any(|g| {
+                g.kind != SgKind::Function
+                    || g.version != SG_VERSION
+                    || shader_graph::sanitize_fn_name(&g.name) != g.name
+            })
+        {
+            return Err(error(
+                "неподдерживаемая версия графа или сигнатура функции".into(),
+            ));
+        }
+        let (template, _) = shader_graph::template_for(root.kind).map_err(error)?;
+        // Compare in order, including all raw statements and the portable
+        // identities of the function bodies. Never accept stale metadata.
+        let generated = shader_graph::fragment_source_export(
+            template,
+            &root,
+            &shader_graph::ExportFunctions(&functions),
+        )
+        .map_err(|e| error(e.to_string()))?;
+        if generated.replace("\r\n", "\n") != full {
+            return Err(error(
+                "WGSL расходится с описанием экспортированного графа".into(),
+            ));
+        }
+        return Ok((root, functions));
+    }
+    let full = legacy_skin::upgrade(full);
     // Старый экспорт встраивал фильтр CSM целиком. Обновляем только точный
     // шаблон движка, чтобы строгая проверка сохранила пользовательский код.
     const LEGACY_SHADOW: &str = include_str!("shader_graph_import/legacy_shadow_atten.wgsl");

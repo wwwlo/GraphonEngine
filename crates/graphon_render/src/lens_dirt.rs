@@ -1,6 +1,6 @@
 //! Screen-fixed optical scatter, fused into the final bloom upsample.
 //! This is an additive modulation of incident bloom, not a film laid over the image.
-use crate::optical_mix::{OpticalViews, SLOTS, Samples};
+use crate::optical_mix::{OpticalViews, Samples, SLOTS};
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};

@@ -156,7 +156,8 @@ fn main() {
     });
 
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let scene = SceneData::load(&format!("{ASSETS_ROOT}/scenes/test_sponza.ges"), &reg).expect("сцена");
+    let scene =
+        SceneData::load(&format!("{ASSETS_ROOT}/scenes/test_sponza.ges"), &reg).expect("сцена");
     let out = std::path::Path::new("artifacts");
     std::fs::create_dir_all(out).expect("artifacts/");
 

@@ -1,5 +1,5 @@
 //! A mask is a scene asset, not a material texture. Decode once on selection or change.
-use super::{GesRef, World, asset_ids, read_asset};
+use super::{asset_ids, read_asset, GesRef, World};
 use graphon_render::LensDirtMask;
 use std::{io::Cursor, path::Path, sync::Arc};
 
@@ -104,7 +104,7 @@ impl World {
     }
 
     pub(crate) fn reload_selected_dirt_if_changed(&mut self, root: &Path, rel: &str) {
-        self.sync_local_post_inputs_in(root,Some(rel));
+        self.sync_local_post_inputs_in(root, Some(rel));
         if self.scene_dirt.selected.as_ref().is_some_and(|s| {
             s.path.eq_ignore_ascii_case(rel)
                 || self

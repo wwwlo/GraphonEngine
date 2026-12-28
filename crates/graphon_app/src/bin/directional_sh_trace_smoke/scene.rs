@@ -19,7 +19,11 @@ pub(super) fn cornell(
     registry: &AssetRegistry,
     draw: impl Fn(&mut Renderer, &RenderSnapshot),
 ) {
-    let scene = SceneData::load(&format!("{ASSETS_ROOT}/scenes/directional_gi_cornell.ges"), registry).unwrap();
+    let scene = SceneData::load(
+        &format!("{ASSETS_ROOT}/scenes/directional_gi_cornell.ges"),
+        registry,
+    )
+    .unwrap();
     let mut world = World::from_scene_in(&scene, registry);
     world.set_free_camera(Vec3::new(0.0, 2.1, 6.8), Vec3::new(0.0, 1.8, -0.5));
     world.gi_mode = GiMode::DirectionalSh;

@@ -6,15 +6,13 @@ fn distortion_limits_and_neutrality() {
     let base = LensDistortionSettings::default();
     assert!(!base.active());
     for strength in [0., f32::NAN, f32::INFINITY] {
-        assert!(
-            !LensDistortionSettings {
-                enabled: true,
-                strength,
-                zoom: 2.,
-                ..base
-            }
-            .active()
-        );
+        assert!(!LensDistortionSettings {
+            enabled: true,
+            strength,
+            zoom: 2.,
+            ..base
+        }
+        .active());
     }
     let malformed = LensDistortionSettings {
         enabled: true,
@@ -35,14 +33,12 @@ fn distortion_limits_and_neutrality() {
         [0.5, 0.5, 0., 1.]
     );
     for strength in [-1., 1.] {
-        assert!(
-            LensDistortionSettings {
-                enabled: true,
-                strength,
-                ..base
-            }
-            .active()
-        );
+        assert!(LensDistortionSettings {
+            enabled: true,
+            strength,
+            ..base
+        }
+        .active());
     }
 }
 

@@ -3,8 +3,8 @@
 //! entry points must keep using Sorted rather than guessing how to replay them.
 
 use super::{
-    NativeMaterialPass, gbuffer_spec, hybrid_kbuffer, native_material_source, resolve_imports,
-    sg_blend_state, sg_cull_mode, vertex_layout,
+    gbuffer_spec, hybrid_kbuffer, native_material_source, resolve_imports, sg_blend_state,
+    sg_cull_mode, vertex_layout, NativeMaterialPass,
 };
 use crate::shader_graph::SgRenderState;
 use wgpu::*;

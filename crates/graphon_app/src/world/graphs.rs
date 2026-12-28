@@ -387,8 +387,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         use crate::asset_ids::{ensure_uid, MetaKind};
         let uid = ensure_uid(resolved, MetaKind::ShaderGraph)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-        let text =
-            std::fs::read_to_string(resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
+        let text = std::fs::read_to_string(resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
         let graph =
             graphon_render::ShaderGraph::from_gsg_str(&text).map_err(|e| format!("{path}: {e}"))?;
         // Сверка арности вызовов vs загруженные тела (волна .gsf-2):
@@ -1227,7 +1226,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             .iter()
             .filter(|c| !c.post_stack.is_empty())
             .map(|c| c.post_stack.clone())
-            .chain(self.post_volumes.iter().filter(|v| !v.profile.resources.post_stack.is_empty()).map(|v| v.profile.resources.post_stack.clone()))
+            .chain(
+                self.post_volumes
+                    .iter()
+                    .filter(|v| !v.profile.resources.post_stack.is_empty())
+                    .map(|v| v.profile.resources.post_stack.clone()),
+            )
             .collect();
         for entries in stacks {
             for entry in entries
@@ -1310,7 +1314,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     pub(crate) fn apply_post_chain(&mut self, keys: &[String]) {
         let limit = graphon_render::resources::MAX_POST_STACK_ENTRIES;
         if keys.len() > limit {
-            log::warn!("scene has {} post slots; only the first {limit} loaded assignments run", keys.len());
+            log::warn!(
+                "scene has {} post slots; only the first {limit} loaded assignments run",
+                keys.len()
+            );
         }
         self.post_graph_uids.clear();
         self.post_sg_params.clear();
@@ -1378,7 +1385,12 @@ impl World {
             .take(MAX_POST_STACK_ENTRIES)
             .copied()
             .filter(|&uid| self.shader_kind_of(uid) == Some(graphon_render::SgKind::Post))
-            .map(|uid| (uid, self.post_sg_params.get(&uid).cloned().unwrap_or_default()));
+            .map(|uid| {
+                (
+                    uid,
+                    self.post_sg_params.get(&uid).cloned().unwrap_or_default(),
+                )
+            });
         let local = camera
             .into_iter()
             .flat_map(|c| c.post_stack.iter().take(MAX_POST_STACK_ENTRIES))
@@ -1386,8 +1398,10 @@ impl World {
         self.collect_frame_graphs(global.chain(local), false)
     }
 
-    pub(super) fn post_slot_material(&self, entry:&crate::scene::CameraPostEntry)
-        ->Option<(u64,BTreeMap<String,SgParamValue>)> {
+    pub(super) fn post_slot_material(
+        &self,
+        entry: &crate::scene::CameraPostEntry,
+    ) -> Option<(u64, BTreeMap<String, SgParamValue>)> {
         let uid = self.resolve_camera_post_uid(&entry.graph)?;
         let mut params = entry.params.clone();
         if !params.is_empty() {
@@ -1395,7 +1409,10 @@ impl World {
                 // A hot-reloaded declaration may have changed type. Use its new
                 // default without destroying the authored value for a later revert.
                 for p in &graph.params {
-                    if params.get(&p.name).is_some_and(|v| v.ty() != p.default.ty()) {
+                    if params
+                        .get(&p.name)
+                        .is_some_and(|v| v.ty() != p.default.ty())
+                    {
                         params.remove(&p.name);
                     }
                 }
@@ -1792,7 +1809,10 @@ impl World {
         for (camera, node) in self.cameras.iter().enumerate() {
             for (slot, entry) in node.post_stack.iter().enumerate() {
                 if self.resolve_camera_post_uid(&entry.graph) == Some(uid)
-                    && entry.params.keys().any(|key| decal_param_matches(key, name))
+                    && entry
+                        .params
+                        .keys()
+                        .any(|key| decal_param_matches(key, name))
                 {
                     hits.camera_post_slots.push((camera, slot));
                     hits.count += 1;
@@ -1802,7 +1822,10 @@ impl World {
         for (volume, node) in self.post_volumes.iter().enumerate() {
             for (slot, entry) in node.profile.resources.post_stack.iter().enumerate() {
                 if self.resolve_camera_post_uid(&entry.graph) == Some(uid)
-                    && entry.params.keys().any(|key| decal_param_matches(key, name))
+                    && entry
+                        .params
+                        .keys()
+                        .any(|key| decal_param_matches(key, name))
                 {
                     hits.volume_post_slots.push((volume, slot));
                     hits.count += 1;

@@ -397,6 +397,17 @@ pub struct BgSplineSample {
 }
 
 pub trait BgHost {
+    /// Civil world time. Portable hosts without a world return None.
+    fn local_calendar(&self) -> Option<crate::time_nodes::CalendarReading> {
+        None
+    }
+    fn set_local_hours(&mut self, _hours: f32) -> bool {
+        false
+    }
+    fn set_calendar_speed(&mut self, _speed: f32) -> bool {
+        false
+    }
+
     /// Minimum interval between broad perception scans. Default is unrestricted.
     fn perception_scan_interval(&self, _entity: u64) -> f32 {
         0.0

@@ -29,9 +29,15 @@ struct DynamicObject {
 
 impl DynamicObject {
     fn new(world: &World) -> Self {
-        let index = world.instances.iter().position(|o| o.id == TERRAIN_SCENE_CUBE)
+        let index = world
+            .instances
+            .iter()
+            .position(|o| o.id == TERRAIN_SCENE_CUBE)
             .expect("test_terrain saved cube fixture not found");
-        Self { index, original: world.instances[index].clone() }
+        Self {
+            index,
+            original: world.instances[index].clone(),
+        }
     }
 
     /// The public World path emits the same immutable snapshots/change events as editor changes.
@@ -53,7 +59,9 @@ impl DynamicObject {
                 }
             }
             11 => world.instances[self.index] = self.original.clone(),
-            14 => { assert_eq!(world.instances.remove(self.index).id, TERRAIN_SCENE_CUBE); }
+            14 => {
+                assert_eq!(world.instances.remove(self.index).id, TERRAIN_SCENE_CUBE);
+            }
             17 => world.instances.insert(self.index, self.original.clone()),
             _ => {}
         }
@@ -78,7 +86,9 @@ impl Capture {
     }
 
     pub(super) fn before(&self, world: &mut World, sample: u32) {
-        if let Some(object) = &self.dynamic { object.apply(world, sample); }
+        if let Some(object) = &self.dynamic {
+            object.apply(world, sample);
+        }
     }
 
     /// Give asynchronous specialization wall time, never submit extra untimed frames
@@ -87,47 +97,70 @@ impl Capture {
         if self.wait_queue && !r.ssrtgi_miss_queue_status().active {
             let status = r.ssrtgi_miss_queue_status();
             if let Some(reason) = status.reason.as_deref() {
-                if reason.contains("validation") || reason.contains("exceeds") || reason.contains("compiler failed") {
+                if reason.contains("validation")
+                    || reason.contains("exceeds")
+                    || reason.contains("compiler failed")
+                {
                     panic!("queue cannot become active: {reason}");
                 }
             }
-            assert!(!last_warm, "queue not ready at fixed sample index: {status:?}");
+            assert!(
+                !last_warm,
+                "queue not ready at fixed sample index: {status:?}"
+            );
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
     }
 
     pub(super) fn record(&mut self, r: &Renderer, frame: u32) {
         if self.enabled {
-            writeln!(self.rows, "{frame} geom={:?} queue={:?} clip={:?}",
-                r.hybrid_geometry_cache_stats(), r.ssrtgi_miss_queue_status(), r.sdf_clipmap_status()).unwrap();
+            writeln!(
+                self.rows,
+                "{frame} geom={:?} queue={:?} clip={:?}",
+                r.hybrid_geometry_cache_stats(),
+                r.ssrtgi_miss_queue_status(),
+                r.sdf_clipmap_status()
+            )
+            .unwrap();
         }
     }
 
     pub(super) fn read(&self, d: &Device, q: &Queue, r: &Renderer, out: &Path, frame: u32) {
-        if !self.enabled { return; }
+        if !self.enabled {
+            return;
+        }
         if let Some((jobs, args)) = r.ssrtgi_miss_queue_debug_buffers() {
-            let header = read_prefix(d,q,jobs,16);
+            let header = read_prefix(d, q, jobs, 16);
             if flag("GRAPHON_P1_BENCH_QUEUE_IDS") {
                 let count = u32::from_le_bytes(header[..4].try_into().unwrap());
-                let end = 16 + 4*u64::from(count);
+                let end = 16 + 4 * u64::from(count);
                 assert!(end <= jobs.size(), "GPU count exceeds physical ID buffer");
-                let live = read_prefix(d,q,jobs,end);
+                let live = read_prefix(d, q, jobs, end);
                 fs::write(out.join(format!("{frame:04}-queue-ids.bin")), &live[16..]).unwrap();
             }
             fs::write(out.join(format!("{frame:04}-queue-header.bin")), header).unwrap();
-            fs::write(out.join(format!("{frame:04}-queue-indirect.bin")), read_prefix(d,q,args,12)).unwrap();
+            fs::write(
+                out.join(format!("{frame:04}-queue-indirect.bin")),
+                read_prefix(d, q, args, 12),
+            )
+            .unwrap();
         }
         // The entire exact arena, including the static field suffix, is compared over
         // move/undo, recolor/restore and remove/restore. Only explicitly captured frames.
         if self.dynamic.is_some() {
             if let Some((_, arena)) = r.ambient_cube_diagnostic_buffers() {
-                fs::write(out.join(format!("{frame:04}-dynamic-arena.bin")),
-                          read_prefix(d, q, arena, arena.size())).unwrap();
+                fs::write(
+                    out.join(format!("{frame:04}-dynamic-arena.bin")),
+                    read_prefix(d, q, arena, arena.size()),
+                )
+                .unwrap();
             }
         }
     }
 
     pub(super) fn save(self, out: &Path) {
-        if self.enabled { fs::write(out.join("p1-status.txt"), self.rows).unwrap(); }
+        if self.enabled {
+            fs::write(out.join("p1-status.txt"), self.rows).unwrap();
+        }
     }
 }

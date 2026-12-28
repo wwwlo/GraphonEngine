@@ -259,7 +259,9 @@ pub(super) fn grid_ui(
     cells.reserve(ui);
     for index in visible {
         let slot = &slots[index];
-        let Some(key) = session.browser.order.get(index) else { break; };
+        let Some(key) = session.browser.order.get(index) else {
+            break;
+        };
         let mut cell = ui.new_child(
             egui::UiBuilder::new()
                 .id(ui.id().with(("cb_asset_cell", key)))
@@ -342,7 +344,9 @@ pub(super) fn tree_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Editor
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
     let tree_focused = keys_enabled && focus.active(ui);
     for index in visible.chain(pinned) {
-        if session.browser.tree_rows.is_none() { break; }
+        if session.browser.tree_rows.is_none() {
+            break;
+        }
         let row = &rows[index];
         let id = row.widget_id(ui.id(), &session.browser);
         let mut cell = ui.new_child(

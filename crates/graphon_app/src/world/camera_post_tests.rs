@@ -76,7 +76,11 @@ fn post_slots_do_not_deduplicate_and_wrong_uids_never_use_stale_paths() {
     w.cameras[0].post_stack = vec![post_entry(2.0), missing, legacy_path, post_entry(2.0)];
     assert_eq!(gains(&w).0, [2.0, 2.0, 5.0, 2.0]);
     w.camera_post_unavailable.insert(UID);
-    assert_eq!(gains(&w).0, [2.0], "camera residency must not disable the global assignment");
+    assert_eq!(
+        gains(&w).0,
+        [2.0],
+        "camera residency must not disable the global assignment"
+    );
     w.camera_post_unavailable.remove(&UID);
     w.shader_graphs.get_mut(&UID).unwrap().kind = graphon_render::SgKind::Surface;
     assert!(
@@ -173,7 +177,10 @@ fn camera_type_change_falls_back_to_new_defaults_without_losing_authored_overrid
     w.cameras[0].post_stack[0].params.clone_from(&authored);
     let snapshot = w.extract(1.0, 60.0, 0.1, 200.0);
     assert_eq!(snapshot.post_graphs[1].params_page[0], 1.0);
-    assert_eq!(snapshot.post_graphs[1].statics["mode"], SgParamValue::Bool(false));
+    assert_eq!(
+        snapshot.post_graphs[1].statics["mode"],
+        SgParamValue::Bool(false)
+    );
     assert_eq!(w.cameras[0].post_stack[0].params, authored);
     assert_eq!(snapshot.post_graphs[0].params_page[0], 2.0);
 }

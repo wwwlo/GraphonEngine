@@ -256,6 +256,14 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
     };
     let params = Slot::Uniform(Some(crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4));
     let mut all = frame(kind != SgKind::Compute);
+    // Glass traces environment misses through sky_selected.wgsl.
+    if kind == SgKind::Glass {
+        all.push((
+            0,
+            crate::resources::CELESTIAL_BINDING,
+            Slot::Uniform(Some(crate::resources::CELESTIAL_BYTES)),
+        ));
+    }
     let group1 = match kind {
         // bgl_geometry_sg. MaterialPass читает собственные цели из group(2);
         // layout-специфичная проверка — validate_material_pass_code.

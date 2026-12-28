@@ -234,7 +234,11 @@ mod tests {
         use graphon_render::snapshot::FogNoiseMode;
         let reg = AssetRegistry::empty();
         let mut scene = SceneData::demo();
-        for (mode, key) in [(FogNoiseMode::Auto, ""), (FogNoiseMode::Volume3d, "volume_3d"), (FogNoiseMode::Masked3d, "masked_3d")] {
+        for (mode, key) in [
+            (FogNoiseMode::Auto, ""),
+            (FogNoiseMode::Volume3d, "volume_3d"),
+            (FogNoiseMode::Masked3d, "masked_3d"),
+        ] {
             scene.fog.noise_mode = mode;
             let world = World::from_scene_in(&scene, &reg);
             assert_eq!(world.fog.noise_mode, mode);
@@ -255,7 +259,13 @@ mod tests {
         let reg = AssetRegistry::empty();
         let mut scene = SceneData::demo();
         assert_eq!(scene.fog.to_snapshot().anisotropy, 0.0);
-        for (input, expected) in [(0.65, 0.65), (-0.75, -0.75), (2., 0.95), (-1., -0.95), (f32::NAN, 0.)] {
+        for (input, expected) in [
+            (0.65, 0.65),
+            (-0.75, -0.75),
+            (2., 0.95),
+            (-1., -0.95),
+            (f32::NAN, 0.),
+        ] {
             scene.fog.anisotropy = input;
             let world = World::from_scene_in(&scene, &reg);
             assert_eq!(world.fog.anisotropy, expected);

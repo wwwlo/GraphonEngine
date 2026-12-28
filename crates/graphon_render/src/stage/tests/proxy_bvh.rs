@@ -45,31 +45,50 @@ fn hybrid_provenance_matches_every_terrain_tile_and_preserves_legacy_bytes() {
     // The true sphere is declared last but packs before all OBBs/terrain.
     assert_eq!(instances[2].mesh, MeshId::SPHERE);
     instances[2].object_id = 0xffff_ffff_0123_4567;
-    scene.instances=instances.into();
-    let mut cache=TerrainCache::default();
-    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(8);
-    while cache.prepared.is_none(){
+    scene.instances = instances.into();
+    let mut cache = TerrainCache::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while cache.prepared.is_none() {
         cache.update(&scene, 1, true, &Default::default());
-        assert!(std::time::Instant::now()<deadline,"{:?}", cache.status);
+        assert!(std::time::Instant::now() < deadline, "{:?}", cache.status);
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    let field=cache.prepared.as_ref().unwrap();
-    let mut owners=Vec::new();
-    let (a,_,_)=frame_data::pack_gi_proxies(&scene,Default::default(),Some(field),true,Some(&mut owners));
-    let (b,_,_)=frame_data::build_gi_proxy_sections(&scene,Default::default(),Some(field),true);
-    assert_eq!(super::super::f32_bytes(&a),super::super::f32_bytes(&b));
-    assert_eq!(owners[0],[0x0123_4567,0xffff_ffff]);
-    let n=field.owners.get(&0).unwrap().len();
-    assert!(n>1);
-    assert!(owners[1..=n].iter().all(|id|*id==[0x7f80_0001,0xffc0_0001]));
-    assert_eq!(owners.last(),Some(&[7,0]));
-    let legacy_key=frame_data::gi_proxy_key(&scene);
-    scene.instances[2].object_id^=0x1000_0000_0000_0000;
-    assert_eq!(legacy_key,frame_data::gi_proxy_key(&scene),"do not invalidate legacy GI material geometry on a pure sphere identity change");
-    let mut ids=Vec::new();
-    let (c,_,_)=frame_data::pack_gi_proxies(&scene,Default::default(),Some(field),true,Some(&mut ids));
-    assert_eq!(super::super::f32_bytes(&c),super::super::f32_bytes(&a));
-    assert_ne!(ids[0],owners[0]);
+    let field = cache.prepared.as_ref().unwrap();
+    let mut owners = Vec::new();
+    let (a, _, _) = frame_data::pack_gi_proxies(
+        &scene,
+        Default::default(),
+        Some(field),
+        true,
+        Some(&mut owners),
+    );
+    let (b, _, _) =
+        frame_data::build_gi_proxy_sections(&scene, Default::default(), Some(field), true);
+    assert_eq!(super::super::f32_bytes(&a), super::super::f32_bytes(&b));
+    assert_eq!(owners[0], [0x0123_4567, 0xffff_ffff]);
+    let n = field.owners.get(&0).unwrap().len();
+    assert!(n > 1);
+    assert!(owners[1..=n]
+        .iter()
+        .all(|id| *id == [0x7f80_0001, 0xffc0_0001]));
+    assert_eq!(owners.last(), Some(&[7, 0]));
+    let legacy_key = frame_data::gi_proxy_key(&scene);
+    scene.instances[2].object_id ^= 0x1000_0000_0000_0000;
+    assert_eq!(
+        legacy_key,
+        frame_data::gi_proxy_key(&scene),
+        "do not invalidate legacy GI material geometry on a pure sphere identity change"
+    );
+    let mut ids = Vec::new();
+    let (c, _, _) = frame_data::pack_gi_proxies(
+        &scene,
+        Default::default(),
+        Some(field),
+        true,
+        Some(&mut ids),
+    );
+    assert_eq!(super::super::f32_bytes(&c), super::super::f32_bytes(&a));
+    assert_ne!(ids[0], owners[0]);
 }
 
 #[test]
@@ -1163,12 +1182,15 @@ fn gpu_queries_source(
 
 mod hybrid;
 
-mod ssrtgi;
 mod geometry_cache;
+mod ssrtgi;
 
 #[test]
 fn ssrtgi_hybrid_is_deliberate_and_has_a_world_flags_abi() {
     use graphon_runtime_config::Key;
     let _ = Key::SsrtgiHybrid;
-    assert_eq!(crate::resources::FRAME_SSRTGI_WORLD_FLAGS_OFFSET + 4, crate::resources::FRAME_UNIFORM_SIZE);
+    assert_eq!(
+        crate::resources::FRAME_SSRTGI_WORLD_FLAGS_OFFSET + 4,
+        crate::resources::FRAME_UNIFORM_SIZE
+    );
 }

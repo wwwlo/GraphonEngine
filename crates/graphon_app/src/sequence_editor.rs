@@ -1379,6 +1379,7 @@ fn add_track_menu(
         for path in [
             "post.exposure",
             "fog.density",
+            "time_of_day.hours",
             "sun.azimuth",
             "sun.elevation",
             "sun.intensity",
@@ -2675,7 +2676,8 @@ mod tests {
         use graphon_render::snapshot::{PostEffect, PostEffectOrder};
         for play in [true, false] {
             let root = std::env::temp_dir().join(format!(
-                "graphon-post-owner-{}", crate::scene::new_scene_id()
+                "graphon-post-owner-{}",
+                crate::scene::new_scene_id()
             ));
             std::fs::create_dir_all(&root).unwrap();
             let a = root.join("A.ges").to_str().unwrap().to_owned();
@@ -2695,23 +2697,38 @@ mod tests {
             if play {
                 session.toggle_play(&mut world);
             } else {
-                start_preview(&mut world, &mut session, &SequenceAsset::new_empty("preview"), 0);
+                start_preview(
+                    &mut world,
+                    &mut session,
+                    &SequenceAsset::new_empty("preview"),
+                    0,
+                );
             }
             // Even a runtime-authored value is not a change to the .ges.
             world.post.order = PostEffectOrder::from_effects([PostEffect::LensFlares]);
             assert!(!session.can_switch_active_scene(&world));
             session.set_active_scene(&mut world, next);
             assert_eq!(session.active_scene(), original);
-            if play { session.exit_play(&mut world); }
-            else { stop_preview(&mut world, &mut session); }
+            if play {
+                session.exit_play(&mut world);
+            } else {
+                stop_preview(&mut world, &mut session);
+            }
             assert_eq!(world.post.order, primary.post_effect_order);
             session.save_scene(&world);
-            assert_eq!(SceneData::load(&a, &AssetRegistry::empty()).unwrap().post_effect_order, primary.post_effect_order);
+            assert_eq!(
+                SceneData::load(&a, &AssetRegistry::empty())
+                    .unwrap()
+                    .post_effect_order,
+                primary.post_effect_order
+            );
             assert_eq!(std::fs::read(&b).unwrap(), b_before);
             assert!(session.can_switch_active_scene(&world));
             session.set_active_scene(&mut world, next);
             assert_eq!(world.post.order, Default::default());
-            for path in [a, b] { std::fs::remove_file(path).unwrap(); }
+            for path in [a, b] {
+                std::fs::remove_file(path).unwrap();
+            }
             let _ = std::fs::remove_dir(root);
         }
     }

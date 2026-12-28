@@ -166,9 +166,12 @@ fn details_graph_ui(
             ui.label(panel.params.len().to_string());
             ui.end_row();
         });
-    let is_graph_document = panel.loaded.as_deref().is_none_or(|rel|
-        rel.is_empty() || rel.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gsg"))
-    );
+    let is_graph_document = panel.loaded.as_deref().is_none_or(|rel| {
+        rel.is_empty()
+            || rel
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gsg"))
+    });
     if panel.kind == SgKind::Post && panel.open_subgraph.is_none() && is_graph_document {
         *changed |= crate::post_stage_ui::selector(ui, &mut panel.post_stage);
     }

@@ -21,25 +21,25 @@ use crate::resources::{
 use crate::snapshot::{InstanceSnapshot, RenderSnapshot, MAX_POINT_LIGHTS};
 
 mod bucket_membership;
-pub(crate) mod probe_base;
 mod encode_plan;
 /// Workgroup compute-куллинга (зеркалит shaders/cull.wgsl).
 // === этап R6: механический вынос без изменения логики ===
 mod frame_data;
 mod instance_database;
+pub(crate) mod probe_base;
 mod renderer_encode;
 mod renderer_prepare;
 mod renderer_service;
 mod scene_asset_database;
 mod scene_keys;
+pub(crate) mod ssrtgi_hybrid;
 #[cfg(test)]
 mod tests;
-pub(crate) mod ssrtgi_hybrid;
 pub use ssrtgi_hybrid::{SsrtgiHybridPhase, SsrtgiHybridStatus};
 mod hybrid_scene;
 pub use hybrid_scene::{HybridGeometry, HybridGeometryCacheStats, HybridSceneState};
-mod terrain_sdf;
 pub(crate) mod sdf_clipmap;
+mod terrain_sdf;
 pub use sdf_clipmap::{SdfClipmapPhase, SdfClipmapStatus};
 mod upload_ring;
 pub use terrain_sdf::TerrainSdfStatus;

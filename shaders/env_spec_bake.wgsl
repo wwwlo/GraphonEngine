@@ -13,7 +13,7 @@
 // в обоих местах. Запись по мипам: storage-текстура биндит один уровень,
 // поэтому каждый мип — отдельный биндинг (b2..b9), вью собираются на Rust.
 
-#import "common.wgsl"
+#import "celestial_sky.wgsl"
 
 // Сторона кубмапы, текселей. 8 мипов: 128..1.
 const ENV_SPEC_SIZE: u32 = 128u;
@@ -58,7 +58,7 @@ fn cube_dir(face: u32, f: vec2f) -> vec3f {
 
 // Радианс источника по направлению (ветвление — как в sky.wgsl).
 fn source_radiance(dir: vec3f) -> vec3f {
-    return resolved_sky(env_src, src_sampler, dir, 1.0);
+    return celestial_specular_environment(env_src, src_sampler, dir, 2./f32(ENV_SPEC_SIZE));
 }
 
 // GGX importance sampling (Karis, UE4). a2 = (rough²)².

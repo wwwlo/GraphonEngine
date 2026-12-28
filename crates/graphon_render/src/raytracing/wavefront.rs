@@ -254,7 +254,10 @@ impl Wavefront {
                 resource: buffer.as_entire_binding(),
             })
             .collect();
-        entries.extend(crate::resources::sky_entries(resources.sky_env_binding(), &resources.linear_sampler));
+        entries.extend(crate::resources::sky_entries(
+            resources.sky_env_binding(),
+            &resources.linear_sampler,
+        ));
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("wavefront tile/bounce resources"),
             layout: &self.layout,

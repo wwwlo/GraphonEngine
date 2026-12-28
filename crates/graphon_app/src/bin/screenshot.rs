@@ -38,7 +38,12 @@ fn main() {
         .unwrap_or(1.0);
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), render_scale);
     // Test harness only: stress the allocator without changing project/editor settings.
-    if let Some(bytes) = std::env::var("GRAPHON_SCREENSHOT_HYBRID_BUDGET_BYTES").ok().and_then(|s|s.parse().ok()) { renderer.set_hybrid_refraction_budget(bytes); }
+    if let Some(bytes) = std::env::var("GRAPHON_SCREENSHOT_HYBRID_BUDGET_BYTES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+    {
+        renderer.set_hybrid_refraction_budget(bytes);
+    }
 
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("screenshot target"),
@@ -87,7 +92,10 @@ fn main() {
             let reg = graphon_app::asset_ids::AssetRegistry::scan(std::path::Path::new(
                 graphon_app::asset_ids::ASSETS_ROOT,
             ));
-            let scene = graphon_app::scene::SceneData::load(&graphon_app::gltf::resolve_asset_path(&path).to_string_lossy(), &reg);
+            let scene = graphon_app::scene::SceneData::load(
+                &graphon_app::gltf::resolve_asset_path(&path).to_string_lossy(),
+                &reg,
+            );
             match scene {
                 Ok(s) => world = World::from_scene_in(&s, &reg),
                 Err(e) => log::warn!("GRAPHON_SCENE: {e} — демо-сцена"),
@@ -742,7 +750,10 @@ fn main() {
             .expect("poll");
         rx.recv().expect("map callback").expect("map failed");
 
-        println!("transparency: {}", renderer.transparency_status(snapshot.transparency_mode));
+        println!(
+            "transparency: {}",
+            renderer.transparency_status(snapshot.transparency_mode)
+        );
         let data = readback.slice(..).get_mapped_range().expect("map failed");
         let path = out_dir.join(format!("phase1_{}.png", view.as_str()));
         let (cat, i, n) = view.position();

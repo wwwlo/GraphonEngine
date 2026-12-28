@@ -2,7 +2,7 @@
 //! Reversing the index-stream's triangle order cannot be repaired by sorting objects.
 use super::*;
 use crate::{
-    mesh::{CpuMesh, with_color},
+    mesh::{with_color, CpuMesh},
     snapshot::TransparencyMode,
 };
 const UV_MATERIAL: &str = r#"
@@ -205,12 +205,10 @@ fn reversing_triangle_stream_in_a_single_draw_keeps_depth_order_and_blending() {
             "coverage {result:?}"
         );
         assert_eq!(result.z, hybrid_a.z, "nearest transparent depth changed");
-        assert!(
-            result
-                .z
-                .iter()
-                .all(|&v| (0.0..1.0).contains(&f32::from_bits(v)))
-        );
+        assert!(result
+            .z
+            .iter()
+            .all(|&v| (0.0..1.0).contains(&f32::from_bits(v))));
     }
     println!(
         "{} single mesh / 4 triangles: Sorted RG {:?} -> {:?}; Hybrid {:?} -> {:?}; depth {:?}, coverage {:?}",

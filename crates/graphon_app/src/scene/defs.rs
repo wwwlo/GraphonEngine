@@ -68,6 +68,7 @@ pub struct SceneData {
     /// Additive Stage 21 components, keyed by stable .ges node ID.
     pub deformables: BTreeMap<u64, crate::deformable_assets::SceneDeformableComponents>,
     pub lights: Vec<SceneLight>,
+    pub time_of_day: crate::world::time_of_day::TimeOfDaySettings,
     pub sun: SceneSun,
     pub ambient: SceneAmbient,
     pub decals: Vec<SceneDecal>,
@@ -920,6 +921,11 @@ pub struct GesSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alife_authoring: Option<graphon_alife::SceneAlifeAuthoring>,
     pub camera: SceneCamera,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::world::time_of_day::TimeOfDaySettings::is_default"
+    )]
+    pub time_of_day: crate::world::time_of_day::TimeOfDaySettings,
     pub sun: SceneSun,
     pub ambient: SceneAmbient,
     #[serde(default)]
@@ -1036,7 +1042,11 @@ pub struct GesSettings {
     /// fullscreen-пассы до тонмапа. Пустая не пишется.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub post_graphs: Vec<GesRef>,
-    #[serde(default, with = "post_effect_order", skip_serializing_if = "post_effect_order::is_default")]
+    #[serde(
+        default,
+        with = "post_effect_order",
+        skip_serializing_if = "post_effect_order::is_default"
+    )]
     pub post_effect_order: PostEffectOrder,
     #[serde(default, skip_serializing_if = "advanced_post::is_default")]
     pub advanced_post: AdvancedPost,
@@ -1099,7 +1109,10 @@ pub struct SceneFogSettings {
     /// Ветер (скорость прокрутки шума по xz, м/с).
     #[serde(default)]
     pub wind: [f32; 2],
-    #[serde(default, skip_serializing_if = "graphon_render::snapshot::FogNoiseMode::is_auto")]
+    #[serde(
+        default,
+        skip_serializing_if = "graphon_render::snapshot::FogNoiseMode::is_auto"
+    )]
     pub noise_mode: graphon_render::snapshot::FogNoiseMode,
     /// Масштаб шума в м⁻¹. Для старого PNG это повторы по XZ.
     #[serde(default = "default_fog_noise_scale")]
@@ -2066,9 +2079,9 @@ pub(crate) fn is_default_fog_volume_density(v: &f32) -> bool {
 /// settings = поля PostSettingsSnapshot (bloom_intensity, vignette_color…).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct GesPostVolume {
-    #[serde(default, skip_serializing_if="super::PostVolumeShape::is_box")]
+    #[serde(default, skip_serializing_if = "super::PostVolumeShape::is_box")]
     pub shape: super::PostVolumeShape,
-    #[serde(default, skip_serializing_if="super::LocalPostProfile::is_empty")]
+    #[serde(default, skip_serializing_if = "super::LocalPostProfile::is_empty")]
     pub profile: super::LocalPostProfile,
     /// Действовать на весь уровень (границы и фоллау игнорируются).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

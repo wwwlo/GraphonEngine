@@ -33,9 +33,7 @@ impl SkyDependencies {
                 ..Default::default()
             };
         };
-        module
-            .entry_points
-            .retain(|ep| ep.name == entry);
+        module.entry_points.retain(|ep| ep.name == entry);
         // Drop the fullscreen vertex entry and unrelated common.wgsl helpers.
         naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
         let mut deps = Self::default();
@@ -141,7 +139,11 @@ pub fn run_bake(ctx: &mut FrameContext) {
     pass.set_bind_group(
         1,
         ctx.resources.post_group(
-            if plan.scene_history && (ctx.scene_changed || ctx.frame_index == 0 || ctx.post_plan.invalidate_pre_history) {
+            if plan.scene_history
+                && (ctx.scene_changed
+                    || ctx.frame_index == 0
+                    || ctx.post_plan.invalidate_pre_history)
+            {
                 4 // immutable black, never a previous world or incompatible Before TAA stack
             } else {
                 1 - (ctx.frame_index as usize & 1) // previous, not current output

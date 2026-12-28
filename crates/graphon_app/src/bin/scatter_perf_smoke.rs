@@ -167,11 +167,12 @@ struct Run {
 
 fn variant_scene(base: &SceneData, stride: usize) -> SceneData {
     let mut scene = base.clone();
-    for object in scene
-        .objects
-        .iter_mut()
-        .chain(scene.scatter_fields.iter_mut().map(|field| &mut field.owner))
-    {
+    for object in scene.objects.iter_mut().chain(
+        scene
+            .scatter_fields
+            .iter_mut()
+            .map(|field| &mut field.owner),
+    ) {
         let Some(scatter) = &mut object.scatter else {
             continue;
         };

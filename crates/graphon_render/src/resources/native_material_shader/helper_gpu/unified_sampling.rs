@@ -430,20 +430,7 @@ edges: []
         )
     };
     let bad = [1., 0., 1., 1.];
-    let expected = |plane| {
-        [
-            plane,
-            bad,
-            bad,
-            bad,
-            bad,
-            [1., 0., 0., 1.],
-            bad,
-            bad,
-            bad,
-        ]
-        .concat()
-    };
+    let expected = |plane| [plane, bad, bad, bad, bad, [1., 0., 0., 1.], bad, bad, bad].concat();
     upload(&old_rows);
     assert_eq!(
         read(&res),

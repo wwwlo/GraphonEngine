@@ -169,8 +169,14 @@ pub(super) fn capture(
         let (depth, _, _) = r.readback_source("depth").expect("no scene depth");
         dump_texture(d, q, &depth, &output.join(format!("{i:04}-depth")));
         if std::env::var_os("TRANSPORT_MOTION_GUIDES").is_some() {
-            for (resource, name) in [("gbuffer1", "normal"), ("material mask", "mask"), ("velocity", "velocity")] {
-                let (texture, _, _) = r.readback_source(resource).expect("motion validation guide");
+            for (resource, name) in [
+                ("gbuffer1", "normal"),
+                ("material mask", "mask"),
+                ("velocity", "velocity"),
+            ] {
+                let (texture, _, _) = r
+                    .readback_source(resource)
+                    .expect("motion validation guide");
                 dump_texture(d, q, &texture, &output.join(format!("{i:04}-{name}")));
             }
         }

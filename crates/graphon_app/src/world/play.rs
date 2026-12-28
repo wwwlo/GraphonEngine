@@ -653,6 +653,7 @@ impl World {
         if self.playing {
             self.alife_frame(dt);
         }
+        self.tick_time_of_day(dt);
         self.play_bg_before_physics(dt);
         // Ragdoll: снимок аним-поз костей кадра для переноса импульса при
         // будущей активации (скорость кости = (now − prev)/dt; снимок
@@ -2315,6 +2316,8 @@ impl World {
             return;
         }
         self.playing = true;
+        self.time_state = self.time_of_day.clock.initial_state();
+        self.time_overrides = Default::default();
         self.deformable_load_error = None;
         // Ignore components whose nodes were deleted in Edit and may still
         // live in the undo history. They cannot create hidden physics bodies.
@@ -2658,6 +2661,7 @@ impl World {
         if initialize_simulation {
             self.start_simulation();
         }
+        self.bind_time_of_day_source();
         log::info!(
             "play: камера в {:?}, yaw {:.2}, pitch {:.2}{}",
             [
@@ -2683,6 +2687,8 @@ impl World {
         self.play_scene_path = None;
         self.alife_region_ui.clear();
         self.playing = false;
+        self.reset_time_of_day_preview();
+        self.time_overrides = Default::default();
         self.deformable_play = None;
         self.deformable_load_error = None;
         for object in &mut self.instances {
@@ -3176,6 +3182,14 @@ impl World {
         if !self.play_bg.iter().any(|p| p.plan.schedule == schedule) {
             return false;
         }
+        let has_calendar_event = bg_events.iter().any(|e| {
+            matches!(
+                e.name.as_str(),
+                graphon_behavior::time_nodes::SUNRISE
+                    | graphon_behavior::time_nodes::SUNSET
+                    | graphon_behavior::time_nodes::SEASON_CHANGED
+            )
+        });
         let camera_pos = self.view_basis().eye;
         // Один проход по пулам за кадр: тип/включённость/поза каждой
         // сущности — без линейного поиска по каждому тику графа.
@@ -3326,7 +3340,17 @@ impl World {
                         path_ready = true;
                     }
                 }
+                // Frame event activations carry one payload per node. A calendar
+                // listener must consume its crossing before the next one arrives.
+                let calendar_due = has_calendar_event
+                    && entry.plan.graph.nodes.iter().any(|n| {
+                        matches!(
+                            n.kind.as_str(),
+                            "on-sunrise" | "on-sunset" | "on-season-changed" | "on-event"
+                        )
+                    });
                 if entry.tick_accum + 1e-6 < tick_interval
+                    && !calendar_due
                     && !path_ready
                     && !entry.rt.async_ready(play_time)
                     && !entry.rt.has_continuation()
@@ -5404,7 +5428,7 @@ impl World {
         WorldSnapshot {
             deformable_scene: self.deformable_scene.clone(),
             instances: self.instances.clone(),
-            scene_scatter:self.scene_scatter.clone(),
+            scene_scatter: self.scene_scatter.clone(),
             lights: self.lights.clone(),
             groups: self.groups.clone(),
             cameras: self.cameras.clone(),
@@ -5415,6 +5439,8 @@ impl World {
             animators: self.animators.clone(),
             fog_volume_nodes: self.fog_volume_nodes.clone(),
             reflection_probe_nodes: self.reflection_probe_nodes.clone(),
+            time_of_day: self.time_of_day.clone(),
+            time_state: self.time_state.clone(),
             sun: self.sun,
             sky_mode: self.sky_mode(),
             atmosphere: self.atmosphere,
@@ -5445,7 +5471,7 @@ impl World {
         self.deformable_play = None;
         self.deformable_load_error = None;
         self.instances = s.instances;
-        self.scene_scatter=s.scene_scatter;
+        self.scene_scatter = s.scene_scatter;
         // Теги могли измениться за сессию Play — кэш запросов протух.
         self.tag_version += 1;
         self.lights = s.lights;
@@ -5460,6 +5486,10 @@ impl World {
         self.reflection_probe_nodes = s.reflection_probe_nodes;
         // Свет/окружение/пост/туман секвенция пишет как свойства кадра —
         // снимок возвращает авторские значения (возврат exposure/post и пр.).
+        self.time_of_day = s.time_of_day;
+        self.time_state = s.time_state;
+        self.time_state.invalidate_history();
+        self.time_overrides = Default::default();
         self.sun = s.sun;
         self.cloud_thickness = s.cloud_thickness;
         self.atmosphere = s.atmosphere;

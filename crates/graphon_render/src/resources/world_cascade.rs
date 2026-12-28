@@ -49,7 +49,9 @@ pub(super) fn bind(
 
 impl WorldCascade {
     /// Force the next enabled frame to rebuild its legacy visibility epoch.
-    pub(crate) fn invalidate_scene(&mut self) { self.key=None; }
+    pub(crate) fn invalidate_scene(&mut self) {
+        self.key = None;
+    }
 
     pub(crate) fn new(device: &Device) -> Self {
         Self {
@@ -71,7 +73,11 @@ impl WorldCascade {
         uniform: &Buffer,
     ) -> bool {
         let rollover = self.key != Some(key) && self.header[0] == u32::MAX;
-        let allocate = self.update.as_ref().is_none_or(|u| u.terrain != self.terrain_program) || rollover;
+        let allocate = self
+            .update
+            .as_ref()
+            .is_none_or(|u| u.terrain != self.terrain_program)
+            || rollover;
         if allocate {
             self.table = table(device, 4096);
             let shader = super::shader_for_terrain(

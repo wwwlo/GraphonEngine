@@ -96,10 +96,12 @@ pub struct TerrainField {
     cells: BTreeMap<[i32; 2], usize>,
     owners: BTreeSet<u32>,
     signature: [u8; 32],
-    clip_revisions: BTreeMap<u32,u64>,
+    clip_revisions: BTreeMap<u32, u64>,
 }
 impl TerrainField {
-    pub(crate) fn clip_owner_revision(&self,owner:u32)->u64 { self.clip_revisions[&owner] }
+    pub(crate) fn clip_owner_revision(&self, owner: u32) -> u64 {
+        self.clip_revisions[&owner]
+    }
     pub fn bake(inputs: &[TerrainInput<'_>], cfg: TerrainConfig) -> Result<Self, String> {
         cook::bake(inputs, cfg)
     }

@@ -761,7 +761,12 @@ impl SceneData {
             );
             node.tags = v.tags.clone();
             node.post_volume = Some(GesPostVolume {
-                shape:v.shape, profile:{ let mut p=v.profile.clone(); p.resources.resolve_refs(assets); p },
+                shape: v.shape,
+                profile: {
+                    let mut p = v.profile.clone();
+                    p.resources.resolve_refs(assets);
+                    p
+                },
                 unbound: v.unbound,
                 priority: trim_zero(v.priority),
                 blend_radius: trim_zero(v.blend_radius),
@@ -1126,6 +1131,7 @@ impl SceneData {
                 shadows: self.shadows,
                 sky_mode: self.sky_mode,
                 atmosphere: self.atmosphere,
+                time_of_day: self.time_of_day.clone(),
                 cloud_thickness_map: self.cloud_thickness_map.clone().map(|mut asset| {
                     if let Some(reg) = assets {
                         asset.refresh_asset_identity(reg);
@@ -1211,6 +1217,9 @@ impl SceneData {
         if !doc.instance_files.is_empty() {
             return Err("сцене требуются внешние .gei: используйте загрузку по пути".into());
         }
+        if !doc.settings.time_of_day.is_valid() {
+            return Err("некорректные настройки времени суток сцены".into());
+        }
         let version_warn = if doc.scene.version != GES_VERSION {
             let message = format!(
                 "сцена «{}»: версия {} (ожидалась {GES_VERSION}) — читаю как текущую",
@@ -1252,6 +1261,7 @@ impl SceneData {
             shadows: doc.settings.shadows.validated(),
             sky_mode: doc.settings.sky_mode,
             atmosphere: doc.settings.atmosphere.validated(),
+            time_of_day: doc.settings.time_of_day,
             cloud_thickness_map: doc.settings.cloud_thickness_map.clone().map(|mut asset| {
                 asset.refresh_asset_identity(assets);
                 asset
@@ -2188,7 +2198,12 @@ pub(crate) fn walk_nodes(
                     GesPostVolume::default()
                 });
                 out.post_volumes.push(ScenePostVolume {
-                    shape:g.shape, profile:{ let mut p=g.profile; p.resources.resolve_refs(Some(reg)); p },
+                    shape: g.shape,
+                    profile: {
+                        let mut p = g.profile;
+                        p.resources.resolve_refs(Some(reg));
+                        p
+                    },
                     id,
                     name,
                     tags: n.tags.clone(),
@@ -3013,6 +3028,7 @@ impl SceneData {
             shadows: ShadowSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             atmosphere: Default::default(),
+            time_of_day: Default::default(),
             cloud_thickness_map: None,
             sky_env_rel: None,
             navmesh_rel: None,

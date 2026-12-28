@@ -30,7 +30,6 @@ pub struct RefsIndex {
     pub uses_of: HashMap<String, Vec<String>>,
 }
 
-
 impl RefsIndex {
     /// Сборка индекса по дереву корня. Нечитаемые файлы пропускаются с
     /// предупреждением (индекс — диагностика, не критический путь).
@@ -251,14 +250,21 @@ impl RefsIndex {
                 }
             };
             let mut uses: Vec<String> = gei.into_iter().map(|r| r.path).collect();
-            if scene.fog_volumes.iter().any(|v| v.medium.bake.baked_uid!=0 || (scene.fog.local_enabled && v.medium.mode==crate::scene::FogMediumMode::BakedVolume)) {
+            if scene.fog_volumes.iter().any(|v| {
+                v.medium.bake.baked_uid != 0
+                    || (scene.fog.local_enabled
+                        && v.medium.mode == crate::scene::FogMediumMode::BakedVolume)
+            }) {
                 index.baked_fog_scenes.insert(rel.clone());
             }
             for node in &scene.fog_volumes {
                 let uid = node.medium.bake.baked_uid;
                 if uid != 0 {
-                    let registry = camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
-                    if let Some(rel) = registry.path_of(uid) { uses.push(rel.to_owned()); }
+                    let registry =
+                        camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
+                    if let Some(rel) = registry.path_of(uid) {
+                        uses.push(rel.to_owned());
+                    }
                 }
             }
             for key in scene.file_mesh_refs() {
@@ -360,20 +366,34 @@ impl RefsIndex {
                     uses.push(asset);
                 }
             }
-            for asset in scene.advanced_post.lut_asset.iter().chain(scene.post_volumes.iter().filter_map(|v|v.profile.resources.lut_asset.as_ref()?.asset())) {
+            for asset in scene.advanced_post.lut_asset.iter().chain(
+                scene
+                    .post_volumes
+                    .iter()
+                    .filter_map(|v| v.profile.resources.lut_asset.as_ref()?.asset()),
+            ) {
                 let reg = camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
                 let rel = asset.path.strip_prefix("assets/").unwrap_or(&asset.path);
-                let path = if asset.uid == 0 { Some(rel) } else {
-                    reg.path_of(asset.uid).or_else(|| reg.uid_of(rel).is_none().then_some(rel))
+                let path = if asset.uid == 0 {
+                    Some(rel)
+                } else {
+                    reg.path_of(asset.uid)
+                        .or_else(|| reg.uid_of(rel).is_none().then_some(rel))
                 };
-                uses.extend(path.and_then(|p| crate::scene::cube_dependency(root,p)));
+                uses.extend(path.and_then(|p| crate::scene::cube_dependency(root, p)));
             }
-            for entry in scene.cameras.iter().flat_map(|c| &c.post_stack).chain(scene.post_volumes.iter().flat_map(|v|&v.profile.resources.post_stack)) {
+            for entry in scene.cameras.iter().flat_map(|c| &c.post_stack).chain(
+                scene
+                    .post_volumes
+                    .iter()
+                    .flat_map(|v| &v.profile.resources.post_stack),
+            ) {
                 let graph = &entry.graph;
                 let path = if graph.uid == 0 {
                     Some(graph.path.as_str())
                 } else {
-                    let registry = camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
+                    let registry =
+                        camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
                     registry.path_of(graph.uid).or_else(|| {
                         let rel = graph.path.strip_prefix("assets/").unwrap_or(&graph.path);
                         registry.uid_of(rel).is_none().then_some(rel)
@@ -421,15 +441,32 @@ impl RefsIndex {
                     uses.push(asset);
                 }
             }
-            let cooked_dependencies: std::collections::HashSet<_>=uses.iter().cloned().collect();
-            for asset in scene.cloud_thickness_map.iter().chain(scene.advanced_post.dirt_mask.iter()).chain(scene.post_volumes.iter().filter_map(|v|v.profile.resources.dirt_mask.as_ref()?.asset())) {
-                let reg=camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
-                let fallback=crate::scene::dirt_rel(&asset.path);
-                let path=if asset.uid==0 {fallback.as_deref()} else {
-                    reg.path_of(asset.uid).or_else(|| fallback.as_deref().filter(|p| !root.join(p).exists()))
+            let cooked_dependencies: std::collections::HashSet<_> = uses.iter().cloned().collect();
+            for asset in scene
+                .cloud_thickness_map
+                .iter()
+                .chain(scene.advanced_post.dirt_mask.iter())
+                .chain(
+                    scene
+                        .post_volumes
+                        .iter()
+                        .filter_map(|v| v.profile.resources.dirt_mask.as_ref()?.asset()),
+                )
+            {
+                let reg = camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
+                let fallback = crate::scene::dirt_rel(&asset.path);
+                let path = if asset.uid == 0 {
+                    fallback.as_deref()
+                } else {
+                    reg.path_of(asset.uid)
+                        .or_else(|| fallback.as_deref().filter(|p| !root.join(p).exists()))
                 };
-                if let Some(mask)=path.and_then(|p|crate::scene::dirt_dependency(root,p)) {
-                    index.raw_mask_sources.entry(rel.clone()).or_default().insert(mask.clone(),cooked_dependencies.contains(&mask));
+                if let Some(mask) = path.and_then(|p| crate::scene::dirt_dependency(root, p)) {
+                    index
+                        .raw_mask_sources
+                        .entry(rel.clone())
+                        .or_default()
+                        .insert(mask.clone(), cooked_dependencies.contains(&mask));
                     uses.push(mask);
                 }
             }

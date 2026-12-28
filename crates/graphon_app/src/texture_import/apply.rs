@@ -128,23 +128,37 @@ mod tests {
     use super::*;
     #[test]
     fn rollback_restores_previous_runtime_and_meta_after_late_error() {
-        let dir = std::env::temp_dir().join(format!("texture-import-rollback-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("texture-import-rollback-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let source = dir.join("fixture.png");
         let mut png = png::Encoder::new(fs::File::create(&source).unwrap(), 4, 4);
         png.set_color(png::ColorType::Rgba);
         png.set_depth(png::BitDepth::Eight);
-        png.write_header().unwrap().write_image_data(&[25,60,90,90].repeat(16)).unwrap();
+        png.write_header()
+            .unwrap()
+            .write_image_data(&[25, 60, 90, 90].repeat(16))
+            .unwrap();
         let original = TextureSettings::default();
-        apply_import_settings(&source,"fixture",&original).unwrap();
+        apply_import_settings(&source, "fixture", &original).unwrap();
         let record = asset_ids::read_meta(&source).unwrap();
-        let runtime = runtime_gtex_path(&source,record.uid);
+        let runtime = runtime_gtex_path(&source, record.uid);
         let meta = asset_ids::meta_path_of(&source);
-        let files = [&source,&runtime,&meta];
+        let files = [&source, &runtime, &meta];
         let before = files.map(|p| fs::read(p).unwrap());
-        let draft = TextureSettings { discard_alpha:true, ..original };
-        assert_eq!(apply_import_settings_with_finalizer(&source,"fixture",&draft,||Err("simulated failure".into())).err().unwrap(),"simulated failure");
-        assert_eq!(files.map(|p| fs::read(p).unwrap()),before);
+        let draft = TextureSettings {
+            discard_alpha: true,
+            ..original
+        };
+        assert_eq!(
+            apply_import_settings_with_finalizer(&source, "fixture", &draft, || Err(
+                "simulated failure".into()
+            ))
+            .err()
+            .unwrap(),
+            "simulated failure"
+        );
+        assert_eq!(files.map(|p| fs::read(p).unwrap()), before);
         fs::remove_dir_all(dir).unwrap();
     }
 }

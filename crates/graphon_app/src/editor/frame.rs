@@ -139,7 +139,8 @@ impl EditorUi {
                 active_scene: 0,
                 next_scene_handle: 1,
                 scene_registry_generation: 0,
-                fog_bake_jobs: Default::default(), fog_tools: Default::default(),
+                fog_bake_jobs: Default::default(),
+                fog_tools: Default::default(),
                 pending_guard: None,
                 quit_confirmed: false,
                 recent_scenes: Vec::new(),
@@ -211,8 +212,8 @@ impl EditorUi {
                 grass: Default::default(),
                 scatter_selected: Vec::new(),
                 scatter_search: String::new(),
-        selected_scatter_field:None,
-        scatter_staged_meshes:Default::default(),
+                selected_scatter_field: None,
+                scatter_staged_meshes: Default::default(),
                 grass_world_radius_m: 0.0,
                 scatter_window_open: true,
                 scatter_window_docked: false,
@@ -498,7 +499,7 @@ impl EditorUi {
         // FPS: экспоненциальное среднее, при первом кадре — сразу значение.
         let fps = if frame_dt > 1e-5 { 1.0 / frame_dt } else { 0.0 };
         let session = &mut self.session;
-        crate::editor::fog_editor::poll(world,session);
+        crate::editor::fog_editor::poll(world, session);
         session.fps_ema = if session.fps_ema <= 0.0 {
             fps
         } else {
@@ -596,305 +597,324 @@ impl EditorUi {
         // может быть закрыта — очередь копится с window_event.
         crate::content_browser::drain_os_drops(world, session);
 
-        let (full, mut layout_stats) = crate::profiler_panel::ui_layout::run_profiled(&self.ctx, raw, |ctx| {
-            let restore_input = save_prompt::mask_background(ctx, session);
-            let object_id = session
-                .selected
-                .and_then(|i| world.instances.get(i))
-                .map(|o| o.id);
-            let decal_id = session
-                .selected_decal
-                .and_then(|i| world.decals.get(i))
-                .map(|d| d.id);
-            let particles_id = session
-                .selected_particles
-                .and_then(|i| world.particles.get(i))
-                .map(|p| p.id);
-            let post_id = session
-                .selected_post_volume
-                .and_then(|i| world.post_volumes.get(i))
-                .map(|p| p.id);
-            let target = egui::Id::new((
-                &session.scene_path,
-                session.visible,
-                object_id,
-                decal_id,
-                post_id,
-                particles_id,
-                session.selected_surface,
-                &session.extra_selected,
-            ))
-            .with((
-                &session.shader_editing,
-                &session.shader_panel.loaded,
-                session.shader_panel.open_subgraph,
-                &session.shader_panel.selected,
-                &session.ui_editing,
-                &session.ui_panel.selected,
-            ));
-            crate::texture_picker::bind_scope(ctx, target);
-            // Гейт мыши (30b): список поверхностей текущего кадра. Читатель
-            // on_window_event видит rect'ы прошлого кадра — стандартный
-            // для egui лаг в один кадр.
-            crate::content_browser::begin_asset_drag_frame(ctx, &mut session.browser);
-            // Файлы висят над окном — рамка-подсказка (DB2).
-            if session.browser.os_hover {
-                crate::content_browser::os_drop_overlay(ctx, &session.browser);
-            }
-            if !session.visible {
-                // UI редактора не рисуется — игровой UI раскладывается на
-                // весь таргет (дырки нет). Страж закрытия `.gui` обязан
-                // остаться доступным даже после F1, иначе Quit зависнет.
-                session.ui_rects.clear();
-                session.ui_hole_px = None;
-                restore_input(ctx);
-                save_prompt::draw(ctx, world, session, &previews);
-                return;
-            }
-            // ── Сценические оверлеи вьюпорта (этапы 26/35/36/37/40/25b/П5б):
-            // отрисовка ПЕРВЫМИ шейпами корневого слоя egui — до ленты и
-            // док-блока («Иерархия», «Параметры», браузер). Панели (тот же
-            // слой, но позже) накрывают их, окна (Middle) накрывают панели.
-            // Отдельная Area не годится: её слой всегда над корневым, а
-            // Area до панелей ещё и молча ломает следующую панель.
-            // Значки сущностей (26): при захвате камеры гасится только
-            // хит-тест, значки следуют за камерой; в Play скрыты — хиты
-            // чистятся, чтобы клик не попал по устаревшим прямоугольникам.
-            if session.show_icons && !world.playing {
-                crate::icons::icons_ui(ctx, world, session, !camera_grabbed);
-            } else {
-                session.icon_hits.clear();
-            }
-            // Фрустумы камер (35d), гизмо света/солнца (36d), якоря джойнтов
-            // (52e), кольца дистанций эмиттеров (37c) — тот же корневой слой.
-            crate::icons::camera_frustums_ui(ctx, world, session);
-            crate::icons::light_gizmos_ui(ctx, world, session);
-            crate::icons::joint_gizmos_ui(ctx, world, session);
-            crate::icons::emitter_gizmos_ui(ctx, world, session);
-            crate::icons::probe_gizmos_ui(ctx, world, session);
-            crate::editor::fog_editor::source_overlay(ctx,world,session);
-            // Скелет выделенного скин-объекта (54a): кости/суставы, тогл —
-            // лента «Вид» → «Оверлеи» («кости»).
-            crate::icons::skeleton_gizmos_ui(ctx, world, session);
-            // Формы коллайдеров всех объектов с физикой: тот же корневой
-            // слой; выделенный не рисуем — его с ручками размера ведёт
-            // collider_overlay_ui ниже.
-            colliders_overlay_ui(ctx, world, session);
-            deformable_overlay_ui(ctx, world, session);
-            deformable_authoring_overlay_ui(ctx, world, session);
-            crate::editor::deformable_pin_paint::viewport_ui(ctx, world, session);
-            crate::editor::deformable_size_gizmo::overlay(ctx, world, session);
-            // Навмеш — в Edit; живые пути/цели/диагностика ИИ — также в Play.
-            crate::editor::navmesh_overlay::navmesh_overlay_ui(ctx, world, session);
-            crate::editor::spline_overlay::spline_overlay_ui(ctx, world, session);
-            crate::editor::ai_debug_overlay::ai_debug_overlay_ui(ctx, world, session);
-            crate::editor::behavior_debug_overlay::behavior_debug_overlay_ui(ctx, world);
-            crate::editor::alife_nameplates::show(ctx, world);
-            crate::editor::vehicle_debug_overlay::vehicle_debug_overlay_ui(
-                ctx,
-                world,
-                session.selected,
-            );
-            // Объём световых проб (APV): каркас бокса сетки + точки проб;
-            // вызов здесь — не повторять гэп оверлея навмеша (модуль есть,
-            // тогл есть, а вызова в кадре не было).
-            crate::editor::probe_overlay::probe_overlay_ui(ctx, world, session);
-            // Мини-график frame-time в углу вьюпорта («Стата», этап 4
-            // плана «Профайлер»): тогл — лента, таб «Вид» → «стата».
-            if session.profiler_panel.overlay {
-                crate::profiler_panel::overlay_ui(ctx, session);
-            }
-            // Кольца гизмо переноса (40) — тот же слой, до панелей.
-            if let Some(node) = gizmo_node.filter(|_| {
-                !camera_grabbed && !crate::editor::deformable_pin_paint::active(ctx, world, session)
-            }) {
-                gizmo_overlay_ui(ctx, world, node, session);
-            }
-            // Проволочный коллайдер + ручки размера (визуальное
-            // редактирование физики) — у объекта-якоря с физикой, тем же
-            // корневым слоем и теми же гейтами, что гизмо переноса.
-            if matches!(gizmo_node, Some(GizmoNode::Object(_)) if !camera_grabbed) {
-                collider_overlay_ui(ctx, world, session);
-            }
-            // Рамка box-select (25b): полупрозрачная заливка с контуром;
-            // углы приходят в физических пикселях — egui рисует в points,
-            // делим на pixels_per_point. Сквозная: не глотает release жеста
-            // (этап 30а).
-            if let Some(((x0, y0), (x1, y1))) = session.box_select {
-                if let Some(screen) = ctx.input(|i| i.raw.screen_rect) {
-                    let ppp = ctx.pixels_per_point();
-                    let mut p = ctx.layer_painter(egui::LayerId::background());
-                    p.set_clip_rect(screen);
-                    let rect = box_select_rect(((x0, y0), (x1, y1)), ppp);
-                    p.rect_filled(rect, 0.0, crate::theme::ACCENT_FILL);
-                    p.rect_stroke(
-                        rect,
-                        0.0,
-                        egui::Stroke::new(1.5, crate::theme::ACCENT),
-                        egui::StrokeKind::Inside,
+        let (full, mut layout_stats) =
+            crate::profiler_panel::ui_layout::run_profiled(&self.ctx, raw, |ctx| {
+                let restore_input = save_prompt::mask_background(ctx, session);
+                let object_id = session
+                    .selected
+                    .and_then(|i| world.instances.get(i))
+                    .map(|o| o.id);
+                let decal_id = session
+                    .selected_decal
+                    .and_then(|i| world.decals.get(i))
+                    .map(|d| d.id);
+                let particles_id = session
+                    .selected_particles
+                    .and_then(|i| world.particles.get(i))
+                    .map(|p| p.id);
+                let post_id = session
+                    .selected_post_volume
+                    .and_then(|i| world.post_volumes.get(i))
+                    .map(|p| p.id);
+                let target = egui::Id::new((
+                    &session.scene_path,
+                    session.visible,
+                    object_id,
+                    decal_id,
+                    post_id,
+                    particles_id,
+                    session.selected_surface,
+                    &session.extra_selected,
+                ))
+                .with((
+                    &session.shader_editing,
+                    &session.shader_panel.loaded,
+                    session.shader_panel.open_subgraph,
+                    &session.shader_panel.selected,
+                    &session.ui_editing,
+                    &session.ui_panel.selected,
+                ));
+                crate::texture_picker::bind_scope(ctx, target);
+                // Гейт мыши (30b): список поверхностей текущего кадра. Читатель
+                // on_window_event видит rect'ы прошлого кадра — стандартный
+                // для egui лаг в один кадр.
+                crate::content_browser::begin_asset_drag_frame(ctx, &mut session.browser);
+                // Файлы висят над окном — рамка-подсказка (DB2).
+                if session.browser.os_hover {
+                    crate::content_browser::os_drop_overlay(ctx, &session.browser);
+                }
+                if !session.visible {
+                    // UI редактора не рисуется — игровой UI раскладывается на
+                    // весь таргет (дырки нет). Страж закрытия `.gui` обязан
+                    // остаться доступным даже после F1, иначе Quit зависнет.
+                    session.ui_rects.clear();
+                    session.ui_hole_px = None;
+                    restore_input(ctx);
+                    save_prompt::draw(ctx, world, session, &previews);
+                    return;
+                }
+                // ── Сценические оверлеи вьюпорта (этапы 26/35/36/37/40/25b/П5б):
+                // отрисовка ПЕРВЫМИ шейпами корневого слоя egui — до ленты и
+                // док-блока («Иерархия», «Параметры», браузер). Панели (тот же
+                // слой, но позже) накрывают их, окна (Middle) накрывают панели.
+                // Отдельная Area не годится: её слой всегда над корневым, а
+                // Area до панелей ещё и молча ломает следующую панель.
+                // Значки сущностей (26): при захвате камеры гасится только
+                // хит-тест, значки следуют за камерой; в Play скрыты — хиты
+                // чистятся, чтобы клик не попал по устаревшим прямоугольникам.
+                if session.show_icons && !world.playing {
+                    crate::icons::icons_ui(ctx, world, session, !camera_grabbed);
+                } else {
+                    session.icon_hits.clear();
+                }
+                // Фрустумы камер (35d), гизмо света/солнца (36d), якоря джойнтов
+                // (52e), кольца дистанций эмиттеров (37c) — тот же корневой слой.
+                crate::icons::camera_frustums_ui(ctx, world, session);
+                crate::icons::light_gizmos_ui(ctx, world, session);
+                crate::icons::joint_gizmos_ui(ctx, world, session);
+                crate::icons::emitter_gizmos_ui(ctx, world, session);
+                crate::icons::probe_gizmos_ui(ctx, world, session);
+                crate::editor::fog_editor::source_overlay(ctx, world, session);
+                // Скелет выделенного скин-объекта (54a): кости/суставы, тогл —
+                // лента «Вид» → «Оверлеи» («кости»).
+                crate::icons::skeleton_gizmos_ui(ctx, world, session);
+                // Формы коллайдеров всех объектов с физикой: тот же корневой
+                // слой; выделенный не рисуем — его с ручками размера ведёт
+                // collider_overlay_ui ниже.
+                colliders_overlay_ui(ctx, world, session);
+                deformable_overlay_ui(ctx, world, session);
+                deformable_authoring_overlay_ui(ctx, world, session);
+                crate::editor::deformable_pin_paint::viewport_ui(ctx, world, session);
+                crate::editor::deformable_size_gizmo::overlay(ctx, world, session);
+                // Навмеш — в Edit; живые пути/цели/диагностика ИИ — также в Play.
+                crate::editor::navmesh_overlay::navmesh_overlay_ui(ctx, world, session);
+                crate::editor::spline_overlay::spline_overlay_ui(ctx, world, session);
+                crate::editor::ai_debug_overlay::ai_debug_overlay_ui(ctx, world, session);
+                crate::editor::behavior_debug_overlay::behavior_debug_overlay_ui(ctx, world);
+                crate::editor::alife_nameplates::show(ctx, world);
+                crate::editor::vehicle_debug_overlay::vehicle_debug_overlay_ui(
+                    ctx,
+                    world,
+                    session.selected,
+                );
+                // Объём световых проб (APV): каркас бокса сетки + точки проб;
+                // вызов здесь — не повторять гэп оверлея навмеша (модуль есть,
+                // тогл есть, а вызова в кадре не было).
+                crate::editor::probe_overlay::probe_overlay_ui(ctx, world, session);
+                // Мини-график frame-time в углу вьюпорта («Стата», этап 4
+                // плана «Профайлер»): тогл — лента, таб «Вид» → «стата».
+                if session.profiler_panel.overlay {
+                    crate::profiler_panel::overlay_ui(ctx, session);
+                }
+                // Кольца гизмо переноса (40) — тот же слой, до панелей.
+                if let Some(node) = gizmo_node.filter(|_| {
+                    !camera_grabbed
+                        && !crate::editor::deformable_pin_paint::active(ctx, world, session)
+                }) {
+                    gizmo_overlay_ui(ctx, world, node, session);
+                }
+                // Проволочный коллайдер + ручки размера (визуальное
+                // редактирование физики) — у объекта-якоря с физикой, тем же
+                // корневым слоем и теми же гейтами, что гизмо переноса.
+                if matches!(gizmo_node, Some(GizmoNode::Object(_)) if !camera_grabbed) {
+                    collider_overlay_ui(ctx, world, session);
+                }
+                // Рамка box-select (25b): полупрозрачная заливка с контуром;
+                // углы приходят в физических пикселях — egui рисует в points,
+                // делим на pixels_per_point. Сквозная: не глотает release жеста
+                // (этап 30а).
+                if let Some(((x0, y0), (x1, y1))) = session.box_select {
+                    if let Some(screen) = ctx.input(|i| i.raw.screen_rect) {
+                        let ppp = ctx.pixels_per_point();
+                        let mut p = ctx.layer_painter(egui::LayerId::background());
+                        p.set_clip_rect(screen);
+                        let rect = box_select_rect(((x0, y0), (x1, y1)), ppp);
+                        p.rect_filled(rect, 0.0, crate::theme::ACCENT_FILL);
+                        p.rect_stroke(
+                            rect,
+                            0.0,
+                            egui::Stroke::new(1.5, crate::theme::ACCENT),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
+                // Прицел кисти (П5b): сквозное кольцо в точке попадания луча
+                // (крест в пустоте). Рисуется только в режиме кисти.
+                if session.tool == Tool::Brush && !world.playing {
+                    crate::editor::brush::cursor_ui(
+                        ctx,
+                        world,
+                        session,
+                        (win_px.0.max(1.0) as u32, win_px.1.max(1.0) as u32),
                     );
                 }
-            }
-            // Прицел кисти (П5b): сквозное кольцо в точке попадания луча
-            // (крест в пустоте). Рисуется только в режиме кисти.
-            if session.tool == Tool::Brush && !world.playing {
-                crate::editor::brush::cursor_ui(
+                // Прицел расселения (Э1): кольцо мирового радиуса даба.
+                if session.tool == Tool::Scatter && !world.playing {
+                    crate::editor::grass_brush::cursor_ui(
+                        ctx,
+                        world,
+                        session,
+                        (win_px.0.max(1.0) as u32, win_px.1.max(1.0) as u32),
+                    );
+                }
+                // Ribbon-лента (редизайн панели): табы смысловых разделов +
+                // команды. Первой среди панелей — резервирует верхнюю полосу
+                // до доков. Старый тулбар (этап 28) удалён на этапе 5 —
+                // его «＋ Создать», debug-ComboBox и ▶ Играть живут на ленте.
+                // Pre-layout scene overlays above consult last frame's input blockers.
+                session.ui_rects.clear();
+                if let Some(rect) = crate::ribbon::ribbon_ui(ctx, world, session, custom_chrome) {
+                    session.ui_rects.push(rect);
+                }
+                // (Параметр замыкания `ctx` в egui 0.36 — корневой &mut Ui.)
+                session.browser.win_px = win_px;
+                // ── Док-блок (этап 29): ТОЛЬКО прикреплённые панели, строго
+                // подряд, БЕЗ Areas между ними — Area (в том числе плавающее
+                // окно, это Area внутри) между панелями молча ломает следующую
+                // панель (egui 0.36). Плавающие ветки — после всех Areas ниже.
+                // Рельсы-вкладки по краям (SP-стиль, rails.rs): левая — ПЕРВОЙ,
+                // левые доки начинаются правее; правая — до правых доков.
+                for rect in [
+                    crate::rails::left_rail_ui(ctx, session),
+                    crate::rails::right_rail_ui(ctx, session),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    session.ui_rects.push(rect);
+                }
+                let workspace = super::dock_workspace::show(ctx, world, session, input, &previews);
+                let scene_pointer = workspace.scene_pointer(ctx);
+                // Тогглы окон редактора — вкладками правой рельсы (в док-блоке
+                // выше, rails.rs): прежняя Area у правого края наезжала на рельсу.
+                // Окно ошибки/сводки предупреждений последней загрузки сцены —
+                // поверх всего, закрывается ОК/крестиком.
+                load_report_ui(ctx, session);
+                // Отчёт проверки/ошибки рукописного .wgsl (SG16) — тем же
+                // паттерном поверх всего.
+                shader_report_ui(ctx, session);
+                // Интерактив гизмо — ловушка драга (Area 32×32 у курсора):
+                // вызов строго ПОСЛЕ док-блока — Area до панелей молча ломает
+                // следующую панель (egui 0.36). Кольца рисуются до ленты —
+                // см. начало run_ui (gizmo_overlay_ui).
+                if let Some(node) = gizmo_node.filter(|_| {
+                    (scene_pointer || session.gizmo_drag.is_some())
+                        && !camera_grabbed
+                        && !crate::editor::deformable_pin_paint::active(ctx, world, session)
+                }) {
+                    gizmo_interact_ui(ctx, world, node, session);
+                }
+                // Интерактив ручек коллайдера — той же ловушкой, после гизмо
+                // переноса: её Area позже и ближе к курсору, при совпадении
+                // ховера ручка коллайдера побеждает (специфичнее оси переноса).
+                if (scene_pointer || session.collider_drag.is_some())
+                    && matches!(gizmo_node, Some(GizmoNode::Object(_)) if !camera_grabbed)
+                {
+                    collider_interact_ui(ctx, world, session);
+                }
+                if scene_pointer && !camera_grabbed {
+                    deformable_authoring_interact_ui(ctx, world, session);
+                    crate::editor::deformable_size_gizmo::interact(ctx, world, session);
+                }
+                if (scene_pointer || session.spline_drag.is_some()) && !camera_grabbed {
+                    crate::editor::spline_overlay::spline_interact_ui(ctx, world, session);
+                }
+                // ── Плавающие окна (этап 29): открытые и НЕ прикреплённые.
+                // Рисуются после всех Areas: окно egui — это Area, в док-блоке
+                // ему места нет. Крестик и пин пишут флаги через локальные
+                // копии (&mut в .open() конфликтовал бы с заимствованием session).
+                crate::details::float_ui(ctx, world, session);
+                crate::outliner::float_ui(ctx, world, session);
+                crate::content_browser::browser_float_ui(
                     ctx,
                     world,
                     session,
-                    (win_px.0.max(1.0) as u32, win_px.1.max(1.0) as u32),
+                    &previews,
+                    workspace.browser,
                 );
-            }
-            // Прицел расселения (Э1): кольцо мирового радиуса даба.
-            if session.tool == Tool::Scatter && !world.playing {
-                crate::editor::grass_brush::cursor_ui(
-                    ctx,
-                    world,
-                    session,
-                    (win_px.0.max(1.0) as u32, win_px.1.max(1.0) as u32),
-                );
-            }
-            // Ribbon-лента (редизайн панели): табы смысловых разделов +
-            // команды. Первой среди панелей — резервирует верхнюю полосу
-            // до доков. Старый тулбар (этап 28) удалён на этапе 5 —
-            // его «＋ Создать», debug-ComboBox и ▶ Играть живут на ленте.
-            // Pre-layout scene overlays above consult last frame's input blockers.
-            session.ui_rects.clear();
-            if let Some(rect) = crate::ribbon::ribbon_ui(ctx, world, session, custom_chrome) {
-                session.ui_rects.push(rect);
-            }
-            // (Параметр замыкания `ctx` в egui 0.36 — корневой &mut Ui.)
-            session.browser.win_px = win_px;
-            // ── Док-блок (этап 29): ТОЛЬКО прикреплённые панели, строго
-            // подряд, БЕЗ Areas между ними — Area (в том числе плавающее
-            // окно, это Area внутри) между панелями молча ломает следующую
-            // панель (egui 0.36). Плавающие ветки — после всех Areas ниже.
-            // Рельсы-вкладки по краям (SP-стиль, rails.rs): левая — ПЕРВОЙ,
-            // левые доки начинаются правее; правая — до правых доков.
-            for rect in [
-                crate::rails::left_rail_ui(ctx, session),
-                crate::rails::right_rail_ui(ctx, session),
-            ].into_iter().flatten() {
-                session.ui_rects.push(rect);
-            }
-            let workspace = super::dock_workspace::show(ctx, world, session, input, &previews);
-            let scene_pointer = workspace.scene_pointer(ctx);
-            // Тогглы окон редактора — вкладками правой рельсы (в док-блоке
-            // выше, rails.rs): прежняя Area у правого края наезжала на рельсу.
-            // Окно ошибки/сводки предупреждений последней загрузки сцены —
-            // поверх всего, закрывается ОК/крестиком.
-            load_report_ui(ctx, session);
-            // Отчёт проверки/ошибки рукописного .wgsl (SG16) — тем же
-            // паттерном поверх всего.
-            shader_report_ui(ctx, session);
-            // Интерактив гизмо — ловушка драга (Area 32×32 у курсора):
-            // вызов строго ПОСЛЕ док-блока — Area до панелей молча ломает
-            // следующую панель (egui 0.36). Кольца рисуются до ленты —
-            // см. начало run_ui (gizmo_overlay_ui).
-            if let Some(node) = gizmo_node.filter(|_| {
-                (scene_pointer || session.gizmo_drag.is_some()) && !camera_grabbed && !crate::editor::deformable_pin_paint::active(ctx, world, session)
-            }) {
-                gizmo_interact_ui(ctx, world, node, session);
-            }
-            // Интерактив ручек коллайдера — той же ловушкой, после гизмо
-            // переноса: её Area позже и ближе к курсору, при совпадении
-            // ховера ручка коллайдера побеждает (специфичнее оси переноса).
-            if (scene_pointer || session.collider_drag.is_some()) && matches!(gizmo_node, Some(GizmoNode::Object(_)) if !camera_grabbed) {
-                collider_interact_ui(ctx, world, session);
-            }
-            if scene_pointer && !camera_grabbed {
-                deformable_authoring_interact_ui(ctx, world, session);
-                crate::editor::deformable_size_gizmo::interact(ctx, world, session);
-            }
-            if (scene_pointer || session.spline_drag.is_some()) && !camera_grabbed {
-                crate::editor::spline_overlay::spline_interact_ui(ctx, world, session);
-            }
-            // ── Плавающие окна (этап 29): открытые и НЕ прикреплённые.
-            // Рисуются после всех Areas: окно egui — это Area, в док-блоке
-            // ему места нет. Крестик и пин пишут флаги через локальные
-            // копии (&mut в .open() конфликтовал бы с заимствованием session).
-            crate::details::float_ui(ctx, world, session);
-            crate::outliner::float_ui(ctx, world, session);
-            crate::content_browser::browser_float_ui(ctx, world, session, &previews, workspace.browser);
-            main_float_ui(ctx, world, session);
-            history_float_ui(ctx, world, session);
-            anim_float_ui(ctx, world, session);
-            crate::console::console_float_ui(ctx, session);
-            crate::editor::project_window::float_ui(ctx, world, session);
-            // Шейдер-графы (SG6) и визуальные скрипты (23b): ветка дока
-            // нарисована в док-блоке, здесь — только плавающий режим;
-            // пре/пост-логика сохранения общая.
-            crate::shader_graph_panel::show(ctx, world, session, &previews);
-            crate::behavior_panel::show(ctx, world, session, &*input);
-            // Дизайнер игрового UI (Этап 2, docs/ui.md): пара док/окно.
-            crate::ui_panel::show(ctx, world, session);
-            // Конвейер (RG-b/c): DAG пассов и ресурсов кадра.
-            crate::render_graph_panel::show(ctx, world, session, report.as_ref(), &rt_preview);
-            // Профайлер: история кадров, графики CPU/GPU-таймингов.
-            profiler_float_ui(ctx, session);
-            // Микшер: шины/группы источников звука (шины — в project.gproj).
-            crate::audio_mixer::float_ui(ctx, world, session);
-            // Редактор кривой/градиента .gecv (черновик сессии, сейв в файл).
-            crate::curve_editor::float_ui(ctx, world, session);
-            // Карта ввода .geim: ребиндинг (per-user) и правка ассета.
-            crate::input_window::float_ui(ctx, world, session, input);
-            // Навмеш .genav: параметры агента, запекание, статистика.
-            crate::navmesh_window::float_ui(ctx, world, session);
-            // NLA-композиция .genla: дорожки/стрипы, монтаж поверх клипов.
-            crate::nla_editor::float_ui(ctx, world, session);
-            // Анимационная машина .geam: записи с кривыми смешивания.
-            crate::machine_editor::float_ui(ctx, world, session);
-            // Последовательность .geseq: таймлайн сцены (док/окно).
-            crate::sequence_editor::float_ui(ctx, world, session);
-            // Панель закрыта — превью-снимок снять (иначе мир остался бы
-            // в кадре таймлайна без единой точки возврата).
-            if !session.sequence_open && session.sequence_editor.preview {
-                crate::sequence_editor::stop_preview(world, session);
-            }
-            // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
-            // world — подписи пресетов R/G/B/A из каталога поверхностей.
-            crate::editor::brush::panel_ui(ctx, world, session);
-            // Окно «Расселение» (Э1+Э7): настройки кисти и слоёв scatter-хоста
-            // (пара док/плавающее; док-ветка — в док-блоке выше).
-            crate::editor::scatter_window::float_ui(ctx, world, session, &previews);
-            workspace.apply(session);
-            // Окно «Настройки» (предпочтения редактора): плавающий диалог
-            // из ленты «Файл» — рядом с прочими окнами, до грипсов кэпшена.
-            crate::editor::settings_window::settings_window_ui(ctx, world, session);
-            crate::editor::dithering_window::show(ctx, world, session);
-            crate::blue_noise::ui::show(ctx, world, session);
-            crate::editor::simulation_lod_panel::show(ctx, world, session);
-            crate::editor::simulation_global_graph::show(ctx, world);
-            // Грипсы ресайза рамлесс-окна (caption.rs): после всех панелей
-            // и плавающих окон (Area между панелями ломает следующую панель
-            // — egui-layout-guard, ловушка 4), до попапов.
-            if custom_chrome {
-                crate::caption::resize_grips_ui(ctx);
-            }
-            // Попапы ленты (редизайн, этап 2): история undo и выпадашки
-            // «Свет▾/Звук▾/Префаб▾/Недавние▾» — Area поверх всех панелей;
-            // клики по ним гейтит растянутый rect ленты.
-            crate::ribbon::ribbon_popup_ui(ctx, world, session);
-            // Контекст-меню вьюпорта (этап 30d): поверх всего, запрос от
-            // App (ПКМ-клик без движения).
-            context_menu_ui(ctx, world, session);
-            // (Плавающий инспектор (этап 3) заменён док-панелью
-            // «Параметры» слева — см. details.rs.)
-            // Asset DnD: preview видит цели текущего кадра; потребители
-            // Inspector/SG/Particles уже забрали свой payload до финализатора.
-            crate::content_browser::asset_drag_overlay(ctx, world, session);
-            if ctx.input(|input| input.pointer.primary_released()) {
-                let pos = ctx.input(|input| input.pointer.interact_pos());
-                crate::content_browser::drop_payload(ctx, world, session, pos);
-            }
-            for error in crate::sg_texture_picker::flush(ctx, world) {
-                crate::toast::Toast::push(&mut session.toasts, crate::toast::Kind::Error, error);
-            }
-            // Тосты (toast.rs): самый конец кадра — поверх всего.
-            crate::toast::draw_toasts(ctx, &mut session.toasts);
-            restore_input(ctx);
-            save_prompt::draw(ctx, world, session, &previews);
-        });
+                main_float_ui(ctx, world, session);
+                history_float_ui(ctx, world, session);
+                anim_float_ui(ctx, world, session);
+                crate::console::console_float_ui(ctx, session);
+                crate::editor::project_window::float_ui(ctx, world, session);
+                // Шейдер-графы (SG6) и визуальные скрипты (23b): ветка дока
+                // нарисована в док-блоке, здесь — только плавающий режим;
+                // пре/пост-логика сохранения общая.
+                crate::shader_graph_panel::show(ctx, world, session, &previews);
+                crate::behavior_panel::show(ctx, world, session, &*input);
+                // Дизайнер игрового UI (Этап 2, docs/ui.md): пара док/окно.
+                crate::ui_panel::show(ctx, world, session);
+                // Конвейер (RG-b/c): DAG пассов и ресурсов кадра.
+                crate::render_graph_panel::show(ctx, world, session, report.as_ref(), &rt_preview);
+                // Профайлер: история кадров, графики CPU/GPU-таймингов.
+                profiler_float_ui(ctx, session);
+                // Микшер: шины/группы источников звука (шины — в project.gproj).
+                crate::audio_mixer::float_ui(ctx, world, session);
+                // Редактор кривой/градиента .gecv (черновик сессии, сейв в файл).
+                crate::curve_editor::float_ui(ctx, world, session);
+                // Карта ввода .geim: ребиндинг (per-user) и правка ассета.
+                crate::input_window::float_ui(ctx, world, session, input);
+                // Навмеш .genav: параметры агента, запекание, статистика.
+                crate::navmesh_window::float_ui(ctx, world, session);
+                // NLA-композиция .genla: дорожки/стрипы, монтаж поверх клипов.
+                crate::nla_editor::float_ui(ctx, world, session);
+                // Анимационная машина .geam: записи с кривыми смешивания.
+                crate::machine_editor::float_ui(ctx, world, session);
+                // Последовательность .geseq: таймлайн сцены (док/окно).
+                crate::sequence_editor::float_ui(ctx, world, session);
+                // Панель закрыта — превью-снимок снять (иначе мир остался бы
+                // в кадре таймлайна без единой точки возврата).
+                if !session.sequence_open && session.sequence_editor.preview {
+                    crate::sequence_editor::stop_preview(world, session);
+                }
+                // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
+                // world — подписи пресетов R/G/B/A из каталога поверхностей.
+                crate::editor::brush::panel_ui(ctx, world, session);
+                // Окно «Расселение» (Э1+Э7): настройки кисти и слоёв scatter-хоста
+                // (пара док/плавающее; док-ветка — в док-блоке выше).
+                crate::editor::scatter_window::float_ui(ctx, world, session, &previews);
+                workspace.apply(session);
+                // Окно «Настройки» (предпочтения редактора): плавающий диалог
+                // из ленты «Файл» — рядом с прочими окнами, до грипсов кэпшена.
+                crate::editor::settings_window::settings_window_ui(ctx, world, session);
+                crate::editor::dithering_window::show(ctx, world, session);
+                crate::blue_noise::ui::show(ctx, world, session);
+                crate::editor::simulation_lod_panel::show(ctx, world, session);
+                crate::editor::simulation_global_graph::show(ctx, world);
+                // Грипсы ресайза рамлесс-окна (caption.rs): после всех панелей
+                // и плавающих окон (Area между панелями ломает следующую панель
+                // — egui-layout-guard, ловушка 4), до попапов.
+                if custom_chrome {
+                    crate::caption::resize_grips_ui(ctx);
+                }
+                // Попапы ленты (редизайн, этап 2): история undo и выпадашки
+                // «Свет▾/Звук▾/Префаб▾/Недавние▾» — Area поверх всех панелей;
+                // клики по ним гейтит растянутый rect ленты.
+                crate::ribbon::ribbon_popup_ui(ctx, world, session);
+                // Контекст-меню вьюпорта (этап 30d): поверх всего, запрос от
+                // App (ПКМ-клик без движения).
+                context_menu_ui(ctx, world, session);
+                // (Плавающий инспектор (этап 3) заменён док-панелью
+                // «Параметры» слева — см. details.rs.)
+                // Asset DnD: preview видит цели текущего кадра; потребители
+                // Inspector/SG/Particles уже забрали свой payload до финализатора.
+                crate::content_browser::asset_drag_overlay(ctx, world, session);
+                if ctx.input(|input| input.pointer.primary_released()) {
+                    let pos = ctx.input(|input| input.pointer.interact_pos());
+                    crate::content_browser::drop_payload(ctx, world, session, pos);
+                }
+                for error in crate::sg_texture_picker::flush(ctx, world) {
+                    crate::toast::Toast::push(
+                        &mut session.toasts,
+                        crate::toast::Kind::Error,
+                        error,
+                    );
+                }
+                // Тосты (toast.rs): самый конец кадра — поверх всего.
+                crate::toast::draw_toasts(ctx, &mut session.toasts);
+                restore_input(ctx);
+                save_prompt::draw(ctx, world, session, &previews);
+            });
 
         crate::content_browser::flush_reveal(&self.ctx, session, &world.assets);
 

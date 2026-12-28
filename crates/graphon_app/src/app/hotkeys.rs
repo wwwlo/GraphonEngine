@@ -67,7 +67,8 @@ impl App {
         };
         if event.state == ElementState::Released {
             // Focus may have changed since the corresponding press.
-            self.held_chords.retain(|c| c.key != Chord::key(code, false, false, false).key);
+            self.held_chords
+                .retain(|c| c.key != Chord::key(code, false, false, false).key);
             return;
         }
         if event.repeat || self.world.playing {
@@ -80,11 +81,15 @@ impl App {
             return;
         };
         let chord = Chord::key(
-            code, self.mods.control_key(), self.mods.shift_key(), self.mods.alt_key(),
+            code,
+            self.mods.control_key(),
+            self.mods.shift_key(),
+            self.mods.alt_key(),
         );
-        let Some(action) = crate::editor_hotkeys::match_action(
-            chord, Some(&editor.session.hotkey_rebinds), false,
-        ).and_then(|action| focused_tree_action(owner, action)) else {
+        let Some(action) =
+            crate::editor_hotkeys::match_action(chord, Some(&editor.session.hotkey_rebinds), false)
+                .and_then(|action| focused_tree_action(owner, action))
+        else {
             return;
         };
         match action {
@@ -406,7 +411,10 @@ impl App {
                     // кнопка в ней подписана «Сохранить (Ctrl+S)», а
                     // сохранение сцены затирало бы .gsg смысл хоткея.
                     // «Новый несохранённый» не перехватывает.
-                    if s.dock_pane_visible(crate::editor::DockPane::UiEditor) && s.ui_editing.is_some() && s.ui_panel.dirty {
+                    if s.dock_pane_visible(crate::editor::DockPane::UiEditor)
+                        && s.ui_editing.is_some()
+                        && s.ui_panel.dirty
+                    {
                         match s.save_active_ui(&mut self.world) {
                             Ok(rel) => s.add_toast(
                                 crate::toast::Kind::Success,
@@ -470,7 +478,9 @@ impl App {
                 if let Some(editor) = &mut self.editor {
                     let session = &mut editor.session;
                     // При открытом графе не передаём эти команды объектам сцены.
-                    if session.dock_pane_visible(crate::editor::DockPane::Shader) && session.shader_editing.is_some() {
+                    if session.dock_pane_visible(crate::editor::DockPane::Shader)
+                        && session.shader_editing.is_some()
+                    {
                         return true;
                     }
                     match action {
@@ -497,7 +507,9 @@ impl App {
                     })
                 });
                 if let Some(editor) = &mut self.editor {
-                    let sg_editing = editor.session.dock_pane_visible(crate::editor::DockPane::Shader)
+                    let sg_editing = editor
+                        .session
+                        .dock_pane_visible(crate::editor::DockPane::Shader)
                         && editor.session.shader_editing.is_some();
                     if !sg_editing && !over_ui {
                         editor.session.delete_selected(&mut self.world);
@@ -880,9 +892,18 @@ mod tree_shortcut_tests {
                 assert_eq!(focused_tree_action(owner, action), Some(action));
             }
             for action in [Copy, Paste] {
-                assert_eq!(focused_tree_action(owner, action), (owner == Outliner).then_some(action));
+                assert_eq!(
+                    focused_tree_action(owner, action),
+                    (owner == Outliner).then_some(action)
+                );
             }
-            for action in [Duplicate, DeleteSelected, GizmoMove, ToggleUi, FocusSelection] {
+            for action in [
+                Duplicate,
+                DeleteSelected,
+                GizmoMove,
+                ToggleUi,
+                FocusSelection,
+            ] {
                 assert_eq!(focused_tree_action(owner, action), None);
             }
         }
@@ -895,12 +916,21 @@ mod tree_shortcut_tests {
         session.visible = true;
         session.outliner.open = true;
         session.outliner.docked = false;
-        let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 480.))), ..Default::default() };
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640., 480.),
+            )),
+            ..Default::default()
+        };
         let mut output = ctx.run_ui(input(), |ui| {
             TreeFocus::new(ui, TreeOwner::Outliner.id()).claim(ui);
         });
         output.textures_delta.clear();
-        assert_eq!(visible_tree_owner(&ctx, &session), Some(TreeOwner::Outliner));
+        assert_eq!(
+            visible_tree_owner(&ctx, &session),
+            Some(TreeOwner::Outliner)
+        );
         session.outliner.open = false;
         assert_eq!(visible_tree_owner(&ctx, &session), None);
         session.outliner.open = true;

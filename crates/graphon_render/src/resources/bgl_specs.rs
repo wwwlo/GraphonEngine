@@ -10,9 +10,9 @@ use super::{
     LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_VP_SIZE, TESS_PARAMS_SIZE,
 };
 use wgpu::{
-    ShaderStages, BindingResource, BindGroupEntry, TextureView, Sampler,
-    BindGroupLayoutEntry, BindingType, BufferBindingType, BufferSize, SamplerBindingType,
-    TextureFormat, TextureSampleType, TextureViewDimension,
+    BindGroupEntry, BindGroupLayoutEntry, BindingResource, BindingType, BufferBindingType,
+    BufferSize, Sampler, SamplerBindingType, ShaderStages, TextureFormat, TextureSampleType,
+    TextureView, TextureViewDimension,
 };
 
 /// Uniform-буфер на фрагментной стадии (запечённые проб-вольюмы APV и др.).
@@ -131,17 +131,38 @@ fn uint_tex_compute_entry(binding: u32) -> BindGroupLayoutEntry {
 /// `bgl frame` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(crate) fn sky_layout(stage: ShaderStages) -> [BindGroupLayoutEntry; 2] {
     [
-        BindGroupLayoutEntry { binding: 82, visibility: stage, ty: BindingType::Texture {
-            sample_type: TextureSampleType::Float { filterable: true }, view_dimension: TextureViewDimension::D2, multisampled: false,
-        }, count: None },
-        BindGroupLayoutEntry { binding: 83, visibility: stage, ty: BindingType::Sampler(SamplerBindingType::Filtering), count: None },
+        BindGroupLayoutEntry {
+            binding: 82,
+            visibility: stage,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 83,
+            visibility: stage,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
     ]
 }
 
-pub(crate) fn sky_entries<'a>(view: &'a TextureView, linear: &'a Sampler) -> [BindGroupEntry<'a>; 2] {
+pub(crate) fn sky_entries<'a>(
+    view: &'a TextureView,
+    linear: &'a Sampler,
+) -> [BindGroupEntry<'a>; 2] {
     [
-        BindGroupEntry { binding: 82, resource: BindingResource::TextureView(view) },
-        BindGroupEntry { binding: 83, resource: BindingResource::Sampler(linear) },
+        BindGroupEntry {
+            binding: 82,
+            resource: BindingResource::TextureView(view),
+        },
+        BindGroupEntry {
+            binding: 83,
+            resource: BindingResource::Sampler(linear),
+        },
     ]
 }
 
@@ -237,10 +258,23 @@ pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
         },
         color_tex_entry(3, true),
         BindGroupLayoutEntry {
+            binding: super::CELESTIAL_BINDING,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(super::CELESTIAL_BYTES),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
             binding: super::CLOUD_PROJECTION_BINDING,
             visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false,
-                min_binding_size: BufferSize::new(super::CLOUD_PROJECTION_BYTES) },
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(super::CLOUD_PROJECTION_BYTES),
+            },
             count: None,
         },
     ]
@@ -283,7 +317,12 @@ pub(super) fn bgl_frame_compute_entries() -> Vec<BindGroupLayoutEntry> {
     entries.extend(
         bgl_frame_entries()
             .into_iter()
-            .filter(|e| matches!(e.binding, 8 | 4 | 9 | 3 | super::CLOUD_PROJECTION_BINDING))
+            .filter(|e| {
+                matches!(
+                    e.binding,
+                    8 | 4 | 9 | 3 | super::CLOUD_PROJECTION_BINDING | super::CELESTIAL_BINDING
+                )
+            })
             .map(|mut e| {
                 e.visibility = wgpu::ShaderStages::COMPUTE;
                 e
@@ -1668,10 +1707,17 @@ pub(super) fn bgl_decal_entries() -> Vec<BindGroupLayoutEntry> {
         },
     ]
 }
-fn fog_density_tex(binding:u32) -> BindGroupLayoutEntry {
-    BindGroupLayoutEntry { binding, visibility:wgpu::ShaderStages::COMPUTE,
-        ty:BindingType::Texture{sample_type:TextureSampleType::Float{filterable:true},
-            view_dimension:TextureViewDimension::D3,multisampled:false},count:None}
+fn fog_density_tex(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: TextureViewDimension::D3,
+            multisampled: false,
+        },
+        count: None,
+    }
 }
 /// `bgl fog scatter` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
@@ -1735,7 +1781,10 @@ pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
-        fog_density_tex(8),fog_density_tex(9),fog_density_tex(12),fog_density_tex(13),
+        fog_density_tex(8),
+        fog_density_tex(9),
+        fog_density_tex(12),
+        fog_density_tex(13),
         // История froxel-тома (паритетный том прошлого кадра) и её сэмплер
         // (Clamp — Repeat завернул бы край фрустума на противоположную
         // сторону; тот же Clamp обслуживает поля плотности).
@@ -1760,10 +1809,15 @@ pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
 /// Count actual layouts, including shared frame entries unused by the shader:
 /// wgpu validates these against the negotiated device limit at pipeline creation.
 pub(super) fn fog_sampled_textures() -> u32 {
-    bgl_frame_compute_entries().into_iter().chain(bgl_fog_scatter_entries())
-        .filter(|e| e.visibility.contains(wgpu::ShaderStages::COMPUTE)
-            && matches!(e.ty, BindingType::Texture{..}))
-        .map(|e| e.count.map_or(1,|c|c.get())).sum()
+    bgl_frame_compute_entries()
+        .into_iter()
+        .chain(bgl_fog_scatter_entries())
+        .filter(|e| {
+            e.visibility.contains(wgpu::ShaderStages::COMPUTE)
+                && matches!(e.ty, BindingType::Texture { .. })
+        })
+        .map(|e| e.count.map_or(1, |c| c.get()))
+        .sum()
 }
 /// `bgl fog apply` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_fog_apply_entries() -> Vec<BindGroupLayoutEntry> {
@@ -2134,8 +2188,8 @@ pub(super) fn bgl_ssr_fallback_entries() -> Vec<BindGroupLayoutEntry> {
         // Blue-noise тайл GGX/VNDF — общий с основным SSR (b13).
         compute_tex_entry(13, true),
         compute_tex_entry(14, false), // BRDF LUT (textureLoad)
-        compute_tex_entry(15, true), // SSAO
-        compute_tex_entry(16, true), // SAO
+        compute_tex_entry(15, true),  // SSAO
+        compute_tex_entry(16, true),  // SAO
         BindGroupLayoutEntry {
             binding: 17,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -2685,8 +2739,8 @@ mod tests {
     /// Снапшот состава: (лейаут, число входов). Любое расхождение —
     /// сознательная правка биндингов, а не случайность.
     const EXPECTED_COUNTS: &[(&str, usize)] = &[
-        ("bgl_frame", 10),
-        ("bgl_frame_compute", 8),
+        ("bgl_frame", 11),
+        ("bgl_frame_compute", 9),
         ("bgl_geometry", 4),
         (
             "bgl_geometry_sg",
@@ -2753,11 +2807,20 @@ mod tests {
 
     #[test]
     fn lit_fog_fits_the_webgpu_baseline_without_binding_arrays() {
-        assert!(fog_sampled_textures()<=wgpu::Limits::default().max_sampled_textures_per_shader_stage);
-        for b in [8,9,12,13] {
-            let entries=bgl_fog_scatter_entries();
-            assert!(entries.iter().any(|e|e.binding==b && e.count.is_none() &&
-                matches!(e.ty, BindingType::Texture{view_dimension:TextureViewDimension::D3,..})));
+        assert!(
+            fog_sampled_textures() <= wgpu::Limits::default().max_sampled_textures_per_shader_stage
+        );
+        for b in [8, 9, 12, 13] {
+            let entries = bgl_fog_scatter_entries();
+            assert!(entries.iter().any(|e| e.binding == b
+                && e.count.is_none()
+                && matches!(
+                    e.ty,
+                    BindingType::Texture {
+                        view_dimension: TextureViewDimension::D3,
+                        ..
+                    }
+                )));
         }
     }
 

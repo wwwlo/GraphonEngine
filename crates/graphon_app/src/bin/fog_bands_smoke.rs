@@ -14,10 +14,10 @@ use graphon_render::snapshot::{
 use graphon_render::RenderSnapshot;
 use graphon_render::Renderer;
 
-#[path = "transport_scene_probe/volume.rs"]
-mod volume;
 #[path = "fog_bands_smoke/physical.rs"]
 mod physical;
+#[path = "transport_scene_probe/volume.rs"]
+mod volume;
 
 const WIDTH: u32 = 1280; // bytes_per_row = 5120, кратно 256 (требование COPY)
 const HEIGHT: u32 = 720;
@@ -266,7 +266,14 @@ fn main() {
         .unwrap_or_else(|| std::path::PathBuf::from("artifacts/fog_sources"));
     std::fs::create_dir_all(&out).expect("fog artifacts");
     if std::env::var_os("FOG_PHYSICAL_QA").is_some() {
-        physical::run(&mut world, &device, &queue, &mut renderer, &target_view, &out);
+        physical::run(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &out,
+        );
         return;
     }
     let mut render = |w: &mut World, config: &dyn Fn(&mut RenderSnapshot)| {

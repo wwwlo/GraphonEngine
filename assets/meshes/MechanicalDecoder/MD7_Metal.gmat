@@ -1,0 +1,12 @@
+version: 2
+name: MD7_Metal
+texture:
+  uid: 8380351466128349213
+  path: meshes/MechanicalDecoder/MD7_Albedo.png
+texture_normal:
+  uid: 7493325849612699659
+  path: meshes/MechanicalDecoder/MD7_Normal.png
+texture_mr:
+  uid: 15787217993884451199
+  path: meshes/MechanicalDecoder/MD7_MetallicRoughness.png
+metalness: 1.0

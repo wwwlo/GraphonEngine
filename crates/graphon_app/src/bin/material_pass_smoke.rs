@@ -310,8 +310,15 @@ fn compare_bucket_frame(
 }
 
 fn assert_bucket_pixels(warm: &[u8], rebuilt: &[u8]) {
-    let changed = warm.chunks_exact(4).zip(rebuilt.chunks_exact(4)).filter(|(x, y)| x != y).count();
-    assert_eq!(changed, 0, "incremental versus rebuilt membership changed {changed} pixels");
+    let changed = warm
+        .chunks_exact(4)
+        .zip(rebuilt.chunks_exact(4))
+        .filter(|(x, y)| x != y)
+        .count();
+    assert_eq!(
+        changed, 0,
+        "incremental versus rebuilt membership changed {changed} pixels"
+    );
 }
 
 fn run_bucket_deltas(device: &wgpu::Device, queue: &wgpu::Queue) {

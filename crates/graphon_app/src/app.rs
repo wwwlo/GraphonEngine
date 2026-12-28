@@ -758,7 +758,11 @@ impl App {
 
         // A system close may arrive during a viewport drag, before egui sees a release.
         // Leave the save prompt with a visible cursor and no held movement/shortcuts.
-        if self.editor.as_ref().is_some_and(|e| crate::editor::save_prompt::pending(&e.session)) {
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|e| crate::editor::save_prompt::pending(&e.session))
+        {
             if self.grab != Grab::None || self.click_origin.is_some() {
                 Self::release_cursor(&window, self);
             } else {
@@ -977,18 +981,20 @@ impl App {
                             }
                         }
                         if gone {
-                            let root=std::path::Path::new(crate::content_browser::ROOT);
+                            let root = std::path::Path::new(crate::content_browser::ROOT);
                             if self.world.is_selected_sky_path(&rel) {
                                 if let Err(e) = self.world.reload_selected_sky(root) {
                                     log::warn!("Scene sky: {e}");
                                 }
                             }
                             self.world.reload_cloud_thickness_if_changed(root, &rel);
-                            self.world.reload_selected_lut_if_changed(root,&rel);
-                            self.world.reload_selected_dirt_if_changed(root,&rel);
+                            self.world.reload_selected_lut_if_changed(root, &rel);
+                            self.world.reload_selected_dirt_if_changed(root, &rel);
                         }
                         if gone && (rel.ends_with(".gsg") || rel.ends_with(".wgsl")) {
-                            if let Some(uid) = sg_uid.or_else(|| self.world.shader_code_uid_of(&rel)) {
+                            if let Some(uid) =
+                                sg_uid.or_else(|| self.world.shader_code_uid_of(&rel))
+                            {
                                 self.world.camera_post_unavailable.insert(uid);
                             }
                         }
@@ -1288,7 +1294,9 @@ impl App {
                 sg_previews: sg_preview_requests,
                 sg_compute_previews: sg_compute_requests,
                 ui_designer: ui_designer_request,
-                apv_sky: self.editor.as_mut()
+                apv_sky: self
+                    .editor
+                    .as_mut()
                     .and_then(|e| e.session.probe_bake.as_mut())
                     .and_then(|j| j.sky_request.take()),
                 probe_bake: probe_bake_request,

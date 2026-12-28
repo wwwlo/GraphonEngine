@@ -602,12 +602,12 @@ fn main() {
         // Editing one tile while rendering must not perform global regeneration.
         {
             let tile = &mut world
-                    .scatter_carrier_mut(host_idx)
-                    .unwrap()
-                    .scatter
-                    .as_mut()
-                    .unwrap()
-                    .layers[0]
+                .scatter_carrier_mut(host_idx)
+                .unwrap()
+                .scatter
+                .as_mut()
+                .unwrap()
+                .layers[0]
                 .procedural_tiles[0];
             tile.density = 0.35;
             tile.generation += 1;

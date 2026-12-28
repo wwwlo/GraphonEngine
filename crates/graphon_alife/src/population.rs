@@ -7,6 +7,28 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Calendar season supplied by the owning simulation scene. Not an A-Life tick count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum CalendarSeason {
+    Spring,
+    Summer,
+    Autumn,
+    Winter,
+}
+impl CalendarSeason {
+    pub const ALL: [Self; 4] = [Self::Spring, Self::Summer, Self::Autumn, Self::Winter];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Spring => "spring",
+            Self::Summer => "summer",
+            Self::Autumn => "autumn",
+            Self::Winter => "winter",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PopulationRule {
     pub id: SpawnerId,
@@ -32,6 +54,9 @@ pub struct PopulationRule {
     /// (inclusive day, exclusive day, repeating season length in days).
     #[serde(default)]
     pub season_days: Option<(u64, u64, u64)>,
+    /// Optional civil season, ANDed with season_days. Missing input never spawns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_season: Option<CalendarSeason>,
 }
 impl PopulationRule {
     pub fn valid(&self) -> bool {
@@ -80,6 +105,8 @@ pub struct PopulationCheckpoint {
 }
 #[derive(Default)]
 pub struct PopulationSystem {
+    has_calendar_rules: bool,
+    calendar: Option<CalendarSeason>,
     spawners: BTreeMap<SpawnerId, PopulationSpawner>,
     born_at: BTreeMap<AgentId, SimulationTick>,
     protected: BTreeSet<AgentId>,
@@ -92,8 +119,15 @@ impl PopulationSystem {
         if self.spawners.contains_key(&spawner.rule.id) {
             return Err(PopulationError::Duplicate);
         }
+        self.has_calendar_rules |= spawner.rule.calendar_season.is_some();
         self.spawners.insert(spawner.rule.id, spawner);
         Ok(())
+    }
+    pub fn has_calendar_rules(&self) -> bool {
+        self.has_calendar_rules
+    }
+    pub fn set_calendar_season(&mut self, season: Option<CalendarSeason>) {
+        self.calendar = season;
     }
     pub fn protect(&mut self, agent: AgentId, protected: bool) {
         if protected {
@@ -181,10 +215,12 @@ impl PopulationSystem {
                     SimulationTick::new(now.get().saturating_add(rule.min_cooldown_ticks));
                 continue;
             }
-            if rule.season_days.is_some_and(|(from, to, cycle)| {
-                let day = now.get() / day_ticks.max(1) % cycle;
-                day < from || day >= to
-            }) {
+            if (rule.calendar_season.is_some() && self.calendar != rule.calendar_season)
+                || rule.season_days.is_some_and(|(from, to, cycle)| {
+                    let day = now.get() / day_ticks.max(1) % cycle;
+                    day < from || day >= to
+                })
+            {
                 spawner.next_spawn =
                     SimulationTick::new(now.get().saturating_add(rule.min_cooldown_ticks));
                 continue;
@@ -383,5 +419,51 @@ impl PopulationSystem {
         system.born_at = saved.born_at;
         system.protected = saved.protected;
         Ok(system)
+    }
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    use super::*;
+    #[test]
+    fn time_of_day_calendar_filter_does_not_replace_season_days() {
+        let yaml = "id: 1\narchetype: 2\nfaction: null\nregion: 3\nmarkers: [[0,0,0]]\ncapacity: 3\ntarget: 3\nmax_global: 3\nmin_cooldown_ticks: 1\nmax_health: 100\nresource: null\nmax_age_ticks: 0\nseason_days: [1,2,3]\ncalendar_season: winter";
+        let rule: PopulationRule = serde_yaml_ng::from_str(yaml).unwrap();
+        let mut p = PopulationSystem::default();
+        p.define(PopulationSpawner {
+            rule,
+            next_spawn: SimulationTick::new(0),
+            counter: 0,
+        })
+        .unwrap();
+        let mut registry = NpcDomain::default();
+        let mut eco = EconomySystem::default();
+        // Missing civil calendar must fail closed even when day 1 qualifies.
+        let advance =
+            |p: &mut PopulationSystem, n, registry: &mut NpcDomain, eco: &mut EconomySystem| {
+                p.tick(
+                    SimulationTick::new(n),
+                    1,
+                    0,
+                    1,
+                    registry,
+                    eco,
+                    |_, _| false,
+                    |_| false,
+                )
+                .len()
+            };
+        assert_eq!(advance(&mut p, 1, &mut registry, &mut eco), 0);
+        p.set_calendar_season(Some(CalendarSeason::Winter));
+        assert_eq!(advance(&mut p, 2, &mut registry, &mut eco), 0);
+        assert_eq!(advance(&mut p, 4, &mut registry, &mut eco), 1);
+        p.set_calendar_season(Some(CalendarSeason::Summer));
+        assert_eq!(advance(&mut p, 7, &mut registry, &mut eco), 0);
+        let mut p =
+            PopulationSystem::restore(p.checkpoint(), &registry, SimulationTick::new(7)).unwrap();
+        assert!(p.has_calendar_rules());
+        assert_eq!(advance(&mut p, 10, &mut registry, &mut eco), 0);
+        p.set_calendar_season(Some(CalendarSeason::Winter));
+        assert_eq!(advance(&mut p, 13, &mut registry, &mut eco), 1);
     }
 }

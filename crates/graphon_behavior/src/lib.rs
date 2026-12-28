@@ -33,6 +33,7 @@ pub mod save;
 pub mod simulation_nodes;
 pub mod spline_nodes;
 pub mod testutil;
+pub mod time_nodes;
 pub mod vehicle;
 pub mod vehicle_api_nodes;
 pub mod vehicle_camera;

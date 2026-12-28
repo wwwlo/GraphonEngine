@@ -61,10 +61,18 @@ fn program(
             d,
             &[Some(frame), Some(screen), Some(geometry), Some(&data)],
         );
-        let sky_layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor {label: Some("selected sky for compute misses"), entries: &super::sky_layout(ShaderStages::COMPUTE)});
+        let sky_layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("selected sky for compute misses"),
+            entries: &super::sky_layout(ShaderStages::COMPUTE),
+        });
         let trace_layout = frame_init::pipeline_layout(
             d,
-            &[Some(compute_frame), Some(&sky_layout), Some(geometry), Some(&data)],
+            &[
+                Some(compute_frame),
+                Some(&sky_layout),
+                Some(geometry),
+                Some(&data),
+            ],
         );
         let resolve_layout = frame_init::pipeline_layout(d, &[None, None, None, Some(&data)]);
         let mut src = resolve_ssrtgi_hybrid_source(cache, ProxyBvhOptions::runtime());

@@ -586,7 +586,11 @@ fn rewrite_yaml(
                 if matches!(field, "@camera-graph" | "@scene-optics-asset") {
                     // A missing camera UID must survive the operation. In particular,
                     // a copied walk must not bind it to a new occupant at the stale path.
-                    if let Some(uid) = map.get(&uid_key).and_then(Value::as_u64).filter(|&uid| uid != 0) {
+                    if let Some(uid) = map
+                        .get(&uid_key)
+                        .and_then(Value::as_u64)
+                        .filter(|&uid| uid != 0)
+                    {
                         if refs.registry.path_of(uid).is_none() && !refs.by_uid.contains_key(&uid) {
                             *handled_external = true;
                             return Ok(false);
@@ -603,9 +607,10 @@ fn rewrite_yaml(
                 if keys_are_assets {
                     changed |=
                         rewrite_yaml(&mut key, refs, extension, field, true, handled_external)?;
-                } else if field != "@camera-params" && key
-                    .as_str()
-                    .is_some_and(|k| refs.member(&split_ref(k).1).is_some())
+                } else if field != "@camera-params"
+                    && key
+                        .as_str()
+                        .is_some_and(|k| refs.member(&split_ref(k).1).is_some())
                 {
                     return Err(format!("Неизвестный ключ ссылки: {key_name}"));
                 }

@@ -355,11 +355,9 @@ fn active_copy_and_odd_mips_match_sorted_and_inactive_gates_cover_no_samples() {
         .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
         .collect();
     assert!(samples[..n as usize].iter().all(|v| *v != 0));
-    assert!(
-        samples[n as usize..(2 * n) as usize]
-            .iter()
-            .all(|v| *v == 0)
-    );
+    assert!(samples[n as usize..(2 * n) as usize]
+        .iter()
+        .all(|v| *v == 0));
     assert!(samples[(2 * n) as usize..].iter().all(|v| *v != 0));
     println!(
         "{}: {size:?} {format:?}, {n} levels, flat+gradient exact; occlusion samples by bank 8/1/0: {samples:?}",

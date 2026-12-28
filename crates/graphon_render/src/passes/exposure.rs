@@ -13,7 +13,10 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("автоэкспозиция выключена");
         return;
     }
-    let input = ctx.post_plan.input(crate::snapshot::PostEffect::Exposure).binding(ctx.frame_index);
+    let input = ctx
+        .post_plan
+        .input(crate::snapshot::PostEffect::Exposure)
+        .binding(ctx.frame_index);
     let stamp = ctx.gpu_stamp_compute("eye adaptation");
     let mut pass = ctx
         .encoder

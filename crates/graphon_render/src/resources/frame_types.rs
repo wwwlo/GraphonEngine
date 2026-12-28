@@ -1007,6 +1007,8 @@ pub struct FrameResources {
     pub(crate) sky_miss_group: BindGroup,
     pub(crate) sky_miss_layout: BindGroupLayout,
     pub(crate) pt_cloud_time: Option<f32>,
+    pub(crate) celestial_extinction: crate::celestial::ExtinctionCache,
+    pub(crate) last_celestial: Option<crate::celestial::SkyOptics>,
     pub(crate) sky_plan: crate::passes::env_spec::SkyPlan,
     pub(crate) indirect_frame_sky: Option<(u64, u64)>,
     /// Planar reflections (Этап 5): зеркальный кадр. Размер таргета —

@@ -265,7 +265,12 @@ impl FrameResources {
             if ssr_indirect { "indirect" } else { "direct" }
         );
         let pipelines = Self::create_pipelines(
-            device, &layouts, &shaders, target_format, normals_mode, ssr_indirect,
+            device,
+            &layouts,
+            &shaders,
+            target_format,
+            normals_mode,
+            ssr_indirect,
         );
         let buffers = Self::create_buffers(
             device,
@@ -1054,7 +1059,8 @@ impl FrameResources {
             label: Some("selected sky for compute misses"),
             entries: &sky_layout(ShaderStages::COMPUTE),
         });
-        let sky_miss_group = Self::build_sky_miss_group(device, &sky_miss_layout, &sky_env_view, &linear_sampler);
+        let sky_miss_group =
+            Self::build_sky_miss_group(device, &sky_miss_layout, &sky_env_view, &linear_sampler);
         let env_spec_group = Self::build_env_spec_group(
             device,
             &bgl_env_spec,
@@ -1090,9 +1096,8 @@ impl FrameResources {
             &ssr_miss_buffer,
             ssr_indirect,
         );
-        let hybrid_default = super::hybrid_material::HybridMaterial::stock(
-            device, &bgl_frame, &bgl_glass,
-        );
+        let hybrid_default =
+            super::hybrid_material::HybridMaterial::stock(device, &bgl_frame, &bgl_glass);
         let mut result = Self {
             bgl_frame,
             bgl_geometry,
@@ -1303,7 +1308,10 @@ impl FrameResources {
             skin_underused_frames: [0; 2],
             skin_slot_limit: {
                 let limits = device.limits();
-                limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size)) / 64
+                limits
+                    .max_buffer_size
+                    .min(u64::from(limits.max_storage_buffer_binding_size))
+                    / 64
             },
             skin_budget_bypassed: false,
             sg_surface_params_buffer,
@@ -1393,6 +1401,8 @@ impl FrameResources {
             sky_miss_layout,
             sky_miss_group,
             pt_cloud_time: None,
+            celestial_extinction: Default::default(),
+            last_celestial: Some([[0.; 4]; crate::celestial::SKY_OPTICS_ROWS]),
             sky_plan: Default::default(),
             indirect_frame_sky: None,
             planar_reflect_tex,
@@ -1748,10 +1758,13 @@ impl FrameResources {
             entries: &bgl_decal_entries(),
         });
 
-        let fog_slots=fog_sampled_textures();
-        let texture_limit=device.limits().max_sampled_textures_per_shader_stage;
+        let fog_slots = fog_sampled_textures();
+        let texture_limit = device.limits().max_sampled_textures_per_shader_stage;
         log::info!("Froxel fog: {fog_slots}/{texture_limit} sampled textures per compute stage (4 baked volumes)");
-        debug_assert!(fog_slots<=texture_limit,"froxel textures exceed device limit");
+        debug_assert!(
+            fog_slots <= texture_limit,
+            "froxel textures exceed device limit"
+        );
         let bgl_fog_scatter = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl fog scatter"),
             entries: &bgl_fog_scatter_entries(),
@@ -2596,7 +2609,7 @@ impl FrameResources {
             device,
             &BufferDescriptor {
                 label: Some("lights and private cloud projection"),
-                size: LIGHTS_UNIFORM_SIZE + CLOUD_PROJECTION_BYTES,
+                size: CELESTIAL_OFFSET + CELESTIAL_BYTES,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             },

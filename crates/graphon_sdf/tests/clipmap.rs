@@ -188,9 +188,14 @@ impl Rig {
         bytemuck::cast_slice(&slice.get_mapped_range().unwrap()).to_vec()
     }
     fn probe(&self, c: &GpuSdfClipmap, ps: &[[f32; 4]]) -> Vec<[f32; 8]> {
-        self.probe_with(&self.p,c,ps)
+        self.probe_with(&self.p, c, ps)
     }
-    fn probe_with(&self,pipeline:&wgpu::ComputePipeline,c:&GpuSdfClipmap,ps:&[[f32;4]])->Vec<[f32;8]>{
+    fn probe_with(
+        &self,
+        pipeline: &wgpu::ComputePipeline,
+        c: &GpuSdfClipmap,
+        ps: &[[f32; 4]],
+    ) -> Vec<[f32; 8]> {
         let d = &self.d;
         let b = c.bindings();
         let src = self.buf(bytemuck::cast_slice(ps));
@@ -676,144 +681,279 @@ fn hardware_actual_terrain_coverage_accuracy_and_default_budget() {
 
 #[test]
 fn sparse_budget_uses_allocated_dimensions_and_descriptor_bytes() {
-    let c=ClipmapConfig {sparse_bricks:true,total_budget_bytes:4<<20,..Default::default()};
-    let mem=c.requirements(&wgpu::Limits::default(),65536,8_449_904).unwrap();
-    assert_eq!(mem.fields,3*64*64*128*2);
-    assert_eq!(mem.fields,3<<20);
-    assert_eq!(mem.metadata,245968+12288*4);
-    assert!(mem.total+mem.frame_upload_max < c.total_budget_bytes);
-    let no_heap=ClipmapConfig {total_budget_bytes:mem.total,..c};
-    assert!(no_heap.requirements(&wgpu::Limits::default(),65536,8_449_904).is_err());
+    let c = ClipmapConfig {
+        sparse_bricks: true,
+        total_budget_bytes: 4 << 20,
+        ..Default::default()
+    };
+    let mem = c
+        .requirements(&wgpu::Limits::default(), 65536, 8_449_904)
+        .unwrap();
+    assert_eq!(mem.fields, 3 * 64 * 64 * 128 * 2);
+    assert_eq!(mem.fields, 3 << 20);
+    assert_eq!(mem.metadata, 245968 + 12288 * 4);
+    assert!(mem.total + mem.frame_upload_max < c.total_budget_bytes);
+    let no_heap = ClipmapConfig {
+        total_budget_bytes: mem.total,
+        ..c
+    };
+    assert!(no_heap
+        .requirements(&wgpu::Limits::default(), 65536, 8_449_904)
+        .is_err());
 }
 
 #[test]
-#[ignore="requires physical Vulkan GPU"]
-fn hardware_sparse_empty_narrow_overflow_and_world_generation(){
-    let rig=Rig::new();
+#[ignore = "requires physical Vulkan GPU"]
+fn hardware_sparse_empty_narrow_overflow_and_world_generation() {
+    let rig = Rig::new();
     // Two floors intentionally fill the vertical slab of each terrain tile. The
     // conservative bounds overlap many more bricks than actual triangles do.
-    let mut parts=vec![
-        Part::plane(1,[-35.,-35.,35.,35.],-11.,0.),
-        Part::plane(2,[-35.,-35.,35.,35.],11.,0.),
+    let mut parts = vec![
+        Part::plane(1, [-35., -35., 35., 35.], -11., 0.),
+        Part::plane(2, [-35., -35., 35., 35.], 11., 0.),
     ];
-    let f=field(&parts);let src=ClipmapSource::prepare(&f).unwrap();
-    let arena=rig.arena(&f,3);
-    let cfg=ClipmapConfig{sparse_bricks:true,pages_per_frame:64,..Default::default()};
-    let mut c=GpuSdfClipmap::new(&rig.d,cfg,&src,&arena,3).unwrap();
-    assert_eq!(c.memory().fields,SPARSE_FIELD_BYTES);
-    for t in c.field_textures(){
-        assert_eq!((t.width(),t.height(),t.depth_or_array_layers()),(64,64,128));
+    let f = field(&parts);
+    let src = ClipmapSource::prepare(&f).unwrap();
+    let arena = rig.arena(&f, 3);
+    let cfg = ClipmapConfig {
+        sparse_bricks: true,
+        pages_per_frame: 64,
+        ..Default::default()
+    };
+    let mut c = GpuSdfClipmap::new(&rig.d, cfg, &src, &arena, 3).unwrap();
+    assert_eq!(c.memory().fields, SPARSE_FIELD_BYTES);
+    for t in c.field_textures() {
+        assert_eq!(
+            (t.width(), t.height(), t.depth_or_array_layers()),
+            (64, 64, 128)
+        );
     }
-    let eye=[0.;3];let warm=rig.fill(&mut c,eye,200);
-    let stats=warm.sparse;
-    assert_eq!(stats.atlas_pages+stats.empty_pages+stats.empty_parents+stats.overflow_pages,12288);
-    assert!(stats.empty_parents>0 && stats.empty_pages>0 && stats.atlas_pages>0 && stats.overflow_pages>0,"{stats:?}");
-    assert!(stats.atlas_pages<=3072);
-    let mut probes=Vec::new();
-    for l in 0..3{
-        let w=(2<<l) as f32;
-        for x in -8..8 {for y in -8..8 {for z in -8..8{
-            probes.push([(x as f32+0.38)*w,(y as f32+0.47)*w,(z as f32+0.29)*w,l as f32]);
-        }}}
+    let eye = [0.; 3];
+    let warm = rig.fill(&mut c, eye, 200);
+    let stats = warm.sparse;
+    assert_eq!(
+        stats.atlas_pages + stats.empty_pages + stats.empty_parents + stats.overflow_pages,
+        12288
+    );
+    assert!(
+        stats.empty_parents > 0
+            && stats.empty_pages > 0
+            && stats.atlas_pages > 0
+            && stats.overflow_pages > 0,
+        "{stats:?}"
+    );
+    assert!(stats.atlas_pages <= 3072);
+    let mut probes = Vec::new();
+    for l in 0..3 {
+        let w = (2 << l) as f32;
+        for x in -8..8 {
+            for y in -8..8 {
+                for z in -8..8 {
+                    probes.push([
+                        (x as f32 + 0.38) * w,
+                        (y as f32 + 0.47) * w,
+                        (z as f32 + 0.29) * w,
+                        l as f32,
+                    ]);
+                }
+            }
+        }
     }
-    let truth=tris(&parts);
-    let out=rig.probe(&c,&probes);
-    let mut far=0;let mut over=0;
-    for (q,s) in probes.iter().zip(out.iter()){
-        if s[6]==7. {over+=1;assert_eq!((s[1],s[3]),(0.,0.));}
-        if s[3]==0.{continue;}
-        let p=DVec3::new(q[0] as f64,q[1] as f64,q[2] as f64);
-        let exact=oracle::sample(p,&truth,false).d;
-        assert!(f64::from(s[1])<=exact+1e-5,"unsafe sparse clearance at {q:?}: {s:?}, triangles {exact}");
-        if s[6]==8.{far+=1;assert_eq!(s[4],0.,"empty never means signed free");}
+    let truth = tris(&parts);
+    let out = rig.probe(&c, &probes);
+    let mut far = 0;
+    let mut over = 0;
+    for (q, s) in probes.iter().zip(out.iter()) {
+        if s[6] == 7. {
+            over += 1;
+            assert_eq!((s[1], s[3]), (0., 0.));
+        }
+        if s[3] == 0. {
+            continue;
+        }
+        let p = DVec3::new(q[0] as f64, q[1] as f64, q[2] as f64);
+        let exact = oracle::sample(p, &truth, false).d;
+        assert!(
+            f64::from(s[1]) <= exact + 1e-5,
+            "unsafe sparse clearance at {q:?}: {s:?}, triangles {exact}"
+        );
+        if s[6] == 8. {
+            far += 1;
+            assert_eq!(s[4], 0., "empty never means signed free");
+        }
     }
-    assert!(far>0 && over>0);
+    assert!(far > 0 && over > 0);
     // Choose a point which really held a certificate before A->B->edit A->A.
-    let idx=out.iter().position(|s|s[3]==1.&&s[6]==8.&&s[1]>2.).unwrap();
-    let point=probes[idx];let shifted=rig.update(&mut c,Some([256.,0.,0.]),true);
-    assert_eq!(shifted.resident,0);
-    parts[0].revision+=1;
-    let f2=field(&parts);let src2=ClipmapSource::prepare(&f2).unwrap();let arena2=rig.arena(&f2,1);
-    c.set_source(&rig.d,&src2,&arena2,1).unwrap();
-    let back=rig.update(&mut c,Some(eye),true);
-    assert_eq!(back.resident,0);
-    let stale=rig.probe(&c,&[point]);assert_eq!((stale[0][3],stale[0][1]),(0.,0.));
+    let idx = out
+        .iter()
+        .position(|s| s[3] == 1. && s[6] == 8. && s[1] > 2.)
+        .unwrap();
+    let point = probes[idx];
+    let shifted = rig.update(&mut c, Some([256., 0., 0.]), true);
+    assert_eq!(shifted.resident, 0);
+    parts[0].revision += 1;
+    let f2 = field(&parts);
+    let src2 = ClipmapSource::prepare(&f2).unwrap();
+    let arena2 = rig.arena(&f2, 1);
+    c.set_source(&rig.d, &src2, &arena2, 1).unwrap();
+    let back = rig.update(&mut c, Some(eye), true);
+    assert_eq!(back.resident, 0);
+    let stale = rig.probe(&c, &[point]);
+    assert_eq!((stale[0][3], stale[0][1]), (0., 0.));
     println!("physical sparse fields={} metadata={} allocation={:?}, conservative points={far}, tested overflow={over}, ABA rejected",c.memory().fields,c.memory().metadata,stats);
 }
 
 #[test]
-#[ignore="requires physical Vulkan GPU"]
+#[ignore = "requires physical Vulkan GPU"]
 fn hardware_sparse_directional_skip_never_crosses_triangle_or_thin_sheet() {
-    let rig=Rig::new();
-    for shift in [[0.,0.,0.],[65536.,0.,-131072.]] {check_sparse_rays(&rig,shift);}
+    let rig = Rig::new();
+    for shift in [[0., 0., 0.], [65536., 0., -131072.]] {
+        check_sparse_rays(&rig, shift);
+    }
 }
-fn check_sparse_rays(rig:&Rig,shift:[f32;3]){
-    let mut parts=vec![
-        Part::plane(1,[-32.,-32.,32.,32.],0.,0.0625),
-        Part::plane(2,[-2.,-3.,2.,3.],5.,0.),
-        Part::plane(3,[-2.,-3.,2.,3.],5.00005,0.),
+fn check_sparse_rays(rig: &Rig, shift: [f32; 3]) {
+    let mut parts = vec![
+        Part::plane(1, [-32., -32., 32., 32.], 0., 0.0625),
+        Part::plane(2, [-2., -3., 2., 3.], 5., 0.),
+        Part::plane(3, [-2., -3., 2., 3.], 5.00005, 0.),
     ];
-    for mesh in &mut parts {for v in &mut mesh.v{for a in 0..3{v[a]+=shift[a];}}}
-    let f=field(&parts);let src=ClipmapSource::prepare(&f).unwrap();
-    let arena=rig.arena(&f,5);
-    let mut c=GpuSdfClipmap::new(&rig.d,ClipmapConfig{sparse_bricks:true,pages_per_frame:64,..Default::default()},&src,&arena,5).unwrap();
-    rig.fill(&mut c,shift,200);
-    let dirs= [[0.,-1.,0.],[0.,1.,0.],[1e-7,-1.,0.],[1.,0.,0.],
-               [-1.,1e-6,0.],[1.,-0.8,0.1],[-1.,0.45,0.6],[0.2,0.8,-1.]];
-    let mut src=String::from("struct WitnessControl { source_key:vec2u }; var<private> hybrid_control:WitnessControl;\n");
-    src+=CLIPMAP_QUERY; src+="\n";
-    src+=&include_str!("../../../shaders/hybrid_trace_cache.wgsl").replace("@group(2)", "@group(0)");
+    for mesh in &mut parts {
+        for v in &mut mesh.v {
+            for a in 0..3 {
+                v[a] += shift[a];
+            }
+        }
+    }
+    let f = field(&parts);
+    let src = ClipmapSource::prepare(&f).unwrap();
+    let arena = rig.arena(&f, 5);
+    let mut c = GpuSdfClipmap::new(
+        &rig.d,
+        ClipmapConfig {
+            sparse_bricks: true,
+            pages_per_frame: 64,
+            ..Default::default()
+        },
+        &src,
+        &arena,
+        5,
+    )
+    .unwrap();
+    rig.fill(&mut c, shift, 200);
+    let dirs = [
+        [0., -1., 0.],
+        [0., 1., 0.],
+        [1e-7, -1., 0.],
+        [1., 0., 0.],
+        [-1., 1e-6, 0.],
+        [1., -0.8, 0.1],
+        [-1., 0.45, 0.6],
+        [0.2, 0.8, -1.],
+    ];
+    let mut src = String::from(
+        "struct WitnessControl { source_key:vec2u }; var<private> hybrid_control:WitnessControl;\n",
+    );
+    src += CLIPMAP_QUERY;
+    src += "\n";
+    src +=
+        &include_str!("../../../shaders/hybrid_trace_cache.wgsl").replace("@group(2)", "@group(0)");
     src+="\n @group(0) @binding(6) var<storage, read> points:array<vec4f>;\n
              @group(0) @binding(7) var<storage, read_write> result:array<vec4f>;\n
              @compute @workgroup_size(32) fn verify(@builtin(global_invocation_id) id:vec3u) {
              if id.x>=arrayLength(&points){return;} let q=points[id.x]; var d=vec3f(0.); switch (u32(q.w)) {\n";
-    for (i,d) in dirs.iter().enumerate(){src+=&format!("case {i}u:{{d=vec3f({:.9},{:.9},{:.9});}}\n",d[0],d[1],d[2]);}
+    for (i, d) in dirs.iter().enumerate() {
+        src += &format!(
+            "case {i}u:{{d=vec3f({:.9},{:.9},{:.9});}}\n",
+            d[0], d[1], d[2]
+        );
+    }
     src+="default:{}} d=normalize(d); let pt=hybrid_query(q.xyz);let fw=hybrid_ray_query(q.xyz,d,false,0.125);let bi=hybrid_ray_query(q.xyz,d,true,0.125);
         result[2u*id.x]=vec4f(pt.clearance,fw.clearance,bi.clearance,f32(fw.reason));
         result[2u*id.x+1u]=vec4f(f32(fw.valid),f32(fw.level),0.,0.); }";
-    let module=rig.d.create_shader_module(wgpu::ShaderModuleDescriptor{label:None,source:wgpu::ShaderSource::Wgsl(src.into())});
-    let pipeline=rig.d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:None,layout:None,module:&module,entry_point:Some("verify"),compilation_options:Default::default(),cache:None});
-    let mut points=Vec::new();
-    for x in [-20.,-16.,-8.,-2.,-0.01,0.,0.001,2.,4.,8.,12.,16.,20.] {
-        for y in [-16.,-12.,-8.,-4.01,-2.,0.1,4.99995,5.0001,6.,8.001,12.,16.,23.] {
-            for z in [-12.,-3.,0.,1.9999,7.99,16.] { for i in 0..dirs.len(){
-                points.push([x+shift[0],y+shift[1],z+shift[2],i as f32]);
-            }}
+    let module = rig.d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(src.into()),
+    });
+    let pipeline = rig
+        .d
+        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("verify"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+    let mut points = Vec::new();
+    for x in [
+        -20., -16., -8., -2., -0.01, 0., 0.001, 2., 4., 8., 12., 16., 20.,
+    ] {
+        for y in [
+            -16., -12., -8., -4.01, -2., 0.1, 4.99995, 5.0001, 6., 8.001, 12., 16., 23.,
+        ] {
+            for z in [-12., -3., 0., 1.9999, 7.99, 16.] {
+                for i in 0..dirs.len() {
+                    points.push([x + shift[0], y + shift[1], z + shift[2], i as f32]);
+                }
+            }
         }
     }
-    let out=rig.probe_with(&pipeline,&c,&points);
-    let triangles=tris(&parts);
-    let nearest=|p:DVec3,d:DVec3| -> f64 {
-        let mut nearest=f64::INFINITY;
-        for &[a,b,c] in &triangles{
-            let ab=b-a;let ac=c-a;let h=d.cross(ac);let det=ab.dot(h);
-            if det.abs() < 1e-14{continue;}
-            let delta=p-a; let u=delta.dot(h)/det; let q=delta.cross(ab);let v=d.dot(q)/det;
-            let t=ac.dot(q)/det;
-            if u>=-1e-10 && v>=-1e-10 && u+v<=1.+1e-10 && t>=0. {nearest=nearest.min(t);}
+    let out = rig.probe_with(&pipeline, &c, &points);
+    let triangles = tris(&parts);
+    let nearest = |p: DVec3, d: DVec3| -> f64 {
+        let mut nearest = f64::INFINITY;
+        for &[a, b, c] in &triangles {
+            let ab = b - a;
+            let ac = c - a;
+            let h = d.cross(ac);
+            let det = ab.dot(h);
+            if det.abs() < 1e-14 {
+                continue;
+            }
+            let delta = p - a;
+            let u = delta.dot(h) / det;
+            let q = delta.cross(ab);
+            let v = d.dot(q) / det;
+            let t = ac.dot(q) / det;
+            if u >= -1e-10 && v >= -1e-10 && u + v <= 1. + 1e-10 && t >= 0. {
+                nearest = nearest.min(t);
+            }
         }
         nearest
     };
-    let (mut certified,mut larger,mut hits,mut local,mut parent)=(0,0,0,0,0);
-    for (q,v) in points.iter().zip(out.iter()){
-        if v[4]==0. {assert_eq!(v[1],0.);continue;}
-        let p=DVec3::new(q[0] as f64,q[1] as f64,q[2] as f64);
-        let d=DVec3::from_array(dirs[q[3] as usize]).normalize();
-        let mut ahead=nearest(p,d);let mut behind=nearest(p,-d);
-        if v[3]>=8. {
+    let (mut certified, mut larger, mut hits, mut local, mut parent) = (0, 0, 0, 0, 0);
+    for (q, v) in points.iter().zip(out.iter()) {
+        if v[4] == 0. {
+            assert_eq!(v[1], 0.);
+            continue;
+        }
+        let p = DVec3::new(q[0] as f64, q[1] as f64, q[2] as f64);
+        let d = DVec3::from_array(dirs[q[3] as usize]).normalize();
+        let mut ahead = nearest(p, d);
+        let mut behind = nearest(p, -d);
+        if v[3] >= 8. {
             // Simulate cancellation, with point error bounded in each axis by the
             // guard passed to the production shader; check every uncertainty corner.
-            for x in [-0.125,0.125] {for y in [-0.125,0.125] {for z in [-0.125,0.125] {
-                let t=p+DVec3::new(x,y,z); ahead=ahead.min(nearest(t,d));behind=behind.min(nearest(t,-d));
-            }}}
+            for x in [-0.125, 0.125] {
+                for y in [-0.125, 0.125] {
+                    for z in [-0.125, 0.125] {
+                        let t = p + DVec3::new(x, y, z);
+                        ahead = ahead.min(nearest(t, d));
+                        behind = behind.min(nearest(t, -d));
+                    }
+                }
+            }
         }
         assert!(v[1] as f64 <= ahead+1e-5 && v[2] as f64<=ahead.min(behind)+1e-5,
             "sparse step crossed actual triangle: p={q:?} values={v:?} forward={ahead} backward={behind}");
-        if v[3]>=8. {
-            certified+=1; larger+=usize::from(v[1]>v[0]+0.25);
-            hits+=usize::from(ahead.is_finite());local+=usize::from(v[3]==8.); parent+=usize::from(v[3]==9.);
+        if v[3] >= 8. {
+            certified += 1;
+            larger += usize::from(v[1] > v[0] + 0.25);
+            hits += usize::from(ahead.is_finite());
+            local += usize::from(v[3] == 8.);
+            parent += usize::from(v[3] == 9.);
         }
     }
-    assert!(certified>100 && larger>100 && hits>100 && local>0 && parent>0);
+    assert!(certified > 100 && larger > 100 && hits > 100 && local > 0 && parent > 0);
     println!("physical sparse shift={shift:?} {} directed rays, {} empty certificates (local {local}/parent {parent}), {} directionally longer than sphere, {} pointed at a real triangle, 0 unsafe steps",points.len(),certified,larger,hits);
 }

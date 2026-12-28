@@ -63,7 +63,8 @@ fn camera_post_48_pages_and_neighbouring_hosts_gpu() {
     let seed = named(1200, BeforeFinalAa, BLACK);
     s.post_graphs = vec![add; 48]; // scene, camera and local-volume budgets
     s.post_graphs[0] = seed;
-    s.sky_source = crate::snapshot::SkySource::Graph(Some(host(1202, SgKind::Sky, K::SkyOutput, MAGENTA)));
+    s.sky_source =
+        crate::snapshot::SkySource::Graph(Some(host(1202, SgKind::Sky, K::SkyOutput, MAGENTA)));
     s.ssao.enabled = true;
     // Compute[0] seeds green. Following pages pass it through; only Compute[7]
     // contributes blue. The final texture therefore proves *both* boundary pages.

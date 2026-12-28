@@ -2655,3 +2655,51 @@ fn local_host_buffers_ordered_dynamic_commands() {
         ]
     );
 }
+
+#[test]
+fn time_of_day_calendar_graph_receives_exact_timestamp_and_date() {
+    let mut g = BehaviorGraph::new("Calendar listener");
+    g.nodes = vec![
+        n(1, "on-sunrise", 0.0, 0.0, &[]),
+        n(2, "on-sunset", 0.0, 0.0, &[]),
+        n(3, "on-season-changed", 0.0, 0.0, &[]),
+    ];
+    let plan = compile_core(&g).unwrap();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    let sample = BgEvent::new(
+        "sunrise",
+        0,
+        0,
+        [
+            ("utc_micros", BgValue::Str("1710903600123456".into())),
+            ("local_date", BgValue::Str("2024-03-20".into())),
+        ],
+    );
+    let frame = BgFrame {
+        dt: 1.0 / 60.0,
+        play_time: 0.0,
+        root_plan_uid: 0,
+        input: &IDLE,
+        events: &[
+            BgEvent::new("sunset", 0, 0, [("value", BgValue::F32(1.))]),
+            BgEvent::new("sunrise", 0, 0, [("value", BgValue::F32(2.))]),
+            sample,
+        ],
+        trace: false,
+        debug: None,
+    };
+    tick(&mut host, 7, &plan, &mut rt, &frame);
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 1, 1),
+        BgValue::Str("1710903600123456".into())
+    );
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 1, 2),
+        BgValue::Str("2024-03-20".into())
+    );
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 2, 1),
+        BgValue::Str(String::new())
+    );
+}

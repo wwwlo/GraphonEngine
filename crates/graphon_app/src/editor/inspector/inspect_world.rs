@@ -6,7 +6,14 @@ use super::*;
 /// удалённых окон «Освещение»/«Звук» (World Settings как в UE / нода
 /// World в Unigine): один якорь «Мир» в «Иерархии» вместо двух окон.
 pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    type_id_rows_ui(ui, "Мир", 0);
+    // The world always has ID 0. Keep its header compact above the sky controls.
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Тип");
+        ui.label("Мир");
+        ui.separator();
+        ui.label("ID");
+        ui.monospace("0");
+    });
     ui.add_space(4.0);
     // Солнце: undo со слиянием цепочки ползунков (этап 8).
     section_ui(ui, "world_sun", "Освещение", |ui| {
@@ -31,6 +38,7 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             session.push_sun(sun_before, world.sun);
         }
     });
+    super::time_of_day_ui::time_of_day_ui(ui, world, session);
     // Небо (sky-пасс): источник — процедурное / HDRI .exr / шейдер-граф
     // .gsg. Декод .exr синхронный (~0.7 c для 4k) — редкое действие, ок в
     // UI-потоке. Настройки атмосферы и переключение режима поддерживают undo.
@@ -172,7 +180,9 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
         }
         if world.selected_sky_unavailable() {
             ui.colored_label(ui.visuals().error_fg_color, "Источник неба недоступен")
-                .on_hover_text("Небо останется чёрным. Исправьте файл или выберите другой источник.");
+                .on_hover_text(
+                    "Небо останется чёрным. Исправьте файл или выберите другой источник.",
+                );
         }
         // Яркость — общий множитель HDRI и бейка графа (умножает sky.wgsl).
         let mut sky_intensity = world.sky_env_intensity;
@@ -1048,8 +1058,12 @@ fn cloud_thickness_ui(
     drag_f32(ui, "Масштаб карты, м", scale_m, 1.);
 }
 
-fn atmosphere_ui(ui: &mut egui::Ui, air: &mut graphon_render::atmosphere::AtmosphereSnapshot,
-    world: &mut World, session: &mut EditorSession) {
+fn atmosphere_ui(
+    ui: &mut egui::Ui,
+    air: &mut graphon_render::atmosphere::AtmosphereSnapshot,
+    world: &mut World,
+    session: &mut EditorSession,
+) {
     use graphon_render::atmosphere::{AuroraMode, CloudMode, CloudProfile};
     drag_f32(ui, "Уровень моря, м", &mut air.sea_level_m, 1.);
     drag_f32(ui, "Рассеяние Рэлея", &mut air.rayleigh, 0.01);

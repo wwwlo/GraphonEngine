@@ -44,7 +44,10 @@ fn ssr_indirect_is_default_with_direct_opt_out_at_startup() {
     prefs.set(Key::SsrIndirect, Value::Bool(false)).unwrap();
     assert!(default.is_pending(Key::SsrIndirect, &prefs));
     assert!(!default.apply_live(Key::SsrIndirect, &prefs));
-    assert_eq!(state(&prefs, &[]).current(Key::SsrIndirect).value, Value::Bool(false));
+    assert_eq!(
+        state(&prefs, &[]).current(Key::SsrIndirect).value,
+        Value::Bool(false)
+    );
     let launch = state(&prefs, &[("GRAPHON_SSR_INDIRECT", "1")]);
     assert_eq!(launch.current(Key::SsrIndirect).source, Source::Environment);
     assert_eq!(launch.current(Key::SsrIndirect).value, Value::Bool(true));

@@ -1,4 +1,5 @@
 #import "cloud_sun.wgsl"
+#import "celestial_sky.wgsl"
 #import "fog_slice_depth.wgsl"
 // Интеграция тумана по лучу: march по срезам фроксель-объёма,
 // inscatter с транссмиттансом. Пишет fogged = T·scene + Σ inscatter.
@@ -258,7 +259,8 @@ fn fs_fog_apply(in: VsOut) -> FogApplyOut {
             let sky=textureSampleLevel(clean_sky,vol_sampler,(0.5+air_uv_v*(dim-1.))/dim,0.).rgb;
             let disk=sky_radiance(dir_v,1.)-sky_gradient(dir_v);
             let glow = aurora_flat(dir_v, cam_pos.y - sea, fog_cloud.emission, fog_cloud.ribbons);
-            let clean=sky+glow+select(vec3f(0.),disk,dir_v.y>=frame.ambient_sky.w);
+            let space=celestial_space(dir_v,2.*abs(frame.fog.z)/max(1.,frame.viewport.y),1.);
+            let clean=sky+glow+space+select(vec3f(0.),disk,dir_v.y>=frame.ambient_sky.w);
             let after_tail_at_split = (clean - a_end.l) / max(a_end.t, vec3f(0.05));
             let far_at_b = tail_local.l + tail_local.t * after_tail_at_split;
             let out_sky = near_seg.l + near_seg.t * (l_mid + t_mid * far_at_b);

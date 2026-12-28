@@ -411,11 +411,17 @@ pub(crate) const PREVIEW_AMBIENT_GROUND: f32 = 0.06;
 
 impl Renderer {
     /// A renderer-local budget; never mutates editor/project preferences.
-    pub fn set_hybrid_refraction_budget(&mut self, bytes: u64) { self.resources.hybrid.set_budget(bytes); }
+    pub fn set_hybrid_refraction_budget(&mut self, bytes: u64) {
+        self.resources.hybrid.set_budget(bytes);
+    }
 
     /// GPU selection is immediate. The optional counters here are the latest completed readback.
-    pub fn fog_field_stats(&self)->crate::resources::fog_media::FogFieldStats { self.resources.fog_fields.stats }
-    pub fn invalidate_fog_history(&mut self) {self.fog_prev_key=None;}
+    pub fn fog_field_stats(&self) -> crate::resources::fog_media::FogFieldStats {
+        self.resources.fog_fields.stats
+    }
+    pub fn invalidate_fog_history(&mut self) {
+        self.fog_prev_key = None;
+    }
     pub fn transparency_status(&self, requested: crate::snapshot::TransparencyMode) -> String {
         self.resources.hybrid_status(requested)
     }
@@ -711,7 +717,10 @@ impl Renderer {
     /// публикует в ячейку UI-потока. До первого render() — None.
     pub fn take_frame_report(&mut self) -> Option<crate::render_graph::FrameReport> {
         let mut report = self.pending_report.take()?;
-        report.transparency_status = Some(self.resources.hybrid_status(self.resources.hybrid.requested));
+        report.transparency_status = Some(
+            self.resources
+                .hybrid_status(self.resources.hybrid.requested),
+        );
         report.resolved_profiler_audit = self
             .resources
             .webray_profile
@@ -739,14 +748,18 @@ impl Renderer {
     /// leading vec4 encodes sphere and OBB counts (geometry descriptor prefix).
     pub fn ambient_cube_diagnostic_buffers(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer)> {
         let cube = &self.resources.rt.ambient_cube;
-        let arena=if cube.hybrid.active {self.resources.ssrtgi_hybrid.ready()?.arena} else {&self.resources.gi_proxy_buffer};
+        let arena = if cube.hybrid.active {
+            self.resources.ssrtgi_hybrid.ready()?.arena
+        } else {
+            &self.resources.gi_proxy_buffer
+        };
         cube.ready().then_some((&cube.table, arena))
     }
 
     /// QA only: after an encoded Hybrid cube compaction, x is the actual number
     /// of dirty workgroups (0..32). On a sleeping frame no dispatch was encoded;
     /// see SsrtgiHybridStatus::ambient_update_planned instead of reading stale args.
-    pub fn ambient_cube_hybrid_indirect(&self)->Option<&wgpu::Buffer>{
+    pub fn ambient_cube_hybrid_indirect(&self) -> Option<&wgpu::Buffer> {
         self.resources.rt.ambient_cube.hybrid.args()
     }
 
@@ -778,11 +791,16 @@ impl Renderer {
         [false, true].map(|triangles| {
             let r = &self.resources;
             [
-                r.gi_trace_pipeline.is_ready(triangles, r.terrain_sdf_published),
-                r.gi_directional_trace_pipeline.is_ready(triangles, r.terrain_sdf_published),
-                r.ssr_fallback_pipeline.is_ready(triangles, r.terrain_sdf_published),
-                r.pt_trace_pipeline.is_ready(triangles, r.terrain_sdf_published),
-                r.gtao_main_pipeline.is_ready(triangles, r.terrain_sdf_published),
+                r.gi_trace_pipeline
+                    .is_ready(triangles, r.terrain_sdf_published),
+                r.gi_directional_trace_pipeline
+                    .is_ready(triangles, r.terrain_sdf_published),
+                r.ssr_fallback_pipeline
+                    .is_ready(triangles, r.terrain_sdf_published),
+                r.pt_trace_pipeline
+                    .is_ready(triangles, r.terrain_sdf_published),
+                r.gtao_main_pipeline
+                    .is_ready(triangles, r.terrain_sdf_published),
             ]
             .into_iter()
             .filter(|ready| *ready)
@@ -799,14 +817,21 @@ impl Renderer {
     ) -> Vec<std::thread::JoinHandle<()>> {
         let r = &self.resources;
         let mut jobs = vec![
-            r.gi_trace_pipeline.prewarm(triangles, r.terrain_sdf_published),
-            r.ssr_fallback_pipeline.prewarm(triangles, r.terrain_sdf_published),
-            r.pt_trace_pipeline.prewarm(triangles, r.terrain_sdf_published),
-            r.gtao_main_pipeline.prewarm(triangles, r.terrain_sdf_published),
+            r.gi_trace_pipeline
+                .prewarm(triangles, r.terrain_sdf_published),
+            r.ssr_fallback_pipeline
+                .prewarm(triangles, r.terrain_sdf_published),
+            r.pt_trace_pipeline
+                .prewarm(triangles, r.terrain_sdf_published),
+            r.gtao_main_pipeline
+                .prewarm(triangles, r.terrain_sdf_published),
         ];
         let limits = device.limits();
         if limits.max_color_attachments >= 5 && limits.max_color_attachment_bytes_per_sample >= 40 {
-            jobs.push(r.gi_directional_trace_pipeline.prewarm(triangles, r.terrain_sdf_published));
+            jobs.push(
+                r.gi_directional_trace_pipeline
+                    .prewarm(triangles, r.terrain_sdf_published),
+            );
         }
         jobs.into_iter().flatten().collect()
     }
@@ -851,12 +876,14 @@ impl Renderer {
             r.contact_shadows.prewarm_hybrid(
                 snapshot.shadows.contact.max_local_lights > 0
                     && snapshot.lights.iter().any(|l| l.contact[0] > 0.0),
-                snapshot.sun.is_some_and(|s| s.intensity > 0.0),
+                snapshot.direct_sun().is_some(),
                 r.terrain_sdf_published,
             );
         }
         if active("ssr") && snapshot.ssr_enabled {
-            let _ = r.ssr_fallback_pipeline.prewarm(true, r.terrain_sdf_published);
+            let _ = r
+                .ssr_fallback_pipeline
+                .prewarm(true, r.terrain_sdf_published);
         }
         if active("path_trace")
             && (snapshot.indirect_enabled
@@ -884,7 +911,9 @@ impl Renderer {
                 && limits.max_color_attachments >= 5
                 && limits.max_color_attachment_bytes_per_sample >= 40
             {
-                let _ = r.gi_directional_trace_pipeline.prewarm(true, r.terrain_sdf_published);
+                let _ = r
+                    .gi_directional_trace_pipeline
+                    .prewarm(true, r.terrain_sdf_published);
             } else {
                 let _ = r.gi_trace_pipeline.prewarm(true, r.terrain_sdf_published);
             }
@@ -917,8 +946,11 @@ impl Renderer {
         // The discarded upload encoder can contain the changed sky graph's
         // dynamic parameter page; do not skip that upload on retry.
         self.graph_pages_cache.clear();
+        self.resources.last_celestial = None;
         self.resources.sky_bake_hash = None;
-        if let Some(shadow) = &mut self.resources.cloud_shadow { shadow.invalidate(); }
+        if let Some(shadow) = &mut self.resources.cloud_shadow {
+            shadow.invalidate();
+        }
         if let Some(air) = &mut self.resources.atmosphere {
             air.invalidate();
         }
@@ -1356,7 +1388,7 @@ impl Renderer {
             return Some((t.clone(), t.format(), (t.width(), t.height())));
         }
         if label == "SSRTGI fresh" {
-            let t=self.resources.ssrtgi_hybrid.capture.as_ref()?;
+            let t = self.resources.ssrtgi_hybrid.capture.as_ref()?;
             return Some((t.clone(), t.format(), (t.width(), t.height())));
         }
         self.resources
@@ -1581,6 +1613,7 @@ impl Renderer {
             ui: None,
             compute_graphs: Vec::new(),
             volume_graphs: Vec::new(),
+            celestial: Default::default(),
             sky_source: crate::snapshot::SkySource::Procedural,
             fn_graphs: Vec::new(),
             material_pipelines: Vec::new(),
@@ -2025,20 +2058,41 @@ impl Renderer {
         };
         // Strict spatial filtering can need a full-sized scratch copy for the
         // legacy confidence channel. It is not retained as temporal RGB history.
-        let compact = snapshot.ssrtgi_ycocg_active() && !want_directional
-            && !self.resources.rt.rgb_audit && !snapshot.shadows.dithering.strict_camera();
-        self.resources.ensure_size_with_gi_layout(device, internal_size, target_size, divisor, compact);
+        let compact = snapshot.ssrtgi_ycocg_active()
+            && !want_directional
+            && !self.resources.rt.rgb_audit
+            && !snapshot.shadows.dithering.strict_camera();
+        self.resources.ensure_size_with_gi_layout(
+            device,
+            internal_size,
+            target_size,
+            divisor,
+            compact,
+        );
         // Bind only views belonging to this target generation. Missing producers
         // yield black, never contents left over from a previous scene, viewport or GI mode.
         if let Some(required) = snapshot.debug_view.transparency_producers() {
-            let mut scheduled = self.stages.iter().zip(&plan.skips)
-                .filter(|(_,skip)|skip.is_none()).map(|(stage,_)|stage.name);
+            let mut scheduled = self
+                .stages
+                .iter()
+                .zip(&plan.skips)
+                .filter(|(_, skip)| skip.is_none())
+                .map(|(stage, _)| stage.name);
             let ready = snapshot.glass_enabled
-                && (snapshot.debug_view != crate::DebugView::TransparentDepthOrder || snapshot.glass_depth_enabled)
-                && required.iter().chain([&"post_composite"]).all(|name|scheduled.any(|stage|stage == *name))
-                && snapshot.instances.iter().any(|i|i.transparent);
+                && (snapshot.debug_view != crate::DebugView::TransparentDepthOrder
+                    || snapshot.glass_depth_enabled)
+                && required
+                    .iter()
+                    .chain([&"post_composite"])
+                    .all(|name| scheduled.any(|stage| stage == *name))
+                && snapshot.instances.iter().any(|i| i.transparent);
             let format = self.resources.target_format;
-            self.resources.rt.prepare_transparency_debug(device, format, snapshot.debug_view, ready);
+            self.resources.rt.prepare_transparency_debug(
+                device,
+                format,
+                snapshot.debug_view,
+                ready,
+            );
         } else if self.resources.rt.transparency_debug.is_some() {
             self.resources.rt.transparency_debug = None;
         }
@@ -2213,7 +2267,11 @@ impl Renderer {
             self.prev_csm = None;
         }
         let pre_taa_signature = crate::post_chain::prepare_pre_taa_signature(
-            device, &mut self.resources, snapshot, &self.stages, &plan.skips,
+            device,
+            &mut self.resources,
+            snapshot,
+            &self.stages,
+            &plan.skips,
         );
         let reset_post_history = pre_taa_signature != self.prev_pre_taa_signature;
         let dither_active = snapshot.shadows.dithering.strict_camera()
@@ -2236,7 +2294,8 @@ impl Renderer {
             dither_active,
             snapshot.shadows.dithering,
             self.frame_index,
-            self.prev_view_proj.is_none() || reset_post_history
+            self.prev_view_proj.is_none()
+                || reset_post_history
                 || self.prev_cam_near != Some(snapshot.camera.near)
                 || self.prev_cam_far != Some(snapshot.camera.far),
         );
@@ -2276,14 +2335,27 @@ impl Renderer {
 
         let implicit_motion_cut = snapshot.post.motion_blur.active()
             && crate::advanced_post::camera_cut(
-                self.prev_camera_pos.zip(self.previous_motion_basis), snapshot.camera.position,
+                self.prev_camera_pos.zip(self.previous_motion_basis),
+                snapshot.camera.position,
                 glam::Mat3::from_mat4(snapshot.camera.inv_view),
             );
-        let reset_motion = implicit_motion_cut || snapshot.reset_history || reset_post_history
-            || self.prev_cam_near != Some(snapshot.camera.near) || self.prev_cam_far != Some(snapshot.camera.far);
+        let reset_motion = implicit_motion_cut
+            || snapshot.reset_history
+            || reset_post_history
+            || self.prev_cam_near != Some(snapshot.camera.near)
+            || self.prev_cam_far != Some(snapshot.camera.far);
         crate::advanced_post::AdvancedPost::prepare(
-            &mut self.resources, device, queue, snapshot, &post, &self.stages, &plan.skips,
-            self.current_jitter_ndc, self.previous_jitter_ndc, self.prev_view_proj, reset_motion,
+            &mut self.resources,
+            device,
+            queue,
+            snapshot,
+            &post,
+            &self.stages,
+            &plan.skips,
+            self.current_jitter_ndc,
+            self.previous_jitter_ndc,
+            self.prev_view_proj,
+            reset_motion,
         );
 
         let shadow_denoise_active = self
@@ -2438,7 +2510,9 @@ impl Renderer {
         // All shader variants, pages and typed textures are prepared; workers
         // see the same source revision, regardless of parallel range placement.
         self.resources.sky_plan = crate::passes::env_spec::SkyPlan::for_frame(
-            snapshot, &self.resources, self.frame_index,
+            snapshot,
+            &self.resources,
+            self.frame_index,
         );
         let encoded = self.encode_frame_ranges(
             device,
@@ -2542,7 +2616,6 @@ impl Renderer {
     }
 }
 
-
 impl Renderer {
     /// Freeze the selected environment for a background diffuse probe bake.
     /// Call only after a successful submit for `snapshot`. HDRI revisions own
@@ -2556,7 +2629,9 @@ impl Renderer {
     ) -> Result<Option<wgpu::Texture>, String> {
         use crate::snapshot::SkySource;
         let r = &self.resources;
-        let submitted_frame = self.frame_index.checked_sub(1)
+        let submitted_frame = self
+            .frame_index
+            .checked_sub(1)
             .ok_or("Запекание проб: ни один кадр ещё не готов")?;
         let requested = crate::passes::env_spec::SkyPlan::for_frame(snapshot, r, submitted_frame);
         if r.sky_plan.key != requested.key {
@@ -2564,13 +2639,19 @@ impl Renderer {
         }
         match &snapshot.sky_source {
             SkySource::Procedural => Ok(None),
-            SkySource::Hdri(Some(env)) if r.sky_env_key == Some((env.key, env.width, env.height)) => {
+            SkySource::Hdri(Some(env))
+                if r.sky_env_key == Some((env.key, env.width, env.height)) =>
+            {
                 Ok(Some(r.sky_env_tex.clone()))
             }
-            SkySource::Graph(Some(_)) | SkySource::Atmosphere(_) if (r.sky_plan.variant.is_some() || r.atmosphere.is_some())
-                && r.sky_bake_hash == Some(r.sky_plan.key) =>
+            SkySource::Graph(Some(_)) | SkySource::Atmosphere(_)
+                if (r.sky_plan.variant.is_some() || r.atmosphere.is_some())
+                    && r.sky_bake_hash == Some(r.sky_plan.panorama_key) =>
             {
-                let src = r.sky_bake_tex.as_ref().ok_or("Нет текстуры запечённого неба")?;
+                let src = r
+                    .sky_bake_tex
+                    .as_ref()
+                    .ok_or("Нет текстуры запечённого неба")?;
                 let frozen = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("APV frozen Sky Graph"),
                     size: src.size(),
@@ -2582,7 +2663,11 @@ impl Renderer {
                     view_formats: &[],
                 });
                 let mut encoder = device.create_command_encoder(&Default::default());
-                encoder.copy_texture_to_texture(src.as_image_copy(), frozen.as_image_copy(), src.size());
+                encoder.copy_texture_to_texture(
+                    src.as_image_copy(),
+                    frozen.as_image_copy(),
+                    src.size(),
+                );
                 queue.submit([encoder.finish()]);
                 Ok(Some(frozen))
             }

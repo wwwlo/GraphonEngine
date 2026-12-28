@@ -248,7 +248,11 @@ fn ktx2_header(b: &[u8]) -> Result<Ktx2Header, String> {
         if h != w {
             return Err("cube faces must be square".into());
         }
-        if array != 0 { VD::CubeArray } else { VD::Cube }
+        if array != 0 {
+            VD::CubeArray
+        } else {
+            VD::Cube
+        }
     } else if h == 0 {
         if array != 0 || n != 1 {
             return Err("1D arrays/mipmapped 1D are not supported".into());
@@ -467,7 +471,11 @@ impl GraphTexture {
                     } else if exp == 0 {
                         fraction * 2f32.powi(-14)
                     } else if exp == 31 {
-                        if fraction == 0. { 1. } else { 0. }
+                        if fraction == 0. {
+                            1.
+                        } else {
+                            0.
+                        }
                     } else {
                         (1. + fraction) * 2f32.powi(i32::from(exp) - 15)
                     };

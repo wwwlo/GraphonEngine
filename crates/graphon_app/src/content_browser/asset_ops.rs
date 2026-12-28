@@ -180,14 +180,18 @@ pub fn asset_drag_overlay(ctx: &egui::Context, world: &World, session: &EditorSe
 /// preview and release must consult the *same* visible scene rectangle.
 fn scene_drop_rect(ctx: &egui::Context, session: &EditorSession) -> Rect {
     if let Some([x, y, w, h]) = session.ui_hole_px {
-        if w <= 0.0 || h <= 0.0 { return Rect::NOTHING; }
+        if w <= 0.0 || h <= 0.0 {
+            return Rect::NOTHING;
+        }
         let ppp = ctx.pixels_per_point();
-        return Rect::from_min_size(Pos2::new(x/ppp, y/ppp), egui::vec2(w/ppp, h/ppp));
+        return Rect::from_min_size(Pos2::new(x / ppp, y / ppp), egui::vec2(w / ppp, h / ppp));
     }
     // Before the first workspace frame (and in isolated panel hosts) use
     // the old free-area rule. A hidden scene is explicitly zero, not None.
     let mut rect = ctx.viewport_rect();
-    if let Some(y) = session.browser.panel_top { rect.max.y = rect.max.y.min(y); }
+    if let Some(y) = session.browser.panel_top {
+        rect.max.y = rect.max.y.min(y);
+    }
     rect
 }
 
@@ -490,7 +494,7 @@ pub(crate) fn assign_drag_to_slot(
                 let mut after = world.fog_volume_nodes[index].clone();
                 after.shader = uid;
                 after.shader_rel = Some(drag.key.clone());
-                after.medium.mode=crate::scene::FogMediumMode::ShaderGraph;
+                after.medium.mode = crate::scene::FogMediumMode::ShaderGraph;
                 world.set_entity(slot, crate::world::EntityValue::FogVolume(after.clone()));
                 world.touch();
                 session.push_entity_edit(
@@ -758,7 +762,9 @@ pub(crate) fn drop_payload(
     // этого же кадра (дерево рисуется раньше сетки).
     if let Some(dest) = session.browser.drop_folder.take() {
         egui::DragAndDrop::clear_payload(ui.ctx());
-        if let Some(rejected) = asset_drop_preview(ui.ctx()).filter(|p| p.target == AssetDropTarget::Folder && !p.valid) {
+        if let Some(rejected) =
+            asset_drop_preview(ui.ctx()).filter(|p| p.target == AssetDropTarget::Folder && !p.valid)
+        {
             session.add_toast(crate::toast::Kind::Warn, rejected.action);
             return;
         }
@@ -988,7 +994,10 @@ pub(crate) fn drop_payload(
             let result = assign_drag_to_viewport(world, session, &drag);
             report_assignment(session, result);
         }
-        AssetKind::ColorLut => unsupported_drop(session, "Выберите LUT в Пост-обработка → Эффекты камеры и цвет → 3D Color LUT"),
+        AssetKind::ColorLut => unsupported_drop(
+            session,
+            "Выберите LUT в Пост-обработка → Эффекты камеры и цвет → 3D Color LUT",
+        ),
         AssetKind::Sequence => unsupported_drop(
             session,
             format!(

@@ -277,7 +277,8 @@ impl World {
             }
             (EntitySlot::PostVolume(i), EntityValue::PostVolume(v)) => {
                 if let Some(s) = self.post_volumes.get_mut(i) {
-                    let changed = s.profile.resources != v.profile.resources || (s.profile == Default::default()) != (v.profile == Default::default());
+                    let changed = s.profile.resources != v.profile.resources
+                        || (s.profile == Default::default()) != (v.profile == Default::default());
                     *s = v;
                     if changed {
                         let stack = s.profile.resources.post_stack.clone();

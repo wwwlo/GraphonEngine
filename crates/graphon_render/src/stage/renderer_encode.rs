@@ -1304,7 +1304,8 @@ impl Renderer {
             trace_mark = Instant::now();
         }
         let bucket_start = Instant::now();
-        let capture_base = snapshot.reflection_probes_enabled && snapshot.reflection_probes.iter().any(|p| p.baked.is_none());
+        let capture_base = snapshot.reflection_probes_enabled
+            && snapshot.reflection_probes.iter().any(|p| p.baked.is_none());
         let membership_work = self.graph_membership.sync(
             MembershipSchema {
                 capture_base,
@@ -1317,10 +1318,22 @@ impl Renderer {
             &snapshot.instances[..cpu_instance_slots],
             snapshot.foliage.instance_changes(&snapshot.instances),
             |instance| {
-                bucket_membership::classify(capture_base, instance, snapshot, &self.resources, &resolved_assets)
+                bucket_membership::classify(
+                    capture_base,
+                    instance,
+                    snapshot,
+                    &self.resources,
+                    &resolved_assets,
+                )
             },
         );
-        super::probe_base::prepare(&mut self.resources, device, uploads, &self.graph_membership, capture_base);
+        super::probe_base::prepare(
+            &mut self.resources,
+            device,
+            uploads,
+            &self.graph_membership,
+            capture_base,
+        );
         self.last_prep_breakdown.graph_membership_checked = membership_work.checked;
         self.last_prep_breakdown.graph_membership_changed_groups = membership_work.changed_groups;
         self.last_prep_breakdown.graph_membership_full = membership_work.full;
@@ -1534,8 +1547,11 @@ impl Renderer {
             .uses_weighted_oit(!glass_buckets.is_empty(), !has_refractive_glass);
         // Glass color may use weighted OIT, but motion uses ordered alpha-over.
 
-        let want_hybrid = snapshot.glass_enabled && snapshot.debug_view != crate::DebugView::PathTrace
-            && snapshot.transparency_mode.uses_hybrid(!glass_buckets.is_empty(), has_refractive_glass);
+        let want_hybrid = snapshot.glass_enabled
+            && snapshot.debug_view != crate::DebugView::PathTrace
+            && snapshot
+                .transparency_mode
+                .uses_hybrid(!glass_buckets.is_empty(), has_refractive_glass);
         let mut hybrid_keys = resources::hybrid_frame::DrawKeys::new();
         let mut slot = 0usize;
         // Бакет эмитится ЧАНКАМИ по GRAPH_SLOT_ENTRIES инстансов: слот региона
@@ -1675,9 +1691,19 @@ impl Renderer {
                     };
                     draws.push(gd);
                     if li == 1 && want_hybrid {
-                        if let Some(inst) = chunk.first().and_then(|i| snapshot.instances.get(*i as usize)) {
-                            let priority = self.resources.surface_variants.get(*vi).map_or(0, |v| v.glass_sort_priority);
-                            hybrid_keys.insert(gd.byte_offset, (priority, inst.object_id, *mesh, *section));
+                        if let Some(inst) = chunk
+                            .first()
+                            .and_then(|i| snapshot.instances.get(*i as usize))
+                        {
+                            let priority = self
+                                .resources
+                                .surface_variants
+                                .get(*vi)
+                                .map_or(0, |v| v.glass_sort_priority);
+                            hybrid_keys.insert(
+                                gd.byte_offset,
+                                (priority, inst.object_id, *mesh, *section),
+                            );
                         }
                     }
                     // Э6: glass-бакеты (li == 1) дублируются в зеркальный
@@ -1919,8 +1945,17 @@ impl Renderer {
             &mut self.resources.planar_glass_draws,
             glass_priority,
         );
-        let visible = snapshot.glass_enabled && snapshot.debug_view!=crate::DebugView::PathTrace && !self.resources.glass_graph_draws.is_empty();
-        self.resources.prepare_hybrid(device, queue, snapshot.transparency_mode, visible, want_hybrid && visible, &hybrid_keys);
+        let visible = snapshot.glass_enabled
+            && snapshot.debug_view != crate::DebugView::PathTrace
+            && !self.resources.glass_graph_draws.is_empty();
+        self.resources.prepare_hybrid(
+            device,
+            queue,
+            snapshot.transparency_mode,
+            visible,
+            want_hybrid && visible,
+            &hybrid_keys,
+        );
         // Э5 v2: ленивая сборка forward-пайплайнов вариантов — только у
         // вариантов с forward-бакетами этого кадра (compile_surface_variant
         // их не собирает). Строго после построения списков: forward_graph_
@@ -2961,7 +2996,11 @@ impl Renderer {
     /// Неизменяемый срез рендерера для кодирования диапазона стадий (этап 4):
     /// всё, что нужно пассам, кроме частей, не являющихся `Sync` (в `GpuTimer`
     /// живёт `mpsc::Receiver`). Диапазоны делят срез по ссылке.
-    pub(crate) fn range_encoder<'a>(&'a self, gpu_active: bool, post_plan: &'a crate::post_chain::PostFramePlan) -> RangeEncoder<'a> {
+    pub(crate) fn range_encoder<'a>(
+        &'a self,
+        gpu_active: bool,
+        post_plan: &'a crate::post_chain::PostFramePlan,
+    ) -> RangeEncoder<'a> {
         RangeEncoder {
             stages: &self.stages,
             post_plan,
@@ -3054,10 +3093,17 @@ impl Renderer {
                 });
 
         let post_plan = crate::post_chain::PostFramePlan::new(
-            &self.stages, &plan.skips, snapshot, &self.resources, reset_post_history,
+            &self.stages,
+            &plan.skips,
+            snapshot,
+            &self.resources,
+            reset_post_history,
         );
         crate::resources::dither_camera::DitherCamera::bind(
-            &mut self.resources, device, self.frame_index, !post_plan.before_taa.is_empty()
+            &mut self.resources,
+            device,
+            self.frame_index,
+            !post_plan.before_taa.is_empty(),
         );
         let mut encoded: Vec<EncodedRange> = Vec::with_capacity(plan.len());
         // Таймерный хвост отдельным буфером — только у параллельного энкода:
@@ -3294,7 +3340,10 @@ impl Renderer {
             self.stages.len(),
         );
         for (range, encoded) in plan.ranges.iter().zip(encoded.iter()) {
-            report.merge_stages(encoded.report(), range.clone().map(|slot| post_plan.slots.stage(slot)));
+            report.merge_stages(
+                encoded.report(),
+                range.clone().map(|slot| post_plan.slots.stage(slot)),
+            );
         }
         report.post_effect_order = post_plan.order;
         report.profiler_stream_id = self.profiler_stream_id;
@@ -3381,7 +3430,9 @@ impl Renderer {
             }
         }
         self.resources.brdf_lut_ready |= effects.brdf_lut_ready;
-        if let Some(tag) = effects.indirect_frame_sky { self.resources.indirect_frame_sky = Some(tag); }
+        if let Some(tag) = effects.indirect_frame_sky {
+            self.resources.indirect_frame_sky = Some(tag);
+        }
         if let Some((slot, sky)) = effects.captured_probe {
             self.realtime_probe_sky[slot] = Some(sky);
         }

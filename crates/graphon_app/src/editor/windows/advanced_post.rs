@@ -50,10 +50,17 @@ fn slider<T: egui::emath::Numeric>(
 fn kuwahara_ui(ui: &mut egui::Ui, p: &mut graphon_render::KuwaharaSettings) -> bool {
     ui.collapsing("Kuwahara", |ui| {
         let mut edited = ui.checkbox(&mut p.enabled, "Живописный фильтр").changed();
-        edited |= slider(ui, &mut p.radius, 1..=graphon_render::KuwaharaSettings::MAX_RADIUS, "Радиус, пикс.");
+        edited |= slider(
+            ui,
+            &mut p.radius,
+            1..=graphon_render::KuwaharaSettings::MAX_RADIUS,
+            "Радиус, пикс.",
+        );
         edited |= slider(ui, &mut p.strength, 0.0..=1.0, "Сила фильтра");
         edited
-    }).body_returned.unwrap_or(false)
+    })
+    .body_returned
+    .unwrap_or(false)
 }
 
 fn motion_ui(ui: &mut egui::Ui, p: &mut graphon_render::MotionBlurSettings) -> bool {

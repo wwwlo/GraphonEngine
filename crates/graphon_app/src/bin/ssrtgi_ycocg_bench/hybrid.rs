@@ -1,6 +1,6 @@
 //! Offline SSRTGI integration acceptance. Runs normal renderer stages; readbacks
 //! and fallback toggles are explicit diagnostics, never enabled by editor use.
-use super::{Renderer, dump_texture};
+use super::{dump_texture, Renderer};
 use graphon_runtime_config::{Key, Overrides, Value};
 use std::{collections::BTreeMap, fmt::Write, fs, path::Path};
 use wgpu::{Device, Queue};

@@ -259,115 +259,138 @@ fn global_post_materials_group_by_authored_stage_and_move_only_same_stage_slots(
 }
 
 #[test]
-fn advanced_post_controls_click_in_dock_float_at_both_scales(){
-    for dock in [true,false] {for scale in [1.,2.] {
-        let mut panel=Panel::new(dock,scale);
-        // A scene may be authored for a future renderer. Inspecting its controls is not an edit.
-        panel.world.post.motion_blur.max_pixels=999.;
-        panel.click("Эффекты камеры и цвет",None);
-        panel.click("Motion Blur",None);
-        assert_eq!(panel.world.post.motion_blur.max_pixels,999.);
-        assert!(!panel.session.is_dirty());
-        panel.click("Размытие движения",None);
-        assert!(panel.world.post.motion_blur.enabled);
-        panel.click("Motion Blur",None);
-        panel.click("Bokeh DoF",None);
-        panel.click("Физическая диафрагма",None);
-        assert!(panel.world.post.bokeh_dof.enabled);
-        panel.reveal("Сенсор, мм",None);
-        panel.click("Bokeh DoF",None);
-        panel.click("Local Exposure",None);
-        panel.reveal("Предел, EV",None);
-        panel.click("Local Exposure",None);
-        panel.click("3D Color LUT",None);
-        panel.click("Применять 3D LUT",None);
-        panel.reveal("Выбрать .cube…",None);
-        assert!(panel.world.post.lut3d.enabled && panel.session.is_dirty());
-    }}
-}
-
-#[test]
-fn advanced_post_one_undo_per_drag_never_merges_keyboard_or_separate_gestures(){
-    let mut panel=Panel::new(true,1.);
-    let original=panel.world.advanced_post_state();
-    for (angle,gesture) in [(25.,Some(1)),(40.,Some(1)),(55.,Some(2)),(60.,None),(65.,None)] {
-        let mut next=panel.world.advanced_post_state();
-        next.motion_blur.shutter_angle=angle;
-        panel.session.edit_advanced_post(&mut panel.world,next,gesture);
-    }
-    assert_eq!(panel.session.undo.len(),4);
-    for angle in [60.,55.,40.,original.motion_blur.shutter_angle] {
-        panel.session.undo(&mut panel.world);
-        assert_eq!(panel.world.post.motion_blur.shutter_angle,angle);
-    }
-    for angle in [40.,55.,60.,65.] {
-        panel.session.redo(&mut panel.world);
-        assert_eq!(panel.world.post.motion_blur.shutter_angle,angle);
-    }
-}
-
-#[test]
-fn lens_post_controls_visible_clickable_and_undoable_in_dock_float_at_both_scales(){
-    for dock in [true,false] {for scale in [1.,2.] {
-        let mut panel=Panel::new(dock,scale);
-        panel.click("Эффекты камеры и цвет",None);
-        panel.click("Lens Dirt",None);
-        for (play,preview) in [(true,false),(false,true)] {
-            panel.world.playing=play;
-            panel.session.sequence_editor.preview=preview;
-            panel.click("Грязь на линзе",None);
-            assert!(!panel.world.post.lens_dirt.enabled && !panel.session.is_dirty());
+fn advanced_post_controls_click_in_dock_float_at_both_scales() {
+    for dock in [true, false] {
+        for scale in [1., 2.] {
+            let mut panel = Panel::new(dock, scale);
+            // A scene may be authored for a future renderer. Inspecting its controls is not an edit.
+            panel.world.post.motion_blur.max_pixels = 999.;
+            panel.click("Эффекты камеры и цвет", None);
+            panel.click("Motion Blur", None);
+            assert_eq!(panel.world.post.motion_blur.max_pixels, 999.);
+            assert!(!panel.session.is_dirty());
+            panel.click("Размытие движения", None);
+            assert!(panel.world.post.motion_blur.enabled);
+            panel.click("Motion Blur", None);
+            panel.click("Bokeh DoF", None);
+            panel.click("Физическая диафрагма", None);
+            assert!(panel.world.post.bokeh_dof.enabled);
+            panel.reveal("Сенсор, мм", None);
+            panel.click("Bokeh DoF", None);
+            panel.click("Local Exposure", None);
+            panel.reveal("Предел, EV", None);
+            panel.click("Local Exposure", None);
+            panel.click("3D Color LUT", None);
+            panel.click("Применять 3D LUT", None);
+            panel.reveal("Выбрать .cube…", None);
+            assert!(panel.world.post.lut3d.enabled && panel.session.is_dirty());
         }
-        panel.world.playing=false;
-        panel.session.sequence_editor.preview=false;
-        panel.click("Грязь на линзе",None);
-        panel.reveal("Выбрать маску…",None);
-        assert!(panel.world.post.lens_dirt.enabled);
-        panel.click("Lens Dirt",None);
-        panel.click("Lens Distortion",None);
-        panel.click("Искажение объектива",None);
-        panel.reveal("Автокадрирование",None);
-        assert!(panel.world.post.lens_distortion.enabled);
-        panel.click("Lens Distortion",None);
-        panel.click("Anamorphic Streaks",None);
-        panel.click("Анаморфные лучи",None);
-        panel.reveal("Угол, °",None);
-        assert!(panel.world.post.anamorphic_streaks.enabled);
-        panel.click("Anamorphic Streaks",None);
-        panel.click("Sharpen / Deblur",None);
-        panel.click("Deblur",None);
-        panel.reveal("Порог шума",None);
-        assert_eq!(panel.world.post.sharpen_deblur.mode,graphon_render::SharpenDeblurMode::Deblur);
+    }
+}
+
+#[test]
+fn advanced_post_one_undo_per_drag_never_merges_keyboard_or_separate_gestures() {
+    let mut panel = Panel::new(true, 1.);
+    let original = panel.world.advanced_post_state();
+    for (angle, gesture) in [
+        (25., Some(1)),
+        (40., Some(1)),
+        (55., Some(2)),
+        (60., None),
+        (65., None),
+    ] {
+        let mut next = panel.world.advanced_post_state();
+        next.motion_blur.shutter_angle = angle;
+        panel
+            .session
+            .edit_advanced_post(&mut panel.world, next, gesture);
+    }
+    assert_eq!(panel.session.undo.len(), 4);
+    for angle in [60., 55., 40., original.motion_blur.shutter_angle] {
         panel.session.undo(&mut panel.world);
-        assert_eq!(panel.world.post.sharpen_deblur.mode,graphon_render::SharpenDeblurMode::Legacy);
+        assert_eq!(panel.world.post.motion_blur.shutter_angle, angle);
+    }
+    for angle in [40., 55., 60., 65.] {
         panel.session.redo(&mut panel.world);
-        assert_eq!(panel.world.post.sharpen_deblur.mode,graphon_render::SharpenDeblurMode::Deblur);
-    }}
+        assert_eq!(panel.world.post.motion_blur.shutter_angle, angle);
+    }
+}
+
+#[test]
+fn lens_post_controls_visible_clickable_and_undoable_in_dock_float_at_both_scales() {
+    for dock in [true, false] {
+        for scale in [1., 2.] {
+            let mut panel = Panel::new(dock, scale);
+            panel.click("Эффекты камеры и цвет", None);
+            panel.click("Lens Dirt", None);
+            for (play, preview) in [(true, false), (false, true)] {
+                panel.world.playing = play;
+                panel.session.sequence_editor.preview = preview;
+                panel.click("Грязь на линзе", None);
+                assert!(!panel.world.post.lens_dirt.enabled && !panel.session.is_dirty());
+            }
+            panel.world.playing = false;
+            panel.session.sequence_editor.preview = false;
+            panel.click("Грязь на линзе", None);
+            panel.reveal("Выбрать маску…", None);
+            assert!(panel.world.post.lens_dirt.enabled);
+            panel.click("Lens Dirt", None);
+            panel.click("Lens Distortion", None);
+            panel.click("Искажение объектива", None);
+            panel.reveal("Автокадрирование", None);
+            assert!(panel.world.post.lens_distortion.enabled);
+            panel.click("Lens Distortion", None);
+            panel.click("Anamorphic Streaks", None);
+            panel.click("Анаморфные лучи", None);
+            panel.reveal("Угол, °", None);
+            assert!(panel.world.post.anamorphic_streaks.enabled);
+            panel.click("Anamorphic Streaks", None);
+            panel.click("Sharpen / Deblur", None);
+            panel.click("Deblur", None);
+            panel.reveal("Порог шума", None);
+            assert_eq!(
+                panel.world.post.sharpen_deblur.mode,
+                graphon_render::SharpenDeblurMode::Deblur
+            );
+            panel.session.undo(&mut panel.world);
+            assert_eq!(
+                panel.world.post.sharpen_deblur.mode,
+                graphon_render::SharpenDeblurMode::Legacy
+            );
+            panel.session.redo(&mut panel.world);
+            assert_eq!(
+                panel.world.post.sharpen_deblur.mode,
+                graphon_render::SharpenDeblurMode::Deblur
+            );
+        }
+    }
 }
 
 #[test]
 fn kuwahara_controls_scroll_click_and_undo_in_dock_float_at_both_scales() {
-    for dock in [true, false] { for scale in [1., 2.] {
-        let mut panel=Panel::new(dock, scale);
-        panel.click("Эффекты камеры и цвет",None);
-        panel.click("Kuwahara",None);
-        for (play,preview) in [(true,false),(false,true)] {
-            panel.world.playing=play;
-            panel.session.sequence_editor.preview=preview;
-            panel.click("Живописный фильтр",None);
-            assert!(!panel.world.post.kuwahara.enabled && !panel.session.is_dirty());
+    for dock in [true, false] {
+        for scale in [1., 2.] {
+            let mut panel = Panel::new(dock, scale);
+            panel.click("Эффекты камеры и цвет", None);
+            panel.click("Kuwahara", None);
+            for (play, preview) in [(true, false), (false, true)] {
+                panel.world.playing = play;
+                panel.session.sequence_editor.preview = preview;
+                panel.click("Живописный фильтр", None);
+                assert!(!panel.world.post.kuwahara.enabled && !panel.session.is_dirty());
+            }
+            panel.world.playing = false;
+            panel.session.sequence_editor.preview = false;
+            panel.click("Живописный фильтр", None);
+            panel.reveal("Радиус, пикс.", None);
+            panel.reveal("Сила фильтра", None);
+            assert!(panel.world.post.kuwahara.enabled && panel.session.is_dirty());
+            panel.session.undo(&mut panel.world);
+            assert!(!panel.world.post.kuwahara.enabled);
+            panel.session.redo(&mut panel.world);
+            assert!(panel.world.post.kuwahara.enabled);
         }
-        panel.world.playing=false;
-        panel.session.sequence_editor.preview=false;
-        panel.click("Живописный фильтр",None);
-        panel.reveal("Радиус, пикс.",None);
-        panel.reveal("Сила фильтра",None);
-        assert!(panel.world.post.kuwahara.enabled && panel.session.is_dirty());
-        panel.session.undo(&mut panel.world);
-        assert!(!panel.world.post.kuwahara.enabled);
-        panel.session.redo(&mut panel.world);
-        assert!(panel.world.post.kuwahara.enabled);
-    }}
+    }
 }
 
 #[test]
@@ -379,22 +402,43 @@ fn sortable_hdr_pointer_commits_once_on_drop_in_dock_float_at_both_scales() {
             // Drag from and to the interior of the actual clip. Near a scroll
             // edge egui_dnd intentionally scrolls the target out from underneath
             // the pointer, so fixed pre-drag coordinates no longer name that row.
-            let (start,target)=crate::post_stage_ui::pointer_tests::points("Цепочка Post Graph","Bloom: выборка HDR",1,true,|events|p.frame_with_margin(events,32.));
+            let (start, target) = crate::post_stage_ui::pointer_tests::points(
+                "Цепочка Post Graph",
+                "Bloom: выборка HDR",
+                1,
+                true,
+                |events| p.frame_with_margin(events, 32.),
+            );
             let button = |pos, pressed| Event::PointerButton {
-                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
             };
             p.frame(vec![Event::PointerMoved(start)]);
             p.frame(vec![button(start, true)]);
             let mut observed = vec![];
             for i in 1..=12 {
                 let pos = start.lerp(target, i as f32 / 12.);
-                let labels=p.frame(vec![Event::PointerMoved(pos)]);
-                let bloom_y = labels.iter().find(|(t,_)| t=="Bloom: выборка HDR").map(|(_,r)|r.center().y);
+                let labels = p.frame(vec![Event::PointerMoved(pos)]);
+                let bloom_y = labels
+                    .iter()
+                    .find(|(t, _)| t == "Bloom: выборка HDR")
+                    .map(|(_, r)| r.center().y);
                 observed.push((pos, bloom_y));
-                assert_eq!(p.world.post.order, PostEffectOrder::default(), "preview is not an edit");
+                assert_eq!(
+                    p.world.post.order,
+                    PostEffectOrder::default(),
+                    "preview is not an edit"
+                );
             }
             p.frame(vec![button(target, false)]);
-            assert_eq!(p.world.post.order.effects()[2], PostEffect::ShaderGraphs, "dock={dock} scale={scale}, order={:?}, pointer / Bloom center y: {observed:?}", p.world.post.order);
+            assert_eq!(
+                p.world.post.order.effects()[2],
+                PostEffect::ShaderGraphs,
+                "dock={dock} scale={scale}, order={:?}, pointer / Bloom center y: {observed:?}",
+                p.world.post.order
+            );
             assert_eq!(p.session.undo.len(), 1);
             let after = p.world.post.order;
             p.session.undo(&mut p.world);
@@ -410,37 +454,69 @@ fn sortable_hdr_rejects_outside_escape_and_modal_during_drag() {
     use crate::post_stage_ui::pointer_tests::button;
     let mut p = Panel::new(false, 1.);
     p.click("Порядок HDR-эффектов", None);
-    for mode in ["outside", "escape", "modal", "preview", "play", "replace", "stale"] {
-        let (start,target)=crate::post_stage_ui::pointer_tests::points("Цепочка Post Graph","Bloom: выборка HDR",1,true,|events|p.frame(events));
+    for mode in [
+        "outside", "escape", "modal", "preview", "play", "replace", "stale",
+    ] {
+        let (start, target) = crate::post_stage_ui::pointer_tests::points(
+            "Цепочка Post Graph",
+            "Bloom: выборка HDR",
+            1,
+            true,
+            |events| p.frame(events),
+        );
         p.frame(vec![Event::PointerMoved(start)]);
         p.frame(vec![button(start, true)]);
         p.frame(vec![Event::PointerMoved(start + egui::vec2(0., 2.))]);
         p.frame(vec![Event::PointerMoved(target)]);
         let mut dest = target;
         match mode {
-            "outside" => { dest = egui::pos2(760., 400.); p.frame(vec![Event::PointerMoved(dest)]); }
-            "escape" => { p.frame(vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]); }
-            "modal" => { p.session.pending_guard = Some(crate::editor::PendingGuard { action: crate::editor::GuardAction::Quit }); }
-            "preview" => { p.session.sequence_editor.preview = true; }
-            "play" => { p.world.playing = true; }
+            "outside" => {
+                dest = egui::pos2(760., 400.);
+                p.frame(vec![Event::PointerMoved(dest)]);
+            }
+            "escape" => {
+                p.frame(vec![Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            "modal" => {
+                p.session.pending_guard = Some(crate::editor::PendingGuard {
+                    action: crate::editor::GuardAction::Quit,
+                });
+            }
+            "preview" => {
+                p.session.sequence_editor.preview = true;
+            }
+            "play" => {
+                p.world.playing = true;
+            }
             "replace" => {
                 let fresh = SceneData::empty();
                 p.world = World::from_scene(&fresh);
-                p.session.reset_scenes("post-order-test.ges".into(), &fresh, &p.world);
+                p.session
+                    .reset_scenes("post-order-test.ges".into(), &fresh, &p.world);
             }
-            "stale" => { p.world.post.order.move_by(0,1); }
+            "stale" => {
+                p.world.post.order.move_by(0, 1);
+            }
             _ => unreachable!(),
         }
         p.frame(vec![]);
         p.frame(vec![button(dest, false)]);
         let mut expected = PostEffectOrder::default();
-        if mode == "stale" { expected.move_by(0,1); }
+        if mode == "stale" {
+            expected.move_by(0, 1);
+        }
         assert_eq!(p.world.post.order, expected, "{mode}");
-        p.world.post.order=PostEffectOrder::default();
+        p.world.post.order = PostEffectOrder::default();
         assert!(p.session.undo.is_empty(), "{mode}");
-        p.session.pending_guard=None;
-        p.session.sequence_editor.preview=false;
-        p.world.playing=false;
+        p.session.pending_guard = None;
+        p.session.sequence_editor.preview = false;
+        p.world.playing = false;
     }
 }
 
@@ -450,30 +526,68 @@ fn sortable_global_persists_stage_order_and_separates_each_drop_in_history() {
     use graphon_render::shader_graph::{PostStage, SgKind, SgParamValue};
     let mut p = Panel::new(true, 1.);
     for (id, name, stage) in [
-        (11,"HDR A",PostStage::HdrStack),(12,"Temporal",PostStage::BeforeTaa),
-        (13,"HDR B",PostStage::HdrStack),(14,"HDR C",PostStage::HdrStack),
+        (11, "HDR A", PostStage::HdrStack),
+        (12, "Temporal", PostStage::BeforeTaa),
+        (13, "HDR B", PostStage::HdrStack),
+        (14, "HDR C", PostStage::HdrStack),
     ] {
-        let mut g=graphon_render::ShaderGraph::code_shell(SgKind::Post);
-        g.name=name.into(); g.post_stage=stage;
-        p.world.shader_graphs.insert(id,g);
-        p.world.shader_graph_paths.insert(id,format!("qa/{id}.gsg"));
+        let mut g = graphon_render::ShaderGraph::code_shell(SgKind::Post);
+        g.name = name.into();
+        g.post_stage = stage;
+        p.world.shader_graphs.insert(id, g);
+        p.world
+            .shader_graph_paths
+            .insert(id, format!("qa/{id}.gsg"));
         p.world.post_graph_uids.push(id);
     }
-    p.world.post_sg_params.insert(11,[("gain".into(),SgParamValue::Scalar(0.7))].into_iter().collect());
-    p.session.active_scene_mut().source.post_graphs=["assets/qa/11.gsg","assets/qa/missing.gsg","assets/qa/12.gsg","assets/qa/13.gsg","assets/qa/14.gsg"].map(String::from).to_vec();
-    p.click("Глобальные пост-материалы",None);
-    let (from,to)=crate::post_stage_ui::pointer_tests::points("HDR A","HDR C",1,true,|events|p.frame(events));
-    drag(from,to,|events|p.frame(events));
-    assert_eq!(p.world.post_graph_uids,[13,12,14,11]);
-    assert_eq!(p.session.undo.len(),1);
-    let mut saved=SceneData::empty();
-    p.session.active_scene_mut().write_post_settings(&p.world,&mut saved);
-    assert_eq!(saved.post_graphs,["assets/qa/13.gsg","assets/qa/missing.gsg","assets/qa/12.gsg","assets/qa/14.gsg","assets/qa/11.gsg"]);
-    let (from,to)=crate::post_stage_ui::pointer_tests::points("HDR A","HDR B",1,false,|events|p.frame(events));
-    drag(from,to,|events|p.frame(events));
-    assert_eq!(p.world.post_graph_uids,[11,12,13,14]);
-    assert_eq!(p.session.undo.len(),2);
+    p.world.post_sg_params.insert(
+        11,
+        [("gain".into(), SgParamValue::Scalar(0.7))]
+            .into_iter()
+            .collect(),
+    );
+    p.session.active_scene_mut().source.post_graphs = [
+        "assets/qa/11.gsg",
+        "assets/qa/missing.gsg",
+        "assets/qa/12.gsg",
+        "assets/qa/13.gsg",
+        "assets/qa/14.gsg",
+    ]
+    .map(String::from)
+    .to_vec();
+    p.click("Глобальные пост-материалы", None);
+    let (from, to) =
+        crate::post_stage_ui::pointer_tests::points("HDR A", "HDR C", 1, true, |events| {
+            p.frame(events)
+        });
+    drag(from, to, |events| p.frame(events));
+    assert_eq!(p.world.post_graph_uids, [13, 12, 14, 11]);
+    assert_eq!(p.session.undo.len(), 1);
+    let mut saved = SceneData::empty();
+    p.session
+        .active_scene_mut()
+        .write_post_settings(&p.world, &mut saved);
+    assert_eq!(
+        saved.post_graphs,
+        [
+            "assets/qa/13.gsg",
+            "assets/qa/missing.gsg",
+            "assets/qa/12.gsg",
+            "assets/qa/14.gsg",
+            "assets/qa/11.gsg"
+        ]
+    );
+    let (from, to) =
+        crate::post_stage_ui::pointer_tests::points("HDR A", "HDR B", 1, false, |events| {
+            p.frame(events)
+        });
+    drag(from, to, |events| p.frame(events));
+    assert_eq!(p.world.post_graph_uids, [11, 12, 13, 14]);
+    assert_eq!(p.session.undo.len(), 2);
     p.session.undo(&mut p.world);
-    assert_eq!(p.world.post_graph_uids,[13,12,14,11]);
-    assert_eq!(p.world.post_sg_params[&11]["gain"],SgParamValue::Scalar(0.7));
+    assert_eq!(p.world.post_graph_uids, [13, 12, 14, 11]);
+    assert_eq!(
+        p.world.post_sg_params[&11]["gain"],
+        SgParamValue::Scalar(0.7)
+    );
 }

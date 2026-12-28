@@ -183,7 +183,10 @@ impl BackgroundExecutor {
     /// Unlike waking from inside the task, this notification cannot race ahead
     /// of its result. Replaced queued tasks need no wakeup.
     pub fn try_submit_latest_notifying<F, T>(
-        &self, key: TaskKey, work: F, after_publish: impl FnOnce() + Send + 'static,
+        &self,
+        key: TaskKey,
+        work: F,
+        after_publish: impl FnOnce() + Send + 'static,
     ) -> Result<TaskId, SubmitError>
     where
         F: FnOnce(CancelToken) -> T + Send + 'static,
@@ -192,8 +195,13 @@ impl BackgroundExecutor {
         self.submit(key, work, true, Some(Box::new(after_publish)))
     }
 
-    fn submit<F, T>(&self, key: TaskKey, work: F, replace: bool,
-        after_publish: Option<Box<dyn FnOnce() + Send>>) -> Result<TaskId, SubmitError>
+    fn submit<F, T>(
+        &self,
+        key: TaskKey,
+        work: F,
+        replace: bool,
+        after_publish: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Result<TaskId, SubmitError>
     where
         F: FnOnce(CancelToken) -> T + Send + 'static,
         T: Any + Send,
@@ -358,7 +366,9 @@ fn worker_loop(shared: Arc<Shared>, result_tx: mpsc::Sender<(TaskId, TaskKey, Ta
             return;
         }
         if !task.cancel.is_cancelled() {
-            if let Some(notify) = task.after_publish { notify(); }
+            if let Some(notify) = task.after_publish {
+                notify();
+            }
         }
     }
 }

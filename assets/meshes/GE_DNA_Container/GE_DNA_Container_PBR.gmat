@@ -1,0 +1,10 @@
+version: 2
+name: GE_DNA_Container_PBR
+texture:
+  path: meshes/GE_DNA_Container/GE_DNA_Container_BaseColor.png
+texture_normal:
+  path: meshes/GE_DNA_Container/GE_DNA_Container_Normal.png
+texture_mr:
+  path: meshes/GE_DNA_Container/GE_DNA_Container_MetalRough.png
+roughness: 1.0
+metalness: 1.0

@@ -86,22 +86,37 @@ pub(crate) fn requested(s: &RenderSnapshot) -> bool {
 impl Renderer {
     /// Diagnostic only: a counter and a command may be copied after the GI pass.
     /// No map, wait or GPU-to-CPU feedback is part of ordinary rendering.
-    pub fn ssrtgi_miss_queue_debug_buffers(&self)->Option<(&wgpu::Buffer,&wgpu::Buffer)>{
+    pub fn ssrtgi_miss_queue_debug_buffers(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer)> {
         self.resources.ssrtgi_miss_queue.debug_buffers()
     }
-    pub fn ssrtgi_miss_queue_status(&self)->&crate::resources::ssrtgi_miss_queue::SsrtgiMissQueueStatus{
+    pub fn ssrtgi_miss_queue_status(
+        &self,
+    ) -> &crate::resources::ssrtgi_miss_queue::SsrtgiMissQueueStatus {
         &self.resources.ssrtgi_miss_queue.status
     }
-    pub(super) fn prepare_ssrtgi_miss_queue(&mut self,d:&Device,s:&RenderSnapshot){
-        let r=&mut self.resources;
-        let enabled=graphon_runtime_config::Key::SsrtgiMissQueue.enabled();
-        let eligible=s.ssrtgi_rgb_active() && s.debug_view.scene_view()==crate::DebugView::Final
-            && graphon_runtime_config::Key::SsrtgiAudit.text().as_ref()=="off";
-        let inputs=r.ssrtgi_hybrid.ready().filter(|_|eligible).map(|p|crate::resources::ssrtgi_miss_queue::Inputs{
-            frame:&r.bgl_frame,screen:&r.bgl_gi_trace,compute_frame:&r.bgl_frame_compute,geometry:p.layout,
-            cache:p.cache,ambient:p.ambient.is_some()
+    pub(super) fn prepare_ssrtgi_miss_queue(&mut self, d: &Device, s: &RenderSnapshot) {
+        let r = &mut self.resources;
+        let enabled = graphon_runtime_config::Key::SsrtgiMissQueue.enabled();
+        let eligible = s.ssrtgi_rgb_active()
+            && s.debug_view.scene_view() == crate::DebugView::Final
+            && graphon_runtime_config::Key::SsrtgiAudit.text().as_ref() == "off";
+        let inputs = r.ssrtgi_hybrid.ready().filter(|_| eligible).map(|p| {
+            crate::resources::ssrtgi_miss_queue::Inputs {
+                frame: &r.bgl_frame,
+                screen: &r.bgl_gi_trace,
+                compute_frame: &r.bgl_frame_compute,
+                geometry: p.layout,
+                cache: p.cache,
+                ambient: p.ambient.is_some(),
+            }
         });
-        r.ssrtgi_miss_queue.prepare(d,enabled,inputs,r.rt.gi_tex.size(),s.ssrtgi.sanitized().rays_per_texel);
+        r.ssrtgi_miss_queue.prepare(
+            d,
+            enabled,
+            inputs,
+            r.rt.gi_tex.size(),
+            s.ssrtgi.sanitized().rays_per_texel,
+        );
     }
 
     pub fn ssrtgi_hybrid_status(&self) -> &SsrtgiHybridStatus {
@@ -145,12 +160,14 @@ impl Renderer {
         // Explicit standalone contexts retain their requested geometry. Share an explicit
         // ExactTerrain arena, but never let a diagnostic ProxyReference enter production GI.
         if self.hybrid_scene.enabled() {
-            self.hybrid_scene.proxy_key(s,Some(proxy_key));
-            self.hybrid_scene.prepare(d,s,proxy_key,&self.terrain_sdf,None);
+            self.hybrid_scene.proxy_key(s, Some(proxy_key));
+            self.hybrid_scene
+                .prepare(d, s, proxy_key, &self.terrain_sdf, None);
         }
         if self.ssrtgi_provider.enabled() {
-            self.ssrtgi_provider.proxy_key(s,Some(proxy_key));
-            self.ssrtgi_provider.prepare(d,s,proxy_key,&self.terrain_sdf,Some(uploads));
+            self.ssrtgi_provider.proxy_key(s, Some(proxy_key));
+            self.ssrtgi_provider
+                .prepare(d, s, proxy_key, &self.terrain_sdf, Some(uploads));
         }
         borrowed
     }

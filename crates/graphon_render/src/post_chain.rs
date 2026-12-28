@@ -265,11 +265,20 @@ pub(crate) fn prepare_pre_taa_signature(
     skips: &[Option<&'static str>],
 ) -> u64 {
     use std::hash::{Hash, Hasher};
-    if snapshot.local_post.graph_weights.iter().enumerate().take(snapshot.post_graphs.len()).any(|(i, _)| {
-        let w = snapshot.local_post.graph_weight(i);
-        w > 0.0 && w < 1.0
-    }) && resources.local_graph_mix.is_none() {
-        resources.local_graph_mix = Some(crate::passes::post::LocalGraphMix::new(device, resources));
+    if snapshot
+        .local_post
+        .graph_weights
+        .iter()
+        .enumerate()
+        .take(snapshot.post_graphs.len())
+        .any(|(i, _)| {
+            let w = snapshot.local_post.graph_weight(i);
+            w > 0.0 && w < 1.0
+        })
+        && resources.local_graph_mix.is_none()
+    {
+        resources.local_graph_mix =
+            Some(crate::passes::post::LocalGraphMix::new(device, resources));
     }
     if snapshot.post_graphs.is_empty()
         || snapshot.debug_view != crate::DebugView::Final
@@ -290,8 +299,11 @@ pub(crate) fn prepare_pre_taa_signature(
         .iter()
         .take(crate::resources::SG_POST_PARAM_PAGES)
         .enumerate()
-        .filter(|(i,fg)| snapshot.local_post.graph_weight(*i) > 0.0 && stage_of(fg) == crate::shader_graph::PostStage::BeforeTaa)
-        .map(|(_,fg)| fg)
+        .filter(|(i, fg)| {
+            snapshot.local_post.graph_weight(*i) > 0.0
+                && stage_of(fg) == crate::shader_graph::PostStage::BeforeTaa
+        })
+        .map(|(_, fg)| fg)
     {
         resources.ensure_surface_variants(
             device,
@@ -391,7 +403,9 @@ impl PostFramePlan {
                 .take(crate::resources::SG_POST_PARAM_PAGES)
                 .enumerate()
             {
-                if snapshot.local_post.graph_weight(page) == 0.0 { continue; }
+                if snapshot.local_post.graph_weight(page) == 0.0 {
+                    continue;
+                }
                 let Some(v) = valid_variant(resources, fg) else {
                     continue;
                 };
@@ -406,7 +420,9 @@ impl PostFramePlan {
         let ordered = |names: &[&str]| {
             let mut last = None;
             names.iter().all(|&name| {
-                let current = stages.iter().zip(skips)
+                let current = stages
+                    .iter()
+                    .zip(skips)
                     .position(|(stage, skip)| stage.name == name && skip.is_none());
                 let valid = current.is_some_and(|i| last.is_none_or(|previous| previous < i));
                 last = current;
@@ -416,7 +432,13 @@ impl PostFramePlan {
         let smaa_valid = snapshot.post.smaa_threshold != 0.
             && snapshot.debug_view.transparency_producers().is_none()
             && resources.smaa_weights_group().is_some()
-            && ordered(&["post_composite", "smaa_edge", "smaa_weights", "smaa_blend", "cas_sharpen"]);
+            && ordered(&[
+                "post_composite",
+                "smaa_edge",
+                "smaa_weights",
+                "smaa_blend",
+                "cas_sharpen",
+            ]);
         let bypass_cas = if snapshot.debug_view != crate::DebugView::Final {
             Some(false) // diagnostic stages have their own production/clear contracts
         } else {
@@ -424,15 +446,24 @@ impl PostFramePlan {
                 .then(|| !ordered(&["post_composite", "cas_sharpen", "blit_to_swapchain"]))
         };
         let advanced = &resources.advanced_post;
-        let dof = stage_runs("dof") && if snapshot.post.bokeh_dof.enabled {
-            advanced.bokeh.is_some()
-        } else {
-            snapshot.post.dof_max_coc > 0.0
-        };
+        let dof = stage_runs("dof")
+            && if snapshot.post.bokeh_dof.enabled {
+                advanced.bokeh.is_some()
+            } else {
+                snapshot.post.dof_max_coc > 0.0
+            };
         let order = slots.effective_order(stages, snapshot.post.order);
-        let start = if advanced.motion_valid { HdrColor::A } else { HdrColor::Resolved };
+        let start = if advanced.motion_valid {
+            HdrColor::A
+        } else {
+            HdrColor::Resolved
+        };
         let (inputs, local_input) = Self::routes_from(start, order, graphs.len(), dof);
-        let final_color = if advanced.local.is_some() { local_input.next() } else { local_input };
+        let final_color = if advanced.local.is_some() {
+            local_input.next()
+        } else {
+            local_input
+        };
         Self {
             slots,
             graphs,
@@ -453,7 +484,12 @@ impl PostFramePlan {
         Self::routes_from(HdrColor::Resolved, order, graph_count, dof)
     }
 
-    fn routes_from(mut current: HdrColor, order: PostEffectOrder, graph_count: usize, dof: bool) -> ([HdrColor; 5], HdrColor) {
+    fn routes_from(
+        mut current: HdrColor,
+        order: PostEffectOrder,
+        graph_count: usize,
+        dof: bool,
+    ) -> ([HdrColor; 5], HdrColor) {
         let mut inputs = [current; 5];
         for effect in order.0 {
             inputs[effect as usize] = current;
@@ -606,12 +642,21 @@ mod tests {
                     }
                     // Start after an optional Motion Blur writer and end with the optional
                     // Local Exposure writer. A/B must never alias temporal history or source.
-                    let (motion_inputs, last) = PostFramePlan::routes_from(HdrColor::A, order, graph_count, dof);
+                    let (motion_inputs, last) =
+                        PostFramePlan::routes_from(HdrColor::A, order, graph_count, dof);
                     for i in 0..=5 {
-                        let writes = 1 + usize::from(graph_position < i) * graph_count
+                        let writes = 1
+                            + usize::from(graph_position < i) * graph_count
                             + usize::from(dof && dof_position < i);
-                        let expected = if writes % 2 == 1 { HdrColor::A } else { HdrColor::B };
-                        assert_eq!(order.0.get(i).map_or(last, |e| motion_inputs[*e as usize]), expected);
+                        let expected = if writes % 2 == 1 {
+                            HdrColor::A
+                        } else {
+                            HdrColor::B
+                        };
+                        assert_eq!(
+                            order.0.get(i).map_or(last, |e| motion_inputs[*e as usize]),
+                            expected
+                        );
                     }
                     assert_ne!(last, last.next());
                     tested += 1;
@@ -651,7 +696,10 @@ mod tests {
         use crate::resources::*;
         let first_compute = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES;
         let last_camera = MAX_GRAPH_DRAWS + 16 + 15;
-        assert!(last_camera < first_compute, "last camera uniform overlaps compute");
+        assert!(
+            last_camera < first_compute,
+            "last camera uniform overlaps compute"
+        );
     }
 
     #[test]

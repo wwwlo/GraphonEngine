@@ -7,7 +7,7 @@ pub(crate) const FRAME_IBL_ENABLE_OFFSET: u64 = 812;
 /// Frame.gi_accum.y; validated against Naga layout in ambient_cube tests.
 pub(crate) const FRAME_GI_RESET_OFFSET: u64 = 820;
 /// Frame.shadows.z: reset WebRay history when typed terrain is atomically (un)published.
-pub(crate) const FRAME_PT_RESET_OFFSET:u64=776;
+pub(crate) const FRAME_PT_RESET_OFFSET: u64 = 776;
 pub(crate) const FRAME_DITHER_UNIFORM_SIZE: u64 =
     FRAME_BASE_UNIFORM_SIZE + 16 + (super::blue_noise::BLUE_NOISE_TILE.pow(2) as u64);
 /// Frame.ssrtgi_filter.w is the last scalar; effective legacy GI cache flags.
@@ -20,11 +20,17 @@ pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;
 /// exactly the original 32 records. Its 2048-byte offset is 256-byte aligned.
 pub(crate) const CLOUD_PROJECTION_BINDING: u32 = 6;
 pub(crate) const CLOUD_PROJECTION_BYTES: u64 = 16;
+// Beyond native material slots. The offset is aligned even on a 256-byte UBO backend.
+pub(crate) const CELESTIAL_BINDING: u32 = 96;
+pub(crate) const CELESTIAL_OFFSET: u64 = LIGHTS_UNIFORM_SIZE + UNIFORM_SLOT_BYTES;
+pub(crate) const CELESTIAL_BYTES: u64 = (crate::celestial::SKY_OPTICS_ROWS * 16) as u64;
 /// Параметры пост-стека (Beautify-каталог): 17 × vec4 (PostParams в
 /// shaders/common.wgsl, сборка — build_post_params в stage.rs).
 pub const POST_PARAMS_SIZE: u64 = 272;
 /// Sixteen legacy sphere records, followed by typed local medium records.
-pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32 + super::fog_media::MAX_MEDIA * super::fog_media::RECORD_FLOATS * 4) as u64;
+pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32
+    + super::fog_media::MAX_MEDIA * super::fog_media::RECORD_FLOATS * 4)
+    as u64;
 /// info, wind, profile, domain, 8 Gaussian layers, sky and scattering (vec4 each).
 pub const FOG_PARAMS_UNIFORM_SIZE: u64 = ((6 + crate::snapshot::MAX_FOG_BANDS) * 16) as u64;
 /// Шаг слота динамического uniform-биндинга, байт: дефолт
@@ -203,8 +209,7 @@ pub const SG_POST_PARAM_PAGES: usize = MAX_POST_STACK_ENTRIES * 3;
 pub const MAX_SG_COMPUTE_STACK: usize = 8;
 /// База страниц параметров теневых SG-бакетов (per-графный срез альфы в
 /// тенях): за surface/glass-слотами, пост-цепочкой и compute-стеком.
-pub const SG_SHADOW_PARAM_BASE: usize =
-    SG_SKY_PARAM_PAGE + 1;
+pub const SG_SHADOW_PARAM_BASE: usize = SG_SKY_PARAM_PAGE + 1;
 /// Particle-страницы: по одной на систему, после теневого региона.
 pub const SG_PARTICLE_PARAM_BASE: usize = SG_SHADOW_PARAM_BASE + MAX_SHADOW_GRAPH_DRAWS;
 /// Страницы MaterialPass — после particle-страниц.

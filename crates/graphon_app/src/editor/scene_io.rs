@@ -46,7 +46,8 @@ impl EditorSession {
         } else {
             SceneData::from_world(world)
         };
-        self.active_scene_mut().write_post_settings(world, &mut scene);
+        self.active_scene_mut()
+            .write_post_settings(world, &mut scene);
         let (obj_count, light_count) = (scene.objects.len(), scene.lights.len());
         match scene.save_ges(path, Some(&world.assets)) {
             Ok(()) => {
@@ -791,26 +792,39 @@ mod tests {
     #[test]
     fn post_order_isolated_across_ctrl_s_save_as_and_additive_tabs() {
         use graphon_render::snapshot::{PostEffect, PostEffectOrder};
-        let custom = PostEffectOrder::from_effects([PostEffect::Exposure, PostEffect::DepthOfField]);
+        let custom =
+            PostEffectOrder::from_effects([PostEffect::Exposure, PostEffect::DepthOfField]);
         let edited = PostEffectOrder::from_effects([PostEffect::LensFlares, PostEffect::Bloom]);
-        let temp = std::env::temp_dir().join(format!("graphon-post-order-{}", crate::scene::new_scene_id()));
+        let temp = std::env::temp_dir().join(format!(
+            "graphon-post-order-{}",
+            crate::scene::new_scene_id()
+        ));
         std::fs::create_dir_all(&temp).unwrap();
-        let paths = ["A.ges", "B.ges", "B-copy.ges"].map(|p| temp.join(p).to_str().unwrap().to_owned());
+        let paths =
+            ["A.ges", "B.ges", "B-copy.ges"].map(|p| temp.join(p).to_str().unwrap().to_owned());
         let [a, b, copy] = &paths;
         let mut scene = SceneData::empty();
         scene.post_effect_order = custom;
-        scene.advanced_post.motion_blur.enabled=true; scene.advanced_post.local_exposure.strength=0.25;
+        scene.advanced_post.motion_blur.enabled = true;
+        scene.advanced_post.local_exposure.strength = 0.25;
         scene.save_ges(a, None).unwrap();
         SceneData::empty().save_ges(b, None).unwrap();
-        let read = |file: &str| SceneData::load(file, &crate::asset_ids::AssetRegistry::empty()).unwrap().post_effect_order;
+        let read = |file: &str| {
+            SceneData::load(file, &crate::asset_ids::AssetRegistry::empty())
+                .unwrap()
+                .post_effect_order
+        };
 
         let mut world = World::from_scene(&scene);
         let mut session = test_session();
         session.reset_scenes(a.to_owned(), &scene, &world);
         session.load_scene_additive(&mut world, b);
-        assert_eq!(world.post.order, custom, "additive load must not apply its settings");
-        assert!(world.post.motion_blur.enabled && world.post.local_exposure.strength==0.25);
-        world.post.local_exposure.strength=0.75;
+        assert_eq!(
+            world.post.order, custom,
+            "additive load must not apply its settings"
+        );
+        assert!(world.post.motion_blur.enabled && world.post.local_exposure.strength == 0.25);
+        world.post.local_exposure.strength = 0.75;
         let (ha, hb) = (session.active_scene, session.scenes[1].handle);
         world.post.order = edited;
         session.mark_dirty();
@@ -818,8 +832,15 @@ mod tests {
         assert_eq!(world.post.order, Default::default());
         assert!(session.save_scene_by_handle(&mut world, ha));
         assert_eq!(read(a), edited, "inactive save preserves previous edits");
-        assert_eq!(SceneData::load(a,&crate::asset_ids::AssetRegistry::empty()).unwrap().advanced_post.local_exposure.strength,0.75);
-        assert!(!world.post.motion_blur.enabled && world.post.local_exposure.strength==0.0);
+        assert_eq!(
+            SceneData::load(a, &crate::asset_ids::AssetRegistry::empty())
+                .unwrap()
+                .advanced_post
+                .local_exposure
+                .strength,
+            0.75
+        );
+        assert!(!world.post.motion_blur.enabled && world.post.local_exposure.strength == 0.0);
         session.save_scene(&world);
         assert_eq!(read(b), Default::default(), "Ctrl+S must not leak A into B");
 
@@ -830,12 +851,21 @@ mod tests {
         assert_eq!(read(b), Default::default(), "Save As left original intact");
         session.set_active_scene(&mut world, ha);
         assert_eq!(world.post.order, edited);
-        assert!(world.post.motion_blur.enabled && world.post.local_exposure.strength==0.75);
+        assert!(world.post.motion_blur.enabled && world.post.local_exposure.strength == 0.75);
         session.close_scene_now(&mut world, ha);
-        assert_eq!(world.post.order, custom, "closing active scene restores survivor");
+        assert_eq!(
+            world.post.order, custom,
+            "closing active scene restores survivor"
+        );
         session.new_scene_now(&mut world);
-        assert_eq!(world.post.order, Default::default(), "new scene resets order");
-        for file in paths { std::fs::remove_file(file).unwrap(); }
+        assert_eq!(
+            world.post.order,
+            Default::default(),
+            "new scene resets order"
+        );
+        for file in paths {
+            std::fs::remove_file(file).unwrap();
+        }
         let _ = std::fs::remove_dir(temp);
     }
 
@@ -844,26 +874,38 @@ mod tests {
         use graphon_render::shader_graph::SgParamValue;
         use graphon_render::snapshot::{PostEffect, PostEffectOrder};
         let reg = crate::asset_ids::AssetRegistry::empty();
-        let root = std::env::temp_dir().join(format!("graphon-post-refs-{}", crate::scene::new_scene_id()));
+        let root = std::env::temp_dir().join(format!(
+            "graphon-post-refs-{}",
+            crate::scene::new_scene_id()
+        ));
         std::fs::create_dir_all(&root).unwrap();
-        let paths = ["A.ges","B.ges"].map(|file| root.join(file).to_str().unwrap().to_owned());
-        let [a,b] = &paths;
-        let [red, blue, absent] = ["assets/fx/red.gsg","assets/fx/blue.gsg","assets/fx/missing.gsg"];
-        let params = |gain| std::collections::BTreeMap::from([("gain".into(), SgParamValue::Scalar(gain))]);
+        let paths = ["A.ges", "B.ges"].map(|file| root.join(file).to_str().unwrap().to_owned());
+        let [a, b] = &paths;
+        let [red, blue, absent] = [
+            "assets/fx/red.gsg",
+            "assets/fx/blue.gsg",
+            "assets/fx/missing.gsg",
+        ];
+        let params =
+            |gain| std::collections::BTreeMap::from([("gain".into(), SgParamValue::Scalar(gain))]);
         let mut wa = SceneData::empty();
         wa.post_graphs = vec![red.into(), absent.into()];
-        wa.post_params = [(red.into(),params(0.1)),(absent.into(),params(0.5))].into_iter().collect();
+        wa.post_params = [(red.into(), params(0.1)), (absent.into(), params(0.5))]
+            .into_iter()
+            .collect();
         let mut wb = SceneData::empty();
         wb.post_graphs = vec![blue.into()];
-        wb.post_params.insert(blue.into(),params(0.8));
+        wb.post_params.insert(blue.into(), params(0.8));
         let mut world = World::from_scene(&SceneData::empty());
         let mut session = test_session();
         // Mirrors the merged GPU/asset world after additive load: only these
         // two UIDs resolved. No file IO is allowed to be needed by tab selection.
-        for (uid,key) in [(501,red),(502,blue)] {
+        for (uid, key) in [(501, red), (502, blue)] {
             let g = graphon_render::ShaderGraph::from_gsg_str("version: 1\nkind: post\nname: qa\nnodes:\n  - id: 1\n    pos: [0.0,0.0]\n    kind: post-output\n").unwrap();
-            world.shader_graphs.insert(uid,g);
-            world.shader_graph_paths.insert(uid,key.trim_start_matches("assets/").into());
+            world.shader_graphs.insert(uid, g);
+            world
+                .shader_graph_paths
+                .insert(uid, key.trim_start_matches("assets/").into());
         }
         world.post_graph_uids = vec![501];
         world.post_sg_params.insert(501, params(0.1));
@@ -871,37 +913,40 @@ mod tests {
         let ha = session.active_scene();
         let hb = session.push_scene(b.clone(), wb.clone(), vec![]);
         session.push_post_params(&mut world, 501, params(0.3));
-        session.set_active_scene(&mut world,hb);
+        session.set_active_scene(&mut world, hb);
         assert_eq!(world.post_graph_uids, [502]);
         assert_eq!(world.post_sg_params[&502], params(0.8));
         let count = session.undo.len();
         session.undo(&mut world); // foreign command remains pending; B unmodified
-        assert_eq!(session.undo.len(),count);
+        assert_eq!(session.undo.len(), count);
         assert!(!world.post_sg_params.contains_key(&501));
-        session.set_active_scene(&mut world,ha);
+        session.set_active_scene(&mut world, ha);
         session.undo(&mut world);
-        assert_eq!(world.post_sg_params[&501],params(0.1));
+        assert_eq!(world.post_sg_params[&501], params(0.1));
         session.redo(&mut world);
-        assert_eq!(world.post_sg_params[&501],params(0.3));
-        session.set_active_scene(&mut world,hb);
+        assert_eq!(world.post_sg_params[&501], params(0.3));
+        session.set_active_scene(&mut world, hb);
         world.post.order = PostEffectOrder::from_effects([PostEffect::Bloom]);
         session.mark_dirty();
         assert!(session.save_all_dirty(&mut world));
-        let saved_a = SceneData::load(a,&reg).unwrap();
-        let saved_b = SceneData::load(b,&reg).unwrap();
-        assert_eq!(saved_a.post_graphs,wa.post_graphs,"preserve unresolved reference as well");
-        assert_eq!(saved_a.post_params[absent],params(0.5));
-        assert_eq!(saved_a.post_params[red],params(0.3));
-        assert_eq!(saved_b.post_graphs,wb.post_graphs);
-        assert_eq!(saved_b.post_params,wb.post_params);
-        assert_eq!(saved_b.post_effect_order,world.post.order);
-        session.push_post(&mut world, vec![502,501]);
-        session.set_active_scene(&mut world,ha);
+        let saved_a = SceneData::load(a, &reg).unwrap();
+        let saved_b = SceneData::load(b, &reg).unwrap();
+        assert_eq!(
+            saved_a.post_graphs, wa.post_graphs,
+            "preserve unresolved reference as well"
+        );
+        assert_eq!(saved_a.post_params[absent], params(0.5));
+        assert_eq!(saved_a.post_params[red], params(0.3));
+        assert_eq!(saved_b.post_graphs, wb.post_graphs);
+        assert_eq!(saved_b.post_params, wb.post_params);
+        assert_eq!(saved_b.post_effect_order, world.post.order);
+        session.push_post(&mut world, vec![502, 501]);
+        session.set_active_scene(&mut world, ha);
         session.undo(&mut world);
-        assert_eq!(world.post_graph_uids,[501]);
-        session.set_active_scene(&mut world,hb);
+        assert_eq!(world.post_graph_uids, [501]);
+        session.set_active_scene(&mut world, hb);
         session.undo(&mut world);
-        assert_eq!(world.post_graph_uids,[502]);
+        assert_eq!(world.post_graph_uids, [502]);
         // An intentional removal has a different contract from reordering
         // HDR stages: it must stay removed across switching and saving.
         session.push_post(&mut world, vec![]);
@@ -926,7 +971,10 @@ mod tests {
         assert_eq!(world.post_sg_params[&501], params(0.3));
         session.set_active_scene(&mut world, hb);
         session.redo(&mut world);
-        assert!(world.post_graph_uids.is_empty(), "wrong scene cannot replay A's edit");
+        assert!(
+            world.post_graph_uids.is_empty(),
+            "wrong scene cannot replay A's edit"
+        );
         session.set_active_scene(&mut world, ha);
         session.redo(&mut world);
         assert!(world.post_graph_uids.is_empty());
@@ -935,7 +983,9 @@ mod tests {
         // Saving A must retain the formerly missing path and its exact overrides.
         let g = world.shader_graphs[&502].clone();
         world.shader_graphs.insert(777, g);
-        world.shader_graph_paths.insert(777, absent.trim_start_matches("assets/").into());
+        world
+            .shader_graph_paths
+            .insert(777, absent.trim_start_matches("assets/").into());
         assert!(!world.post_graph_uids.contains(&777));
         session.set_active_scene(&mut world, hb);
         session.set_active_scene(&mut world, ha);
@@ -945,7 +995,9 @@ mod tests {
         let late = SceneData::load(a, &reg).unwrap();
         assert_eq!(late.post_graphs, [absent]);
         assert_eq!(late.post_params[absent], params(0.5));
-        for path in paths { std::fs::remove_file(path).unwrap(); }
+        for path in paths {
+            std::fs::remove_file(path).unwrap();
+        }
         let _ = std::fs::remove_dir(root);
     }
 

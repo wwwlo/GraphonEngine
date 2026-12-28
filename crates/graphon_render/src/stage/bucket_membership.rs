@@ -318,7 +318,9 @@ pub(super) fn project(
     use BucketPurpose::*;
     let mut result = ProjectedBuckets::default();
     for (key, members) in membership.groups() {
-        if key.purpose == CaptureBase { continue; }
+        if key.purpose == CaptureBase {
+            continue;
+        }
         let shadow = key.purpose == Shadow;
         let filter = !shadow && camera_visible.is_some();
         let fixed_lod = (!shadow && gpu_lod) || single_lod(key.mesh);
@@ -448,7 +450,12 @@ pub(super) fn classify(
         params,
     };
     let mut keys = Vec::new();
-    if capture_only { keys.push(BucketKey { section: 0, ..make(CaptureBase, variant, 0) }); }
+    if capture_only {
+        keys.push(BucketKey {
+            section: 0,
+            ..make(CaptureBase, variant, 0)
+        });
+    }
     if grouped_base && material.base_pass {
         let params = if shader_graph {
             material.sg_params_key

@@ -6,23 +6,19 @@ fn settings_are_neutral_unless_finite_and_positive() {
     let a = KuwaharaSettings::default();
     assert!(!a.active());
     for strength in [0., -1., f32::NAN, f32::INFINITY] {
-        assert!(
-            !KuwaharaSettings {
-                enabled: true,
-                strength,
-                ..a
-            }
-            .active()
-        );
-    }
-    assert!(
-        !KuwaharaSettings {
+        assert!(!KuwaharaSettings {
             enabled: true,
-            radius: 0,
+            strength,
             ..a
         }
-        .active()
-    );
+        .active());
+    }
+    assert!(!KuwaharaSettings {
+        enabled: true,
+        radius: 0,
+        ..a
+    }
+    .active());
     assert_eq!(
         KuwaharaSettings {
             enabled: true,

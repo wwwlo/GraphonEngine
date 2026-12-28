@@ -1,0 +1,12 @@
+version: 1
+name: MD7_Inscription
+albedo: [1.0, 1.0, 1.0]
+texture:
+  path: assets/props/MechanicalDecoder/MD7_Albedo.png
+texture_normal:
+  path: assets/props/MechanicalDecoder/MD7_Normal.png
+texture_mr:
+  path: assets/props/MechanicalDecoder/MD7_MetallicRoughness.png
+roughness: 1.0
+metalness: 1.0
+emissive: 0.0

@@ -1,10 +1,10 @@
 //! Run on a real hardware adapter: cargo test -p graphon_render --lib transparency_gpu -- --ignored --nocapture
 use super::pt_scene_tests::snap_with;
 use crate::{
-    DebugView as V, Renderer,
     mesh::{MeshId, MeshLibrary},
-    shader_graph::{ShaderGraph, params_page},
+    shader_graph::{params_page, ShaderGraph},
     snapshot::{RenderSnapshot, SgFrameGraph},
+    DebugView as V, Renderer,
 };
 use glam::{Mat4, Vec3};
 use wgpu::*;
@@ -224,7 +224,14 @@ fn transparency_gpu_layered_sources_oit_switches_and_no_stale_pixels() {
     let baseline = picture(&d, &q, &mut r, &mut s, V::Final, sz);
     assert!(!r.resources.frame_transparency_oit);
     assert!(!r.resources.hybrid.active);
-    assert!(r.resources.hybrid.reason.as_deref().is_some_and(|s|s.contains("primitive IDs")), "feature-disabled device must keep using original Sorted");
+    assert!(
+        r.resources
+            .hybrid
+            .reason
+            .as_deref()
+            .is_some_and(|s| s.contains("primitive IDs")),
+        "feature-disabled device must keep using original Sorted"
+    );
     assert!(r.resources.rt.transparency_debug.is_none());
     let captured = center(
         &picture(&d, &q, &mut r, &mut s, V::RefractionSource, sz),

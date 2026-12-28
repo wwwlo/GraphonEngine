@@ -1,8 +1,8 @@
 //! Hot switches through the actual frame graph; assert ownership of the physical images.
 use super::pt_scene_tests::snap_with;
 use crate::{
-    DebugView, Renderer,
     mesh::{MeshId, MeshLibrary},
+    DebugView, Renderer,
 };
 use glam::{Mat4, Vec3};
 use wgpu::*;

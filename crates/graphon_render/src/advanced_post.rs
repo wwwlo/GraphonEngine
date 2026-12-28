@@ -1,11 +1,10 @@
 //! Optional camera effects. Allocate only active effects, before immutable parallel encoding.
 //! Source attachments are bound once per target generation; no allocation in an encode pass.
 use crate::{
-    DebugView, RenderSnapshot,
     anamorphic_streaks::AnamorphicStreaksGpu,
     bokeh_dof::BokehDofGpu,
-    lens_dirt::LensDirtGpu,
     kuwahara::KuwaharaGpu,
+    lens_dirt::LensDirtGpu,
     lens_distortion::LensDistortionGpu,
     local_exposure::LocalExposureGpu,
     lut3d::Lut3dGpu,
@@ -13,6 +12,7 @@ use crate::{
     post_chain::HdrColor,
     resources::FrameResources,
     stage::{FrameContext, Stage},
+    DebugView, RenderSnapshot,
 };
 use wgpu::{Device, Queue};
 
@@ -178,13 +178,30 @@ impl AdvancedPost {
             state.local = None;
         }
         let luts = match &snapshot.local_post.lut {
-            Some(mix) => crate::optical_mix::Samples::from_pairs(mix.iter().filter(|(lut,_)| !lut.is_display_identity()).map(|(lut,w)|(lut.as_ref(),*w))),
-            None => crate::optical_mix::Samples::from_pairs(snapshot.lut3d_asset.iter().filter(|lut| !lut.is_display_identity()).map(|lut|(lut.as_ref(),1.0))),
+            Some(mix) => crate::optical_mix::Samples::from_pairs(
+                mix.iter()
+                    .filter(|(lut, _)| !lut.is_display_identity())
+                    .map(|(lut, w)| (lut.as_ref(), *w)),
+            ),
+            None => crate::optical_mix::Samples::from_pairs(
+                snapshot
+                    .lut3d_asset
+                    .iter()
+                    .filter(|lut| !lut.is_display_identity())
+                    .map(|lut| (lut.as_ref(), 1.0)),
+            ),
         };
         if post.lut3d.is_active() && luts.first().is_some() {
-            let gpu = state.lut.get_or_insert_with(|| Lut3dGpu::for_mix(device, queue,
-                [&rt.intermediate,&rt.sharpened],crate::resources::ldr_format_of(res.target_format),&luts));
-            gpu.update_mix(device,queue,&luts,post.lut3d.intensity);
+            let gpu = state.lut.get_or_insert_with(|| {
+                Lut3dGpu::for_mix(
+                    device,
+                    queue,
+                    [&rt.intermediate, &rt.sharpened],
+                    crate::resources::ldr_format_of(res.target_format),
+                    &luts,
+                )
+            });
+            gpu.update_mix(device, queue, &luts, post.lut3d.intensity);
         } else {
             state.lut = None;
         }

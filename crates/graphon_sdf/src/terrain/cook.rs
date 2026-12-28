@@ -305,7 +305,7 @@ pub(super) fn bake(
         cells,
         owners,
         signature: [0; 32],
-        clip_revisions: list.iter().map(|s|(s.owner,s.revision)).collect(),
+        clip_revisions: list.iter().map(|s| (s.owner, s.revision)).collect(),
     };
     field.signature = field.signature();
     field.validate()?;

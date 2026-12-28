@@ -116,7 +116,9 @@ fn probe(out: &egui::FullOutput, viewport: egui::Rect) -> (usize, Vec<(String, e
         match &s.shape {
             egui::epaint::Shape::Rect(r)
                 if r.fill == egui::Color32::from_black_alpha(100)
-                    && r.rect.intersect(s.clip_rect).contains_rect(viewport.shrink(2.0)) =>
+                    && r.rect
+                        .intersect(s.clip_rect)
+                        .contains_rect(viewport.shrink(2.0)) =>
             {
                 backdrops += 1
             }

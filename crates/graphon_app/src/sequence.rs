@@ -471,7 +471,8 @@ pub fn property_path_known(entity: u64, path: &str) -> bool {
     if entity == 0 {
         matches!(
             path,
-            "sun.azimuth"
+            "time_of_day.hours"
+                | "sun.azimuth"
                 | "sun.elevation"
                 | "sun.intensity"
                 | "sun.color"
@@ -747,16 +748,17 @@ pub fn sample_property(keys: &[PropertyKey], t: f32) -> Option<SeqValue> {
 /// по кратчайшей дуге, иначе 170 → −170 проходило бы через 0 посреди шва
 /// ±180°. Остальные пути — как [`sample_property`].
 pub fn sample_property_for_path(keys: &[PropertyKey], path: &str, t: f32) -> Option<SeqValue> {
-    if path == "sun.azimuth" {
+    if matches!(path, "sun.azimuth" | "time_of_day.hours") {
+        let period = if path == "sun.azimuth" { 360. } else { 24. };
         let (i, p) = segment(keys, t, |k| k.t, |k| k.ease)?;
         let a = keys[i].value;
         let b = keys.get(i + 1).map(|k| k.value).unwrap_or(a);
         if let (SeqValue::F32(x), SeqValue::F32(y)) = (a, b) {
-            let mut d = (y - x) % 360.0;
-            if d > 180.0 {
-                d -= 360.0;
-            } else if d < -180.0 {
-                d += 360.0;
+            let mut d = (y - x) % period;
+            if d > period * 0.5 {
+                d -= period;
+            } else if d < -period * 0.5 {
+                d += period;
             }
             return Some(SeqValue::F32(x + d * p));
         }
@@ -1792,6 +1794,33 @@ tracks:
         // на NaN-соседе (NaN уже стал 0).
         let (pos, ..) = sample_transform(keys, 0.5).unwrap();
         assert_eq!(pos.x, 0.5);
+    }
+
+    #[test]
+    fn time_of_day_hours_track_crosses_midnight_by_shortest_arc() {
+        let keys = [
+            PropertyKey {
+                t: 0.,
+                value: SeqValue::F32(23.),
+                ease: SeqEase::Linear,
+            },
+            PropertyKey {
+                t: 1.,
+                value: SeqValue::F32(1.),
+                ease: SeqEase::Linear,
+            },
+        ];
+        assert!(property_path_known(0, "time_of_day.hours"));
+        assert!(!property_path_known(3, "time_of_day.hours"));
+        let Some(SeqValue::F32(v)) = sample_property_for_path(&keys, "time_of_day.hours", 0.5)
+        else {
+            panic!("unexpected hour type")
+        };
+        assert_eq!(v.rem_euclid(24.), 0.);
+        assert_eq!(
+            sample_property_for_path(&keys, "sun.intensity", 0.5),
+            Some(SeqValue::F32(12.))
+        );
     }
 
     /// `sun.azimuth` — кратчайшая дуга в градусах: 170 → −170 через ±180,

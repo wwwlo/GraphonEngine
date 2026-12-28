@@ -48,6 +48,8 @@ pub struct RuntimeSave {
         skip_serializing_if = "Option::is_none"
     )]
     pub alife: Option<super::alife::AlifeSave>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_of_day: Option<super::time_of_day::clock::TimeState>,
     #[serde(default)]
     pub play_time_s: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -396,6 +398,13 @@ impl SaveFile {
                 || !camera.pitch.is_finite()
                 || !camera.roll.is_finite()
         });
+        if runtime
+            .time_of_day
+            .as_ref()
+            .is_some_and(|clock| !clock.is_valid())
+        {
+            return Err("некорректные часы в сейве".into());
+        }
         if !runtime.play_time_s.is_finite()
             || runtime.play_time_s < 0.
             || !runtime.machine_fade_scale.is_finite()
@@ -672,6 +681,7 @@ impl World {
             ges,
             runtime: RuntimeSave {
                 alife: self.alife_capture()?,
+                time_of_day: self.playing.then(|| self.time_state.clone()),
                 play_time_s: self.play_time_s,
                 play_cam: Some(self.play_cam.into()),
                 machine_fade_scale: self.machine_fade_scale,
@@ -978,6 +988,13 @@ impl World {
         // (док пересобран из тех же ui_src — замена эквивалентна).
         world.apply_save_ui(save);
         // start_play ставит время/камеру по умолчанию — кладём сейв-поверх.
+        if was_playing {
+            if let Some(clock) = &save.runtime.time_of_day {
+                world.time_state = clock.clone();
+                world.time_state.invalidate_history();
+            }
+            world.bind_time_of_day_source();
+        }
         world.play_time_s = save.runtime.play_time_s;
         world.machine_fade_scale = save.runtime.machine_fade_scale;
         if let Some(c) = save.runtime.play_cam {

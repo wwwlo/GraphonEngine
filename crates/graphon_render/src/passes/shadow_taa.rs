@@ -29,7 +29,7 @@ pub(crate) fn run_csm(ctx: &mut FrameContext) {
     // вес истории 1.0 → этот кадр перезаписывает историю свежим марчем.
     // Крайний случай «на кадре смены нет солнца» здесь пропускается — тогда
     // история сойдётся сама за десятки кадров (вес 0.15/кадр).
-    let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
+    let has_sun = ctx.snapshot.direct_sun().is_some();
     if !has_sun {
         return;
     }

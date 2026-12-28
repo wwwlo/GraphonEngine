@@ -5,16 +5,16 @@
 //! GRAPHON_GI_BENCH_SCENE=assets/scenes/test_terrain.ges selects terrain camera 1.
 //! GRAPHON_GI_BENCH_PAN_STEP controls the motion run's world-space X delta.
 //! GRAPHON_GI_BENCH_CAPTURE=0,16,48 adds raw GPU captures (quality runs only).
-#[path="ssrtgi_ycocg_bench/clipmap.rs"]
-mod clipmap;
 #[path = "ssrtgi_ycocg_bench/ambient.rs"]
 mod ambient;
-#[path = "ssrtgi_ycocg_bench/p1.rs"]
-mod p1;
+#[path = "ssrtgi_ycocg_bench/clipmap.rs"]
+mod clipmap;
 #[path = "ssrtgi_ycocg_bench/hybrid.rs"]
 mod hybrid;
+#[path = "ssrtgi_ycocg_bench/p1.rs"]
+mod p1;
 use graphon_app::{
-    asset_ids::{ASSETS_ROOT, AssetRegistry},
+    asset_ids::{AssetRegistry, ASSETS_ROOT},
     editor_settings::EditorSettings,
     scene::SceneData,
     world::{GiMode, World},
@@ -42,12 +42,16 @@ fn mapped(device: &Device, buffer: &Buffer) -> Vec<u8> {
 
 // Explicit QA capture only; never use alongside timing measurements.
 fn read_prefix(d: &Device, q: &Queue, src: &Buffer, size: u64) -> Vec<u8> {
-    let dst=d.create_buffer(&BufferDescriptor { label:Some("GI telemetry staging"), size,
-        usage:B::MAP_READ|B::COPY_DST, mapped_at_creation:false });
-    let mut enc=d.create_command_encoder(&Default::default());
-    enc.copy_buffer_to_buffer(src,0,&dst,0,size);
+    let dst = d.create_buffer(&BufferDescriptor {
+        label: Some("GI telemetry staging"),
+        size,
+        usage: B::MAP_READ | B::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = d.create_command_encoder(&Default::default());
+    enc.copy_buffer_to_buffer(src, 0, &dst, 0, size);
     q.submit([enc.finish()]);
-    mapped(d,&dst)
+    mapped(d, &dst)
 }
 
 fn marker(device: &Device, set: &QuerySet, slot: u32, input: bool) -> CommandBuffer {
@@ -280,8 +284,8 @@ fn main() {
     let fmt = TextureFormat::Bgra8UnormSrgb;
     graphon_render::gpu_timer::set_gpu_timing(true);
     let mut renderer = Renderer::new(&d, fmt, size, 1.);
-    let mut clip_case=clipmap::Case::new(&d,&mut renderer,&prefs.runtime,samples);
-    let mut hybrid_case=hybrid::HybridCase::new(&mut renderer,&prefs.runtime);
+    let mut clip_case = clipmap::Case::new(&d, &mut renderer, &prefs.runtime, samples);
+    let mut hybrid_case = hybrid::HybridCase::new(&mut renderer, &prefs.runtime);
     let mut ambient_case = ambient::Capture::new();
     let compact = hybrid::flag("GRAPHON_HYBRID_BENCH_COMPACT");
     let target = d.create_texture(&TextureDescriptor {
@@ -303,25 +307,39 @@ fn main() {
     // random sequence phase identical; only these unmeasured frames are small.
     // No special page budget, edit, camera motion or async scheduler shortcut.
     if hybrid_case.prefill() != 0 {
-        let small = (128,72);
-        assert!(aspect == 16. / 9., "clipmap prefill preserves the camera aspect");
-        let tiny=d.create_texture(&TextureDescriptor {label: Some("SSRTGI prefill output"),
-            size:Extent3d{width:small.0,height:small.1,depth_or_array_layers:1},
-            mip_level_count:1,sample_count:1,dimension:TextureDimension::D2,format:fmt,
-            usage:TextureUsages::RENDER_ATTACHMENT,view_formats:&[]});
-        let preview=tiny.create_view(&Default::default());
-        let mut s=world.extract(aspect,fov,near,far);
+        let small = (128, 72);
+        assert!(
+            aspect == 16. / 9.,
+            "clipmap prefill preserves the camera aspect"
+        );
+        let tiny = d.create_texture(&TextureDescriptor {
+            label: Some("SSRTGI prefill output"),
+            size: Extent3d {
+                width: small.0,
+                height: small.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: fmt,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let preview = tiny.create_view(&Default::default());
+        let mut s = world.extract(aspect, fov, near, far);
         let cube_requested = s.ssrtgi.ambient_cube;
         let prewarm_regular = hybrid::flag("GRAPHON_AMBIENT_BENCH_PREWARM_REGULAR");
         for f in 0..hybrid_case.prefill() {
             // Dedicated hot-lifecycle fixture only. Compile the regular and cube
             // programs on the same device before toggling them in measured frames.
-            s.ssrtgi.ambient_cube = cube_requested && (!prewarm_regular || f >= hybrid_case.prefill()/2);
-            q.submit(renderer.render_batched(&d,&q,&s,&preview,small,false));
+            s.ssrtgi.ambient_cube =
+                cube_requested && (!prewarm_regular || f >= hybrid_case.prefill() / 2);
+            q.submit(renderer.render_batched(&d, &q, &s, &preview, small, false));
             d.poll(PollType::wait_indefinitely()).unwrap();
             renderer.service_gpu_timer(&d);
-            let _=renderer.take_frame_report();
-            hybrid_case.status(&renderer,"prefill",f);
+            let _ = renderer.take_frame_report();
+            hybrid_case.status(&renderer, "prefill", f);
             ambient_case.status(&renderer, "prefill", f);
         }
     }
@@ -344,24 +362,36 @@ fn main() {
                 println!("terrain_ready_after_frames={terrain_pre_frames} wall_ms={:.3} status={status:?}", terrain_pre_start.elapsed().as_secs_f64()*1000.0);
                 break;
             }
-            assert!(status.pending && terrain_pre_start.elapsed().as_secs() < 180, "Terrain SDF not published: {status:?}");
+            assert!(
+                status.pending && terrain_pre_start.elapsed().as_secs() < 180,
+                "Terrain SDF not published: {status:?}"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
     if clip_case.waiting() {
-        let start=std::time::Instant::now();
+        let start = std::time::Instant::now();
         for pre in 0u32.. {
-            let s=world.extract(aspect,fov,near,far);
-            q.submit(renderer.render_batched(&d,&q,&s,&view,size,false));
+            let s = world.extract(aspect, fov, near, far);
+            q.submit(renderer.render_batched(&d, &q, &s, &view, size, false));
             d.poll(PollType::wait_indefinitely()).unwrap();
             renderer.service_gpu_timer(&d);
-            let _=renderer.take_frame_report();
-            clip_case.status(&renderer,"pre",pre);
+            let _ = renderer.take_frame_report();
+            clip_case.status(&renderer, "pre", pre);
             if clip_case.waited(&renderer) {
-                println!("clipmap_pre_frames={} wall_ms={:.3} status={:?}",pre+1,start.elapsed().as_secs_f64()*1000.,renderer.sdf_clipmap_status());
+                println!(
+                    "clipmap_pre_frames={} wall_ms={:.3} status={:?}",
+                    pre + 1,
+                    start.elapsed().as_secs_f64() * 1000.,
+                    renderer.sdf_clipmap_status()
+                );
                 break;
             }
-            assert!(start.elapsed().as_secs()<240,"clipmap warmup timeout: {:?}",renderer.sdf_clipmap_status());
+            assert!(
+                start.elapsed().as_secs() < 240,
+                "clipmap warmup timeout: {:?}",
+                renderer.sdf_clipmap_status()
+            );
         }
     }
     let set = d.create_query_set(&QuerySetDescriptor {
@@ -379,7 +409,12 @@ fn main() {
         world.ssrtgi,
         d.features()
     );
-    writeln!(meta, "terrain_pre_frames={terrain_pre_frames} terrain_pre_wall_ms={:.3}", terrain_pre_start.elapsed().as_secs_f64()*1000.0).unwrap();
+    writeln!(
+        meta,
+        "terrain_pre_frames={terrain_pre_frames} terrain_pre_wall_ms={:.3}",
+        terrain_pre_start.elapsed().as_secs_f64() * 1000.0
+    )
+    .unwrap();
     meta.push_str(&clip_case.manifest());
     for i in 0..=warm + samples {
         if i == 0 {
@@ -397,14 +432,21 @@ fn main() {
             let pos = eye + glam::Vec3::new(shift, 0., 0.);
             world.set_free_camera(pos, pos + dir);
         }
-        if let Some(dx)=i.checked_sub(warm).and_then(|sample| clip_case.pan(sample)) {
-            let pos=eye+glam::vec3(dx,0.,0.);
-            world.set_free_camera(pos,pos+dir);
+        if let Some(dx) = i.checked_sub(warm).and_then(|sample| clip_case.pan(sample)) {
+            let pos = eye + glam::vec3(dx, 0., 0.);
+            world.set_free_camera(pos, pos + dir);
         }
-        if sample { p1_case.before(&mut world, i - warm); }
+        if sample {
+            p1_case.before(&mut world, i - warm);
+        }
         let mut s = world.extract(aspect, fov, near, far);
-        if sample { hybrid_case.before(i-warm); clip_case.sample(&mut renderer,&mut s,i-warm); }
-        if sample { ambient_case.configure(&mut s, i-warm); }
+        if sample {
+            hybrid_case.before(i - warm);
+            clip_case.sample(&mut renderer, &mut s, i - warm);
+        }
+        if sample {
+            ambient_case.configure(&mut s, i - warm);
+        }
         s.debug_view = DebugView::Final;
         let capture_frame =
             (motion && sample) || capture_frames.contains(&i) || i == warm + samples - 1;
@@ -421,12 +463,27 @@ fn main() {
         let start = std::time::Instant::now();
         let cmds = renderer.render_batched(&d, &q, &s, &view, size, false);
         let encode = start.elapsed().as_secs_f64() * 1000.;
-        ambient_case.status(&renderer, if sample {"sample"} else {"warm_or_drain"}, if sample {i-warm} else {i});
-        hybrid_case.status(&renderer,if sample {"sample"} else {"warm_or_drain"},if sample {i-warm} else {i});
+        ambient_case.status(
+            &renderer,
+            if sample { "sample" } else { "warm_or_drain" },
+            if sample { i - warm } else { i },
+        );
+        hybrid_case.status(
+            &renderer,
+            if sample { "sample" } else { "warm_or_drain" },
+            if sample { i - warm } else { i },
+        );
         if wait_terrain {
-            assert!(renderer.terrain_sdf_status().ready, "Terrain SDF unpublished during warm/sample");
+            assert!(
+                renderer.terrain_sdf_status().ready,
+                "Terrain SDF unpublished during warm/sample"
+            );
         }
-        clip_case.status(&renderer,if sample {"sample"} else {"warm_or_drain"},if sample {i-warm} else {i});
+        clip_case.status(
+            &renderer,
+            if sample { "sample" } else { "warm_or_drain" },
+            if sample { i - warm } else { i },
+        );
         let cmds = if sample {
             let j = (i - warm) * 2;
             std::iter::once(marker(&d, &set, j, true))
@@ -442,7 +499,10 @@ fn main() {
         renderer.service_gpu_timer(&d);
         d.poll(PollType::wait_indefinitely()).unwrap();
         renderer.service_gpu_timer(&d);
-        if i < warm { hybrid_case.settle(&renderer, i+1 == warm); p1_case.settle(&renderer, i+1 == warm); }
+        if i < warm {
+            hybrid_case.settle(&renderer, i + 1 == warm);
+            p1_case.settle(&renderer, i + 1 == warm);
+        }
 
         if sample {
             cpu.push((encode, submit_ms, start.elapsed().as_secs_f64() * 1000.));
@@ -473,9 +533,9 @@ fn main() {
             }
         }
         if sample {
-            clip_case.capture(&d,&q,&renderer,i-warm,&out);
+            clip_case.capture(&d, &q, &renderer, i - warm, &out);
             p1_case.record(&renderer, i);
-            hybrid_case.capture(&d,&q,&renderer,&out,i-warm,capture_frame);
+            hybrid_case.capture(&d, &q, &renderer, &out, i - warm, capture_frame);
         }
         // Capture at actual source frame, never between measured A/B frames unless quality run.
         if capture_frame && !compact {
@@ -483,13 +543,23 @@ fn main() {
             p1_case.read(&d, &q, &renderer, &out, i);
             ambient_case.raw(&d, &q, &renderer, &name, &out);
             if capture_probes {
-                if let Some((table,arena))=renderer.ambient_cube_diagnostic_buffers() {
-                    let header=read_prefix(&d,&q,arena,16);
-                    let count=|i:usize| f32::from_le_bytes(header[i*4..i*4+4].try_into().unwrap()) as u64;
-                    let geometry=(1+count(0)+4*count(1))*16;
-                    assert!(geometry<=arena.size());
-                    fs::write(out.join(format!("{name}-ac-probes.bin")),read_prefix(&d,&q,table,table.size())).unwrap();
-                    fs::write(out.join(format!("{name}-ac-geometry.bin")),read_prefix(&d,&q,arena,geometry)).unwrap();
+                if let Some((table, arena)) = renderer.ambient_cube_diagnostic_buffers() {
+                    let header = read_prefix(&d, &q, arena, 16);
+                    let count = |i: usize| {
+                        f32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap()) as u64
+                    };
+                    let geometry = (1 + count(0) + 4 * count(1)) * 16;
+                    assert!(geometry <= arena.size());
+                    fs::write(
+                        out.join(format!("{name}-ac-probes.bin")),
+                        read_prefix(&d, &q, table, table.size()),
+                    )
+                    .unwrap();
+                    fs::write(
+                        out.join(format!("{name}-ac-geometry.bin")),
+                        read_prefix(&d, &q, arena, geometry),
+                    )
+                    .unwrap();
                 }
             }
             for label in ["gi irradiance", "gi applied", "depth"] {
@@ -544,10 +614,20 @@ fn main() {
     meta.push_str(&hybrid_case.save(&out));
     ambient_case.save(&out);
     p1_case.save(&out);
-    clip_case.save(&d,&q,&out);
-    writeln!(meta,"clipmap_final_status={:?}",renderer.sdf_clipmap_status()).unwrap();
+    clip_case.save(&d, &q, &out);
+    writeln!(
+        meta,
+        "clipmap_final_status={:?}",
+        renderer.sdf_clipmap_status()
+    )
+    .unwrap();
     fs::write(out.join("frames.csv"), frames).unwrap();
-    writeln!(meta, "terrain_final_status={:?}", renderer.terrain_sdf_status()).unwrap();
+    writeln!(
+        meta,
+        "terrain_final_status={:?}",
+        renderer.terrain_sdf_status()
+    )
+    .unwrap();
     fs::write(out.join("passes.csv"), passes).unwrap();
     fs::write(out.join("manifest.txt"), &meta).unwrap();
     fs::write(out.join("vram-phase.txt"), "done").unwrap();

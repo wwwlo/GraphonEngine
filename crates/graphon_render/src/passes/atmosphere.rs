@@ -19,8 +19,16 @@ struct Kernel {
     thickness: Option<Variant>,
 }
 impl Kernel {
-    fn run(&self, encoder: &mut CommandEncoder, map: Option<&GpuMap>, timestamp_writes: Option<ComputePassTimestampWrites<'_>>) {
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { timestamp_writes, ..Default::default() });
+    fn run(
+        &self,
+        encoder: &mut CommandEncoder,
+        map: Option<&GpuMap>,
+        timestamp_writes: Option<ComputePassTimestampWrites<'_>>,
+    ) {
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            timestamp_writes,
+            ..Default::default()
+        });
         if let Some(variant) = &self.thickness {
             variant.bind(&mut pass, &self.pipeline, map);
         } else {
@@ -408,7 +416,7 @@ impl Atmosphere {
 }
 pub(super) fn bake(ctx: &mut FrameContext) {
     let a = ctx.resources.atmosphere.as_ref().unwrap();
-    if ctx.resources.sky_bake_hash == Some(ctx.resources.sky_plan.key)
+    if ctx.resources.sky_bake_hash == Some(ctx.resources.sky_plan.panorama_key)
         && a.committed == Some(a.pending)
     {
         ctx.note_skip("atmosphere unchanged");
@@ -430,11 +438,15 @@ pub(super) fn bake(ctx: &mut FrameContext) {
     if let Some(clouds) = &ctx.resources.clouds {
         let n = clouds.panorama_updates();
         if n > 0 {
-            let stamp = ctx.gpu_stamp_compute(if n == 1 { "cloud panorama: 1 sample" } else { "cloud panorama: 2 samples" });
+            let stamp = ctx.gpu_stamp_compute(if n == 1 {
+                "cloud panorama: 1 sample"
+            } else {
+                "cloud panorama: 2 samples"
+            });
             clouds.panorama(ctx.encoder, map, stamp);
         }
     }
     let stamp = ctx.gpu_stamp_compute("sky panorama composite");
     a.kernels[4].run(ctx.encoder, map.filter(|_| a.pending[5][3] < 2.5), stamp);
-    ctx.side_effects.sky_bake_hash = Some(ctx.resources.sky_plan.key);
+    ctx.side_effects.sky_bake_hash = Some(ctx.resources.sky_plan.panorama_key);
 }

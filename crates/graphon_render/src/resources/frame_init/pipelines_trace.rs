@@ -163,7 +163,11 @@ impl TracePipelines {
                     layouts.bgl_native_rt.as_ref(),
                 ),
             ),
-            if ssr_indirect { "cs_fallback" } else { "cs_fallback_direct" },
+            if ssr_indirect {
+                "cs_fallback"
+            } else {
+                "cs_fallback_direct"
+            },
         );
 
         // Path tracer (фаза 5d, webray-style): прогрессивное накопление.

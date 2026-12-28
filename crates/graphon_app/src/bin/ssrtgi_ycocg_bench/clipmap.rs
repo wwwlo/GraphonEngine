@@ -195,7 +195,9 @@ impl Case {
             let pitch = row.div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
             let buffer = d.create_buffer(&BufferDescriptor {
                 label: Some("SDF Clipmap explicit raw readback"),
-                size: u64::from(pitch) * u64::from(extent.height) * u64::from(extent.depth_or_array_layers),
+                size: u64::from(pitch)
+                    * u64::from(extent.height)
+                    * u64::from(extent.depth_or_array_layers),
                 usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
@@ -214,10 +216,16 @@ impl Case {
             );
             q.submit([enc.finish()]);
             let mapped = mapped(d, &buffer);
-            let packed = mapped.chunks_exact(pitch as usize)
-                .flat_map(|line| line[..row as usize].iter().copied()).collect::<Vec<_>>();
+            let packed = mapped
+                .chunks_exact(pitch as usize)
+                .flat_map(|line| line[..row as usize].iter().copied())
+                .collect::<Vec<_>>();
             fs::write(out.join(format!("{name}-L{level}.r16f")), packed).unwrap();
-            let layout = if extent.width == 128 { "dense_toroidal" } else { "physical_sparse_atlas" };
+            let layout = if extent.width == 128 {
+                "dense_toroidal"
+            } else {
+                "physical_sparse_atlas"
+            };
             fs::write(out.join(format!("{name}-L{level}.txt")), format!(
                 "layout={layout}\nwidth={}\nheight={}\ndepth={}\nformat=R16Float_LE\nrow_bytes={row}\n",
                 extent.width, extent.height, extent.depth_or_array_layers)).unwrap();

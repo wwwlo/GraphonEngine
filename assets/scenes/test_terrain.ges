@@ -212,10 +212,10 @@ settings:
       mode: volumetric
       coverage: 0.325
       density: 0.41
-      base_m: 2025.0
-      thickness_m: 3901.0
+      base_m: 2598.0
+      thickness_m: 4322.0
       thickness_map_scale_m: 7140.0
-      scale_m: 13663.0
+      scale_m: 20712.0
       wind_mps:
       - 5.0
       - 5.0
@@ -1088,9 +1088,9 @@ nodes:
     - 100.01017
     - 1.3276224
     - -38.545086
-    rot_x: 0.016662845
-    rot_y: 0.00010551079
-    rot_z: 0.012663863
+    rot_x: 0.016662857
+    rot_y: 0.00010551086
+    rot_z: 0.012663871
   mesh:
     source:
       uid: 399668000712946540
@@ -1136,11 +1136,11 @@ nodes:
     - 0.66197693
     - -26.004217
     rot_x: 0.03861041
-    rot_y: 0.0012011467
-    rot_z: 0.062191248
+    rot_y: 0.0012011471
+    rot_z: 0.06219127
     scale:
-    - 0.9999995
-    - 0.9999979
+    - 0.99999934
+    - 0.99999774
     - 0.99999785
   mesh:
     source:
@@ -1362,8 +1362,8 @@ nodes:
     - 109.207214
     - 0.73517776
     - -22.25174
-    rot_x: 0.015247456
-    rot_y: 0.00063602463
+    rot_x: 0.015247453
+    rot_y: 0.00063602446
     rot_z: 0.08337719
   mesh:
     source:
@@ -2543,7 +2543,7 @@ nodes:
   transform:
     pos:
     - 112.04044
-    - 1.9209999
+    - 1.922263
     - -20.202793
   mesh:
     source:
@@ -2733,9 +2733,9 @@ nodes:
     - 117.89051
     - 1.3789537
     - -19.293173
-    rot_x: -0.00096544786
-    rot_y: -0.000004861592
-    rot_z: 0.010071078
+    rot_x: -0.0009654482
+    rot_y: -0.0000048615952
+    rot_z: 0.010071081
   mesh:
     source:
       uid: 7184530572798422640
@@ -3012,6 +3012,309 @@ nodes:
         material:
           uid: 6119901102190610431
           path: meshes/станции дозирования реагентов/Indicator_Green.gmat
+- id: 15901623255758847453
+  name: GE_ResearchJournal_Open_R17
+  kind: mesh
+  transform:
+    pos:
+    - 111.64686
+    - 1.9198761
+    - -20.346989
+  mesh:
+    source:
+      uid: 13821136981639180891
+      path: meshes/GE_ResearchJournal_Open_R17.gem
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 2364573635007130594
+        path: materials/Default.gmat
+    surfaces:
+    - index: 0
+      name: 01_Cover_Charcoal_Canvas
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 1
+      name: 02_Spine_Aged_Leather
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 2
+      name: 03_Paper_Block
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 3
+      name: 04_Paper_Amber
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 4
+      name: 05_Photo_Silver_Gelatin
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 5
+      name: 06_Dark_Ink
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 6
+      name: 07_Engineering_Indigo
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 7
+      name: 08_Weathered_Brass
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+    - index: 8
+      name: 09_Wear_And_Stains
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 2364573635007130594
+          path: materials/Default.gmat
+- id: 11314281636162730857
+  name: MD7
+  kind: mesh
+  transform:
+    pos:
+    - 111.65501
+    - 1.9198761
+    - -20.794497
+    scale:
+    - 0.1
+    - 0.1
+    - 0.1
+  mesh:
+    source:
+      uid: 12298798271753114512
+      path: meshes/MechanicalDecoder/MD7.gem
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 16606847012426240780
+        path: meshes/MechanicalDecoder/MD7_Metal.gmat
+    surfaces:
+    - index: 0
+      name: MD7_Metal
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 16606847012426240780
+          path: meshes/MechanicalDecoder/MD7_Metal.gmat
+    - index: 1
+      name: MD7_Inscription
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 1014097395934270235
+          path: meshes/MechanicalDecoder/MD7_Inscription.gmat
+    - index: 2
+      name: MD7_Light
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 5200712845558646823
+          path: meshes/MechanicalDecoder/MD7_Light.gmat
+  animation:
+    layers:
+    - clip: Idle
+- id: 5095461073663723622
+  name: GE_DNA_Container
+  kind: mesh
+  transform:
+    pos:
+    - 111.06719
+    - 1.9128584
+    - -20.293198
+    scale:
+    - 0.100000076
+    - 0.10000006
+    - 0.100000046
+  mesh:
+    source:
+      uid: 9081195326025529415
+      path: meshes/GE_DNA_Container/GE_DNA_Container.gem
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 8550599307558713824
+        path: meshes/GE_DNA_Container/GE_DNA_Container_PBR.gmat
+    surfaces:
+    - index: 0
+      name: GE_DNA_Container_PBR
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 8550599307558713824
+          path: meshes/GE_DNA_Container/GE_DNA_Container_PBR.gmat
 - id: 11105881705478282549
   name: Туманный объём 1
   kind: fog_volume

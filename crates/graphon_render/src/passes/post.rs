@@ -4,7 +4,7 @@
 //! фуллскрин-блитом в промежуточный sRGB-таргет; он же выводит debug views.
 //! CAS — фаза 3.
 
-use crate::stage::{CLEAR_BLACK, FrameContext, fullscreen_draw};
+use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 #[path = "post/local_graph_mix.rs"]
 mod local_graph_mix;
@@ -57,7 +57,11 @@ fn draw_graph(
         // The graph result is already in this attachment; add the original input
         // using fixed-function color blending, not a sampled destination. This
         // works also for raw authored shaders and never touches TAA history.
-        let pipelines = ctx.resources.local_graph_mix.as_ref().expect("prepared graph blend");
+        let pipelines = ctx
+            .resources
+            .local_graph_mix
+            .as_ref()
+            .expect("prepared graph blend");
         pipelines.blend_original(&mut pass, source, strength);
     }
 }
@@ -143,7 +147,10 @@ pub fn run_composite(ctx: &mut FrameContext) {
     let kuwahara = ctx.resources.advanced_post.kuwahara.as_ref();
     let distortion = ctx.resources.advanced_post.distortion.as_ref();
     let mut target = crate::post_chain::PostSource::composite_target(
-        graphs.len() + usize::from(lut.is_some()) + usize::from(kuwahara.is_some()) + usize::from(distortion.is_some()),
+        graphs.len()
+            + usize::from(lut.is_some())
+            + usize::from(kuwahara.is_some())
+            + usize::from(distortion.is_some()),
     );
     fullscreen_draw(
         ctx.encoder,

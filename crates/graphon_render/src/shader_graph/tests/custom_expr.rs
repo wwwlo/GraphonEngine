@@ -135,6 +135,27 @@ fn sg19_custom_expr_emits_and_validates() {
         "подстановка входов и let-объявление выхода: {src}"
     );
     validate_wgsl(&src).unwrap();
+    assert!(!src.contains(SG_EXPORT_HEADER));
+    let functions = fn_map(vec![("shader_graphs/functions/cust.gsf", 93, fn_g.clone())]);
+    let export = fragment_source_export(MESH_WGSL, &g, &functions).unwrap();
+    validate_wgsl(&export).unwrap();
+    let (_, bodies) = crate::shader_graph_import::wgsl_to_graph_full(&export).unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(
+        bodies[0].to_gsg_string().unwrap(),
+        fn_g.to_gsg_string().unwrap()
+    );
+    // A stale comment cannot silently replace an edited WGSL expression.
+    let edited = export.replace("normalize(sg1_0) * 0.0", "normalize(sg1_0) * 1.0");
+    assert_ne!(edited, export);
+    assert!(crate::shader_graph_import::wgsl_to_graph_full(&edited).is_err());
+    let statements = "    let sg1_0 = c;\n    let sg2_0 = normalize(sg1_0) * 0.0;";
+    let reordered = export.replace(
+        statements,
+        &statements.lines().rev().collect::<Vec<_>>().join("\n"),
+    );
+    assert_ne!(reordered, export);
+    assert!(crate::shader_graph_import::wgsl_to_graph_full(&reordered).is_err());
     // YAML roundtrip ноды.
     let text = fn_g.to_gsg_string().unwrap();
     let back = ShaderGraph::from_gsg_str(&text).unwrap();

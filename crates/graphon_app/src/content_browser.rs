@@ -85,8 +85,17 @@ pub(crate) fn register_asset_drop_preview(ui: &egui::Ui, preview: AssetDropPrevi
         // A filesystem drop always means "into", never reorder siblings.
         DropZone::Into.paint(ui, preview.rect);
     } else {
-        let color = if preview.valid { ACCENT } else { crate::theme::STATUS_ERROR };
-        ui.painter().rect_stroke(preview.rect, 3.0, Stroke::new(2.0, color), StrokeKind::Inside);
+        let color = if preview.valid {
+            ACCENT
+        } else {
+            crate::theme::STATUS_ERROR
+        };
+        ui.painter().rect_stroke(
+            preview.rect,
+            3.0,
+            Stroke::new(2.0, color),
+            StrokeKind::Inside,
+        );
     }
     ui.ctx().data_mut(|data| {
         data.insert_temp(asset_drop_preview_id(), preview);
@@ -578,12 +587,18 @@ pub fn scan_dir(root: &Path, rel: &str) -> Vec<AssetEntry> {
     scan_dir_checked(root, rel, &|| true).unwrap_or_default()
 }
 
-fn scan_dir_checked(root: &Path, rel: &str, current: &impl Fn() -> bool) -> Result<Vec<AssetEntry>, String> {
+fn scan_dir_checked(
+    root: &Path,
+    rel: &str,
+    current: &impl Fn() -> bool,
+) -> Result<Vec<AssetEntry>, String> {
     let dir = fs_ops::checked_rel(root, rel, true)?;
     let read = std::fs::read_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let (mut folders, mut files) = (Vec::new(), Vec::new());
     for e in read {
-        if !current() { return Err("Отменено".into()); }
+        if !current() {
+            return Err("Отменено".into());
+        }
         let e = e.map_err(|error| format!("{}: {error}", dir.display()))?;
         let Some(safe_meta) = crate::asset_ids::asset_scan_metadata(&e.path()) else {
             continue;
@@ -697,8 +712,8 @@ mod viewport;
 mod viewport_tests;
 use viewport::{TileSlot, TreeRow};
 mod fs_ops;
-mod navigation;
 mod listing_async;
+mod navigation;
 mod reveal;
 pub(crate) use folder_ui::*;
 use navigation::*;
@@ -1040,7 +1055,9 @@ impl Browser {
     /// «file:{rel}».
     pub fn invalidate_asset(&mut self, rel: &str) {
         self.invalidate_listing();
-        if self.mesh_names.contains_key(rel) { Arc::make_mut(&mut self.mesh_names).remove(rel); }
+        if self.mesh_names.contains_key(rel) {
+            Arc::make_mut(&mut self.mesh_names).remove(rel);
+        }
         if self
             .params_tex
             .as_ref()
@@ -1152,13 +1169,17 @@ impl Browser {
     }
 
     fn needs_mesh_names(rel: &str) -> bool {
-        Path::new(rel).extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
-            ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
+        Path::new(rel)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
     }
 
     fn read_browser_mesh_names(root: &Path, rel: &str) -> Vec<String> {
         // Recheck the directory policy at access, not just at enumeration.
-        let Ok(path) = fs_ops::checked_rel(root, rel, false) else { return Vec::new(); };
+        let Ok(path) = fs_ops::checked_rel(root, rel, false) else {
+            return Vec::new();
+        };
         read_mesh_names(&path)
     }
 
@@ -1292,7 +1313,9 @@ impl Browser {
         }
         let remap = |key: &str| remap_key(key, old, new);
         self.remap_navigation(old, new);
-        if let Some(cursor) = &mut self.tree_cursor { cursor.remap(old, new); }
+        if let Some(cursor) = &mut self.tree_cursor {
+            cursor.remap(old, new);
+        }
         self.expanded = self
             .expanded
             .iter()
@@ -1656,7 +1679,9 @@ fn browser_body_ui(
         });
 
     egui::CentralPanel::no_frame().show(ui, |ui| {
-        if session.browser.listing_status_ui(ui) { return; }
+        if session.browser.listing_status_ui(ui) {
+            return;
+        }
         let search_active = !session.browser.search.trim().is_empty();
         let cwd = session.browser.cwd.clone();
         let allow_background = !search_active && cwd != BUILTIN_REL && cwd != FAVORITES_REL;
@@ -1673,10 +1698,14 @@ fn browser_body_ui(
                     asset_drag_autoscroll(ui);
                     ui.add_space(4.0);
                     #[cfg(test)]
-                    if session.browser.view == ViewMode::Details { details_header(ui); }
+                    if session.browser.view == ViewMode::Details {
+                        details_header(ui);
+                    }
                     viewport::grid_ui(ui, world, session, previews);
-                    allow_background.then(|| ui.allocate_response(ui.available_size(), Sense::click()))
-                }).inner
+                    allow_background
+                        .then(|| ui.allocate_response(ui.available_size(), Sense::click()))
+                })
+                .inner
         };
         if let Some(bg) = empty.filter(|_| allow_background) {
             folder_drop_target(ui, session, &bg, &cwd);
@@ -1741,9 +1770,7 @@ fn browser_body_ui(
                 }
                 if ui
                     .button("Создать объёмный Shader Graph")
-                    .on_hover_text(
-                        "Volume .gsg: локальный туман, облака и дым с 3D raymarch",
-                    )
+                    .on_hover_text("Volume .gsg: локальный туман, облака и дым с 3D raymarch")
                     .clicked()
                 {
                     new_shader_graph_asset(world, session, &cwd, MaterialPreset::Volume);
@@ -1788,12 +1815,7 @@ fn browser_body_ui(
                     .on_hover_text("Граф .gsg с пресетом Custom Lighting")
                     .clicked()
                 {
-                    new_shader_graph_asset(
-                        world,
-                        session,
-                        &cwd,
-                        MaterialPreset::CustomLighting,
-                    );
+                    new_shader_graph_asset(world, session, &cwd, MaterialPreset::CustomLighting);
                     ui.close();
                 }
                 // Пустая сцена .ges (как Ctrl+N редактора): двойной
@@ -1813,11 +1835,7 @@ fn browser_body_ui(
                     .on_hover_text("Новый ассет .gecv: кривая MinMaxCurve")
                     .clicked()
                 {
-                    new_curve_file(
-                        session,
-                        &cwd,
-                        crate::curve::CurveAsset::default_curve(),
-                    );
+                    new_curve_file(session, &cwd, crate::curve::CurveAsset::default_curve());
                     ui.close();
                 }
                 if ui
@@ -1825,11 +1843,7 @@ fn browser_body_ui(
                     .on_hover_text("Новый ассет .gecv: градиент цвета")
                     .clicked()
                 {
-                    new_curve_file(
-                        session,
-                        &cwd,
-                        crate::curve::CurveAsset::default_gradient(),
-                    );
+                    new_curve_file(session, &cwd, crate::curve::CurveAsset::default_gradient());
                     ui.close();
                 }
                 // Карта ввода .geim — действия/оси для Play-режима
@@ -1865,9 +1879,7 @@ fn browser_body_ui(
                 }
                 if ui
                     .button("Создать анимационную машину")
-                    .on_hover_text(
-                        "Новый ассет .geam: анимации скелета + кривые смешивания",
-                    )
+                    .on_hover_text("Новый ассет .geam: анимации скелета + кривые смешивания")
                     .clicked()
                 {
                     new_machine_file(session, &cwd);
@@ -2039,7 +2051,8 @@ fn tree_row_ui(
                 ui.add_space(18.0);
                 paint_folder_icon(ui);
                 ui.add_space(17.0);
-                let selected = session.browser.selection_contains_rel(&folder) || (session.browser.tree_cursor.is_none() && cwd == folder);
+                let selected = session.browser.selection_contains_rel(&folder)
+                    || (session.browser.tree_cursor.is_none() && cwd == folder);
                 let lbl = ui.add(
                     egui::Button::selectable(selected, last_seg(&folder))
                         .sense(Sense::click_and_drag()),
@@ -2085,7 +2098,11 @@ fn tree_directory_ui(
         ui.add_space(depth as f32 * 14.0 + 2.0);
         // Треугольник раскрытия (рисован — глифы шрифта не гарантированы).
         let has_children = session.browser.folder_has_children(index);
-        let sense = if has_children { Sense::click() } else { Sense::hover() };
+        let sense = if has_children {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
         let (tri, tri_resp) = ui.allocate_exact_size(vec2(13.0, 16.0), sense);
         #[cfg(test)]
         {
@@ -2129,7 +2146,8 @@ fn tree_directory_ui(
                 }
             }
         } else {
-            let selected = session.browser.selection_contains_rel(d) || (session.browser.tree_cursor.is_none() && cwd == d);
+            let selected = session.browser.selection_contains_rel(d)
+                || (session.browser.tree_cursor.is_none() && cwd == d);
             let lbl =
                 ui.add(egui::Button::selectable(selected, name).sense(Sense::click_and_drag()));
             if lbl.clicked() {

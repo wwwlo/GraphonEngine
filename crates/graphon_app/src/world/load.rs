@@ -707,7 +707,7 @@ impl World {
             compute_sg_params: HashMap::new(),
             free_light: None,
             free_compute: Vec::new(),
-            last_view_source: std::cell::Cell::new((false, None)),
+            last_view_source: std::cell::Cell::new((false, None, None)),
             warned_sg_textures: std::cell::RefCell::new(std::collections::HashSet::new()),
             sg_param_cache: std::cell::RefCell::new(HashMap::new()),
             sg_graph_revision: 0,
@@ -769,6 +769,10 @@ impl World {
             },
             // Солнце и приглушённый заполняющий свет — часть сцены
             // (баланс и комментарии — в scene.rs::demo).
+            time_of_day: scene.time_of_day.clone(),
+            time_state: scene.time_of_day.clock.initial_state(),
+            time_overrides: Default::default(),
+            sky_time_cache: Default::default(),
             sun: scene.to_sun(),
             ambient_sky: scene.ambient_sky(),
             ambient_ground: scene.ambient_ground(),
@@ -919,7 +923,10 @@ impl World {
         }
 
         world.sky_env_intensity = scene.sky_env_intensity;
-        world.cloud_thickness.selected.clone_from(&scene.cloud_thickness_map);
+        world
+            .cloud_thickness
+            .selected
+            .clone_from(&scene.cloud_thickness_map);
         world.restore_sky_selection(scene);
         world.apply_scene_fog(&scene.fog);
         // Навмеш (.genav): декод сетки из rel-пути — та же сетка в

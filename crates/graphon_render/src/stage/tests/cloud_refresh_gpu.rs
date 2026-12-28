@@ -2,18 +2,29 @@ use super::*;
 
 fn read_projection(h: &Harness) -> [f32; 4] {
     use crate::resources::{CLOUD_PROJECTION_BYTES, LIGHTS_UNIFORM_SIZE};
-    assert_eq!((LIGHTS_UNIFORM_SIZE, CLOUD_PROJECTION_BYTES),(2048,16));
-    let buf = h.d.create_buffer(&BufferDescriptor { label: Some("cloud projection readback"),
-        size: 16, usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ, mapped_at_creation: false });
+    assert_eq!((LIGHTS_UNIFORM_SIZE, CLOUD_PROJECTION_BYTES), (2048, 16));
+    let buf = h.d.create_buffer(&BufferDescriptor {
+        label: Some("cloud projection readback"),
+        size: 16,
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
     let mut enc = h.d.create_command_encoder(&Default::default());
-    enc.copy_buffer_to_buffer(&h.r.resources.lights_buffer,LIGHTS_UNIFORM_SIZE,&buf,0,16);
+    enc.copy_buffer_to_buffer(
+        &h.r.resources.lights_buffer,
+        LIGHTS_UNIFORM_SIZE,
+        &buf,
+        0,
+        16,
+    );
     h.q.submit([enc.finish()]);
-    let (tx,rx) = std::sync::mpsc::channel();
-    buf.slice(..).map_async(MapMode::Read, move |r| tx.send(r).unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    buf.slice(..)
+        .map_async(MapMode::Read, move |r| tx.send(r).unwrap());
     h.d.poll(PollType::wait_indefinitely()).unwrap();
     rx.recv().unwrap().unwrap();
     let data = buf.slice(..).get_mapped_range().unwrap();
-    std::array::from_fn(|i| f32::from_le_bytes(data[i*4..(i+1)*4].try_into().unwrap()))
+    std::array::from_fn(|i| f32::from_le_bytes(data[i * 4..(i + 1) * 4].try_into().unwrap()))
 }
 
 /// Read the actual GPU range, not a CPU copy or a mocked map.
@@ -21,16 +32,32 @@ fn read_projection(h: &Harness) -> [f32; 4] {
 #[test]
 #[ignore = "requires hardware Vulkan"]
 fn cloud_projection_metadata_gpu() {
-    use crate::{atmosphere::{AtmosphereSnapshot, CloudMode}, snapshot::{DirectionalSnapshot, SkySource}};
+    use crate::{
+        atmosphere::{AtmosphereSnapshot, CloudMode},
+        snapshot::{DirectionalSnapshot, SkySource},
+    };
     let mut h = Harness::new();
-    let mut s = snap_with(std::sync::Arc::new(MeshLibrary::procedural()), MeshId::CUBE, Mat4::IDENTITY);
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
     let mut air = AtmosphereSnapshot::default();
     air.clouds.coverage = 0.6;
     air.clouds.scale_m = 20_000.;
     air.clouds.wind_mps = [3., -5.];
-    s.sun = Some(DirectionalSnapshot { dir_to_light: Vec3::Y, color: Vec3::ONE, intensity: 1., sun_size: 0. });
+    s.sun = Some(DirectionalSnapshot {
+        dir_to_light: Vec3::Y,
+        color: Vec3::ONE,
+        intensity: 1.,
+        sun_size: 0.,
+    });
     s.camera.position = Vec3::new(-123_456.75, 4., 192_873.5);
-    for mode in [CloudMode::Static, CloudMode::Dynamic2D, CloudMode::Volumetric] {
+    for mode in [
+        CloudMode::Static,
+        CloudMode::Dynamic2D,
+        CloudMode::Volumetric,
+    ] {
         air.clouds.mode = mode;
         s.sky_source = SkySource::Atmosphere(air);
         for t in [0., 0.28125, 487.5] {
@@ -41,13 +68,21 @@ fn cloud_projection_metadata_gpu() {
                 h.r.abort_frame();
                 s.time_s = t;
             }
-            let commands = h.record(&s); h.q.submit(commands);
+            let commands = h.record(&s);
+            h.q.submit(commands);
             let tex = h.r.resources.cloud_shadow_view.texture();
             assert_eq!((tex.width(), tex.height()), (1024, 1024));
             let grid = read_projection(&h);
-            assert_eq!(&grid[2..], &[0.,1.]);
-            let wind = if mode == CloudMode::Static { [0.; 2] } else { [-5.*t, 3.*t] };
-            for (i,p) in [s.camera.position.z,s.camera.position.x].into_iter().enumerate() {
+            assert_eq!(&grid[2..], &[0., 1.]);
+            let wind = if mode == CloudMode::Static {
+                [0.; 2]
+            } else {
+                [-5. * t, 3. * t]
+            };
+            for (i, p) in [s.camera.position.z, s.camera.position.x]
+                .into_iter()
+                .enumerate()
+            {
                 let phase = p - wind[i];
                 let texel_m = 24_000. / 1024.;
                 let expected = p + ((phase / texel_m).round() * texel_m - phase);
@@ -56,7 +91,8 @@ fn cloud_projection_metadata_gpu() {
         }
     }
     s.sky_source = SkySource::Procedural;
-    let commands = h.record(&s); h.q.submit(commands);
+    let commands = h.record(&s);
+    h.q.submit(commands);
     assert_eq!(read_projection(&h), [0.; 4]);
 }
 
@@ -66,23 +102,39 @@ fn cloud_projection_metadata_gpu() {
 #[test]
 #[ignore = "requires hardware Vulkan"]
 fn cloud_refresh_lifecycle_gpu() {
-    use crate::{atmosphere::{AtmosphereSnapshot, CloudMode}, snapshot::{DirectionalSnapshot, SkySource}};
+    use crate::{
+        atmosphere::{AtmosphereSnapshot, CloudMode},
+        snapshot::{DirectionalSnapshot, SkySource},
+    };
     let mut h = Harness::new();
-    let mut s = snap_with(std::sync::Arc::new(MeshLibrary::procedural()), MeshId::CUBE, Mat4::IDENTITY);
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
     let mut a = AtmosphereSnapshot::default();
     a.clouds.mode = CloudMode::Volumetric;
     a.clouds.wind_mps = [5., 5.];
     a.clouds.coverage = 0.65;
     s.sky_source = SkySource::Atmosphere(a);
-    s.sun = Some(DirectionalSnapshot { dir_to_light: Vec3::Y, color: Vec3::ONE, intensity: 4., sun_size: 0.01 });
+    s.sun = Some(DirectionalSnapshot {
+        dir_to_light: Vec3::Y,
+        color: Vec3::ONE,
+        intensity: 4.,
+        sun_size: 0.01,
+    });
     s.camera.position = Vec3::new(0., 4., 0.);
     s.time_s = 0.;
     let submit = |h: &mut Harness, s: &RenderSnapshot| {
         let cmds = h.record(s);
         h.q.submit(cmds);
         h.d.poll(PollType::wait_indefinitely()).unwrap();
-        h.r.take_frame_report().unwrap().stages.into_iter()
-            .flat_map(|stage| stage.sub_passes).collect::<Vec<_>>()
+        h.r.take_frame_report()
+            .unwrap()
+            .stages
+            .into_iter()
+            .flat_map(|stage| stage.sub_passes)
+            .collect::<Vec<_>>()
     };
     let has = |labels: &[String], name: &str| labels.iter().any(|s| s == name);
     let panorama = |h: &Harness| {
@@ -121,7 +173,10 @@ fn cloud_refresh_lifecycle_gpu() {
     assert!(has(&seed, "cloud panorama: 2 samples") && has(&seed, "cloud shadow"));
     for (key, value) in [(7, 0u8), (8, 255u8)] {
         s.cloud_thickness_map = Some(crate::snapshot::FogNoiseSnapshot {
-            key, width: 2, height: 2, gray8: vec![value; 4].into()
+            key,
+            width: 2,
+            height: 2,
+            gray8: vec![value; 4].into(),
         });
         let mask = submit(&mut h, &s);
         assert!(has(&mask, "cloud panorama: 2 samples") && has(&mask, "cloud shadow"));

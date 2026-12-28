@@ -653,7 +653,14 @@ fn sampler_ui(ui: &mut egui::Ui, id: egui::Id, p: &mut SgParam) {
         Some(name) => ui.weak(name),
         None => ui.colored_label(WARN_AMBER, "⚠ вне таблицы пресетов"),
     };
-    crate::sg_details::sampler_rows_ui(ui, id, &mut hint.filter, &mut hint.wrap, &mut hint.aniso, false);
+    crate::sg_details::sampler_rows_ui(
+        ui,
+        id,
+        &mut hint.filter,
+        &mut hint.wrap,
+        &mut hint.aniso,
+        false,
+    );
 }
 
 fn array_ui(ui: &mut egui::Ui, p: &mut SgParam) {

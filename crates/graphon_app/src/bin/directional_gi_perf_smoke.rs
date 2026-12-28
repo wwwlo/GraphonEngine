@@ -71,8 +71,7 @@ fn main() {
     });
     let view = target.create_view(&Default::default());
     let registry = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let scene = SceneData::load(&path, &registry)
-    .expect("scene");
+    let scene = SceneData::load(&path, &registry).expect("scene");
     let mut world = World::from_scene_in(&scene, &registry);
     if path.ends_with("directional_gi_cornell.ges") {
         world.set_free_camera(glam::vec3(0.0, 2.1, 6.8), glam::vec3(0.0, 1.8, -0.5));

@@ -9,30 +9,31 @@ pub mod anim;
 pub mod atmosphere;
 pub mod blend_space;
 pub mod bvh;
+pub mod celestial;
 pub mod clouds;
-pub mod hybrid_trace;
 pub mod compute_preview;
 pub mod csm;
 pub mod debug_view;
 pub mod deformable_gpu;
 mod deformable_modifier;
+pub mod hybrid_trace;
 pub use deformable_modifier::{PostModifierBinding, PostModifierResource};
 pub mod draw_list;
 pub mod foliage;
 pub mod gem;
 pub mod gpu_timer;
-pub mod profiler_audit;
-pub mod profiler_export;
 pub mod hash;
 pub mod mesh;
 pub mod nla;
 pub mod paint;
 pub mod pose_mod;
-pub mod preview;
 mod post_chain;
+pub mod preview;
 pub mod probe;
 pub mod procedural_geometry;
 pub mod procedural_scatter;
+pub mod profiler_audit;
+pub mod profiler_export;
 pub mod simulation_billboard;
 pub mod simulation_mesh_lod;
 pub mod vertex_composition;
@@ -40,8 +41,8 @@ pub mod passes {
     pub(crate) mod atmosphere;
     pub mod blit;
     pub mod bloom;
-    pub(crate) mod clouds;
     pub(crate) mod cloud_thickness;
+    pub(crate) mod clouds;
     pub mod composite_depth;
     pub mod cull;
     pub mod custom_indirect;
@@ -92,16 +93,16 @@ pub mod passes {
     pub mod wireframe;
 }
 mod advanced_post;
-mod optical_mix;
 pub mod anamorphic_streaks;
+pub mod kuwahara;
 pub mod lens_dirt;
 pub mod lens_distortion;
-pub mod kuwahara;
+mod optical_mix;
 pub mod sharpen_deblur;
 pub use anamorphic_streaks::AnamorphicStreaksSettings;
+pub use kuwahara::KuwaharaSettings;
 pub use lens_dirt::{LensDirtMask, LensDirtSettings};
 pub use lens_distortion::LensDistortionSettings;
-pub use kuwahara::KuwaharaSettings;
 pub use sharpen_deblur::{SharpenDeblurMode, SharpenDeblurSettings};
 pub mod bokeh_dof;
 pub mod local_exposure;
@@ -111,6 +112,7 @@ pub use bokeh_dof::BokehDofSettings;
 pub use local_exposure::LocalExposureSettings;
 pub use lut3d::Lut3dSettings;
 pub use motion_blur::MotionBlurSettings;
+pub mod graph_texture;
 pub mod material_pass;
 mod raster_morph;
 pub mod raytracing;
@@ -118,7 +120,6 @@ pub mod render_graph;
 pub mod resources;
 mod sah;
 pub mod scalar_texture;
-pub mod graph_texture;
 pub mod sg_runtime;
 pub mod shader_code;
 pub mod shader_graph;
@@ -134,8 +135,8 @@ pub mod tri_bvh;
 pub mod ui_designer;
 
 pub use debug_view::{DebugCategory, DebugView};
-pub use resources::ssrtgi_miss_queue::SsrtgiMissQueueStatus;
 pub use render_graph::{EdgeKind, FrameReport, PassCategory, ReportSlot};
+pub use resources::ssrtgi_miss_queue::SsrtgiMissQueueStatus;
 pub use shader_code::{
     validate_shader_code, STARTER_COMPUTE, STARTER_GLASS, STARTER_MATERIAL_PASS, STARTER_POST,
     STARTER_SURFACE,
@@ -255,7 +256,8 @@ mod tests {
     #[test]
     fn wgsl_shaders_parse() {
         for mapped in [false, true] {
-            let src = crate::passes::cloud_thickness::shader(crate::passes::atmosphere::SOURCE, mapped);
+            let src =
+                crate::passes::cloud_thickness::shader(crate::passes::atmosphere::SOURCE, mapped);
             naga::front::wgsl::parse_str(&src).unwrap();
         }
         for (name, raw) in [
@@ -439,6 +441,8 @@ mod tests {
                     include_str!("../../../shaders/triangle_intersect.wgsl"),
                     "\n",
                     include_str!("../../../shaders/triangle_wide_query.wgsl"),
+                    "\n",
+                    include_str!("../../../shaders/celestial_model.wgsl"),
                     "\n",
                     include_str!("../../../shaders/sky_radiance.wgsl"),
                     "\n",

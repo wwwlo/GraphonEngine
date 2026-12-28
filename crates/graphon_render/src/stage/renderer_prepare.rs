@@ -189,12 +189,8 @@ impl Renderer {
     /// CSM-математики.
     pub(crate) fn compute_csm(snapshot: &RenderSnapshot) -> Vec<crate::csm::Cascade> {
         let cam = &snapshot.camera;
-        let sun_dir = snapshot
-            .sun
-            .filter(|s| s.intensity > 0.0)
-            .map(|s| s.dir_to_light)
-            .unwrap_or_else(|| vec3(0.0, 1.0, 0.0));
-        if snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false) {
+        if let Some(sun) = snapshot.direct_sun() {
+            let sun_dir = sun.dir_to_light;
             // Настройки теней узла «Мир»: границы каскадов — ручные сплиты,
             // АБСОЛЮТНЫЕ метры (не масштабируются ни max_distance сцены,
             // ни far камеры; последний каскад = min(max_distance, far));
@@ -676,7 +672,11 @@ impl Renderer {
         let prev_view_proj = self.prev_view_proj.unwrap_or(view_proj);
         // Первый кадр / выключенный TAA — alpha=1 (прозрачная история);
         // иначе — вес истории из снапшота (ползунок редактора).
-        let taa_alpha = if !strict && !reset_post_history && snapshot.taa_enabled && self.prev_view_proj.is_some() {
+        let taa_alpha = if !strict
+            && !reset_post_history
+            && snapshot.taa_enabled
+            && self.prev_view_proj.is_some()
+        {
             snapshot.taa_history_alpha
         } else {
             1.0
@@ -701,54 +701,78 @@ impl Renderer {
             self.frame_index,
         );
         let sky_key = sky_plan.key;
-        let transport_sky = if snapshot.sky_source.atmosphere().is_some() {
-            sky_plan.source
-        } else {
-            sky_key
-        };
+        let transport_sky =
+            if snapshot.celestial.automatic || snapshot.sky_source.atmosphere().is_some() {
+                sky_plan.source
+            } else {
+                sky_key
+            };
         let pt_key = pt_scene_key(snapshot, snapshot.pt_temporal_enabled) ^ sky_key;
         let pt_reset = strict || self.pt_prev_key != Some(pt_key);
         self.pt_prev_key = (!strict).then_some(pt_key);
 
         // A RGB history only exists for temporal SSRTGI; never allocate it for
         // debug counters, strict frame rendering or other GI algorithms.
-        let ycocg_active = snapshot.ssrtgi_ycocg_active() && !self.resources.rt.rgb_audit
+        let ycocg_active = snapshot.ssrtgi_ycocg_active()
+            && !self.resources.rt.rgb_audit
             && self.resources.rt.directional_sh().is_none();
         let new_ycocg_history = ycocg_active && self.resources.rt.ycocg.is_none();
         if new_ycocg_history {
             self.resources.rt.ycocg = Some(crate::resources::ycocg_history::YcocgHistory::new(
-                device, &self.resources.rt, &self.resources.frame_buffer,
+                device,
+                &self.resources.rt,
+                &self.resources.frame_buffer,
             ));
         } else if !ycocg_active {
             self.resources.rt.ycocg = None;
         }
-        let rgb_active = snapshot.ssrtgi_rgb_active() && !ycocg_active
+        let rgb_active = snapshot.ssrtgi_rgb_active()
+            && !ycocg_active
             && snapshot.gi_accum_enabled
             && !strict
             && !self.resources.rt.rgb_audit;
         let new_rgb_history = rgb_active && self.resources.rt.rgb_motion.is_none();
         if new_rgb_history {
-            self.resources.rt.rgb_motion = Some(crate::resources::rgb_motion::RgbMotionHistory::new(
-                device, &self.resources.rt, &self.resources.frame_buffer,
-            ));
+            self.resources.rt.rgb_motion =
+                Some(crate::resources::rgb_motion::RgbMotionHistory::new(
+                    device,
+                    &self.resources.rt,
+                    &self.resources.frame_buffer,
+                ));
         } else if !rgb_active {
             self.resources.rt.rgb_motion = None;
         }
         let gi_key = gi_scene_key(snapshot) ^ transport_sky;
-        let rgb_cut = self.resources.rt.rgb_motion.as_mut().is_some_and(|history| {
-            let forward = -cam.inv_view.z_axis.truncate().normalize_or_zero();
-            let previous_forward = history.previous_forward.replace(forward);
-            snapshot.reset_history || self.prev_camera_pos.is_some_and(|p| p.distance(cam.position) > 5.0)
-                || previous_forward.is_none_or(|f| f.dot(forward) < 0.5)
-        });
+        let rgb_cut = self
+            .resources
+            .rt
+            .rgb_motion
+            .as_mut()
+            .is_some_and(|history| {
+                let forward = -cam.inv_view.z_axis.truncate().normalize_or_zero();
+                let previous_forward = history.previous_forward.replace(forward);
+                snapshot.reset_history
+                    || self
+                        .prev_camera_pos
+                        .is_some_and(|p| p.distance(cam.position) > 5.0)
+                    || previous_forward.is_none_or(|f| f.dot(forward) < 0.5)
+            });
         let ycocg_cut = self.resources.rt.ycocg.as_mut().is_some_and(|history| {
             let forward = -cam.inv_view.z_axis.truncate().normalize_or_zero();
             let previous = history.previous_forward.replace(forward);
-            snapshot.reset_history || self.prev_camera_pos.is_some_and(|p| p.distance(cam.position) > 5.0)
+            snapshot.reset_history
+                || self
+                    .prev_camera_pos
+                    .is_some_and(|p| p.distance(cam.position) > 5.0)
                 || previous.is_none_or(|f| f.dot(forward) < 0.5)
         });
-        let gi_reset = strict || new_rgb_history || rgb_cut || new_ycocg_history || ycocg_cut
-            || self.gi_prev_key != Some(gi_key) || self.prev_view_proj.is_none();
+        let gi_reset = strict
+            || new_rgb_history
+            || rgb_cut
+            || new_ycocg_history
+            || ycocg_cut
+            || self.gi_prev_key != Some(gi_key)
+            || self.prev_view_proj.is_none();
         self.gi_prev_key = (!strict).then_some(gi_key);
 
         if let Some(temporal) = self
@@ -806,17 +830,39 @@ impl Renderer {
             frame_uniform_as_bytes(&acc_params),
         );
 
-        let fog_frustum=crate::resources::fog_media::FogFrustum::new(&snapshot.camera,
-            crate::stage::scene_keys::fog_volume_far(snapshot),internal_size);
-        let (media,fields_changed)=self.resources.fog_fields.prepare(device,queue,
-            snapshot.local_fog_enabled,&snapshot.fog_media,&fog_frustum);
-        self.resources.ensure_fog_textures(device,queue,snapshot.fog_noise.as_ref(),fields_changed);
+        let fog_frustum = crate::resources::fog_media::FogFrustum::new(
+            &snapshot.camera,
+            crate::stage::scene_keys::fog_volume_far(snapshot),
+            internal_size,
+        );
+        let (media, fields_changed) = self.resources.fog_fields.prepare(
+            device,
+            queue,
+            snapshot.local_fog_enabled,
+            &snapshot.fog_media,
+            &fog_frustum,
+        );
+        self.resources.ensure_fog_textures(
+            device,
+            queue,
+            snapshot.fog_noise.as_ref(),
+            fields_changed,
+        );
         // Froxel-туман: EMA-история с репроекцией (fog_scatter.wgsl) —
         // камера в ключ НЕ входит (вращение/перемещение репроецируется
         // по prev_view_proj, дискретизацию добирает субвоксельный джиттер).
-        let fog_key = fog_scene_key(snapshot, internal_size) ^ self.resources.fog_fields.selection_revision.wrapping_mul(0x9e3779b97f4a7c15);
-        let fog_cut=self.prev_camera_pos.is_some_and(|p|p.distance(snapshot.camera.position)>5.0)
-            || self.prev_camera_fwd.is_some_and(|f| f.dot((-snapshot.camera.view.z_axis.truncate()).normalize())<0.5);
+        let fog_key = fog_scene_key(snapshot, internal_size)
+            ^ self
+                .resources
+                .fog_fields
+                .selection_revision
+                .wrapping_mul(0x9e3779b97f4a7c15);
+        let fog_cut = self
+            .prev_camera_pos
+            .is_some_and(|p| p.distance(snapshot.camera.position) > 5.0)
+            || self.prev_camera_fwd.is_some_and(|f| {
+                f.dot((-snapshot.camera.view.z_axis.truncate()).normalize()) < 0.5
+            });
         // Reverse playback/seek moves the world-space noise backwards. The
         // exposure time step is positive-clamped and cannot represent that jump.
         let fog_time_reversed = snapshot.time_s < self.prev_time_s;
@@ -824,7 +870,7 @@ impl Renderer {
             self.fog_prev_key = None;
             1.0
         } else if self.fog_prev_key == Some(fog_key) {
-            snapshot.fog.temporal_alpha.clamp(0.001,1.0)
+            snapshot.fog.temporal_alpha.clamp(0.001, 1.0)
         } else {
             self.fog_prev_key = Some(fog_key);
             1.0
@@ -940,10 +986,7 @@ impl Renderer {
             // те же ручные сплиты/настройки, но фрустум зеркала и тайл
             // своего атласа (1024², PLANAR_SHADOW_CASCADES каскадов).
             // Гейт общий со стадией planar_shadow — менять синхронно.
-            let mirror_sun = snapshot
-                .sun
-                .filter(|s| s.intensity > 0.0)
-                .map(|s| s.dir_to_light);
+            let mirror_sun = snapshot.direct_sun().map(|s| s.dir_to_light);
             let mirror_csm_store;
             let mirror_csm: &[crate::csm::Cascade] =
                 if snapshot.planar.shadows && mirror_sun.is_some() {
@@ -986,10 +1029,14 @@ impl Renderer {
                 Some(&mcam),
             );
             let requested_sky = crate::passes::env_spec::SkyPlan::for_frame(
-                snapshot, &self.resources, self.frame_index,
+                snapshot,
+                &self.resources,
+                self.frame_index,
             );
             let last = self.resources.sky_plan;
-            if last.source != requested_sky.source || self.resources.env_spec_hash != Some(last.key) {
+            if last.source != requested_sky.source
+                || self.resources.env_spec_hash != Some(last.env_key)
+            {
                 mirror_uniform[(crate::resources::FRAME_IBL_ENABLE_OFFSET / 4) as usize] = 0.0;
             }
             // Only coverage follows the main frame; capture RNG keeps its
@@ -1116,7 +1163,10 @@ impl Renderer {
             // данных), смена слота/ассета перезаливает.
             if snapshot.reflection_probes_enabled {
                 for (i, p) in capped.iter().enumerate() {
-                    let Some(baked) = &p.baked else { self.probe_baked_uploaded[i] = None; continue };
+                    let Some(baked) = &p.baked else {
+                        self.probe_baked_uploaded[i] = None;
+                        continue;
+                    };
                     self.realtime_probe_sky[i] = None;
                     let key = std::sync::Arc::as_ptr(baked) as usize;
                     if self.probe_baked_uploaded[i] == Some(key) {
@@ -1170,7 +1220,7 @@ impl Renderer {
                     u[(crate::resources::FRAME_BASE_UNIFORM_SIZE / 4) as usize] =
                         (self.frame_index & 1) as f32;
                     // Negative debug lane marks reversed face winding only for offscreen probe shading.
-                    u[(crate::resources::FRAME_IBL_ENABLE_OFFSET/4 - 1) as usize] = -1.;
+                    u[(crate::resources::FRAME_IBL_ENABLE_OFFSET / 4 - 1) as usize] = -1.;
                     uploads.write_buffer(
                         &self.resources.probe_frame_buffers[face],
                         0,
@@ -1193,8 +1243,12 @@ impl Renderer {
                 {
                     // A rolling probe from a previous sky can be arbitrarily
                     // bright. Until refreshed, use the global sky instead.
-                    if p.baked.is_none() && self.resources.probe_capture_slot != i as i32
-                        && self.realtime_probe_sky[i] != Some(sky_key) { continue; }
+                    if p.baked.is_none()
+                        && self.resources.probe_capture_slot != i as i32
+                        && self.realtime_probe_sky[i] != Some(sky_plan.probe_key)
+                    {
+                        continue;
+                    }
                     let b = i * 28;
                     let is_box = p.shape == crate::snapshot::ProbeShape::Box;
                     params[b] = p.position.x;
@@ -1366,6 +1420,20 @@ impl Renderer {
             .filter(|v| snapshot.local_fog_enabled && v.shader == 0)
             .take(crate::snapshot::MAX_FOG_VOLUMES)
             .count();
+        let optics = snapshot.celestial.gpu_cached(
+            snapshot.sky_source.atmosphere(),
+            snapshot.camera.position.y,
+            snapshot.sun.map_or(1., |l| l.dir_to_light.y),
+            &mut self.resources.celestial_extinction,
+        );
+        if self.resources.last_celestial.as_ref() != Some(&optics) {
+            uploads.write_buffer(
+                &self.resources.lights_buffer,
+                crate::resources::CELESTIAL_OFFSET,
+                bytemuck::bytes_of(&optics),
+            );
+            self.resources.last_celestial = Some(optics);
+        }
         let post_params = build_post_params(post, dt, legacy_fog_volume_count);
         uploads.write_buffer(
             &self.resources.post_params_buffer,
@@ -1392,8 +1460,10 @@ impl Renderer {
             volumes_uniform[base + 4..base + 8]
                 .copy_from_slice(&[fv.tint.x, fv.tint.y, fv.tint.z, fv.density]);
         }
-        let media_count=media.len();
-        for row in &media{volumes_uniform.extend_from_slice(row);}
+        let media_count = media.len();
+        for row in &media {
+            volumes_uniform.extend_from_slice(row);
+        }
         uploads.write_buffer(
             &self.resources.fog_volumes_buffer,
             0,
@@ -1405,7 +1475,13 @@ impl Renderer {
         // previous far, eight Gaussian layers, sky-composition and dispatch gates.
         let mut fog_params = vec![0.0f32; (crate::resources::FOG_PARAMS_UNIFORM_SIZE / 4) as usize];
         let band_count = if snapshot.fog_enabled {
-            snapshot.fog.bands.iter().filter(|b|b.kind==crate::snapshot::FogBandKind::Layer).take(crate::snapshot::MAX_FOG_BANDS).count()
+            snapshot
+                .fog
+                .bands
+                .iter()
+                .filter(|b| b.kind == crate::snapshot::FogBandKind::Layer)
+                .take(crate::snapshot::MAX_FOG_BANDS)
+                .count()
         } else {
             0
         };
@@ -1433,17 +1509,33 @@ impl Renderer {
             fog_far,
             cam_speed,
         ]);
-        fog_params[8..12].copy_from_slice(&snapshot.fog.tint.max(glam::Vec3::ZERO).extend(self.prev_cam_near.unwrap_or(snapshot.camera.near)).to_array());
-        fog_params[12..16].copy_from_slice(&[snapshot.fog.base_height,media_count as f32,
-            snapshot.fog.noise_mode.shader_mode(snapshot.fog_noise.is_some()),self.prev_cam_far.unwrap_or(snapshot.camera.far)]);
-        for (i,b) in snapshot.fog.bands.iter().filter(|b|b.kind==crate::snapshot::FogBandKind::Layer).take(band_count).enumerate() {
-            let base=16+i*4;
-            fog_params[base..base+4].copy_from_slice(&[
-                0.0,
-                b.density,
-                b.level,
-                b.softness,
-            ]);
+        fog_params[8..12].copy_from_slice(
+            &snapshot
+                .fog
+                .tint
+                .max(glam::Vec3::ZERO)
+                .extend(self.prev_cam_near.unwrap_or(snapshot.camera.near))
+                .to_array(),
+        );
+        fog_params[12..16].copy_from_slice(&[
+            snapshot.fog.base_height,
+            media_count as f32,
+            snapshot
+                .fog
+                .noise_mode
+                .shader_mode(snapshot.fog_noise.is_some()),
+            self.prev_cam_far.unwrap_or(snapshot.camera.far),
+        ]);
+        for (i, b) in snapshot
+            .fog
+            .bands
+            .iter()
+            .filter(|b| b.kind == crate::snapshot::FogBandKind::Layer)
+            .take(band_count)
+            .enumerate()
+        {
+            let base = 16 + i * 4;
+            fog_params[base..base + 4].copy_from_slice(&[0.0, b.density, b.level, b.softness]);
         }
         // Наложение тумана на env-небо (fog_apply.wgsl): режим 0/1/2 +
         // доля смешивания. На объём/историю не влияет — в fog_scene_key
@@ -1460,12 +1552,18 @@ impl Renderer {
             } else {
                 0.0
             },
-            if snapshot.fog_enabled || legacy_fog_volume_count>0 || media_count>0 {1.0}else{0.0},
+            if snapshot.fog_enabled || legacy_fog_volume_count > 0 || media_count > 0 {
+                1.0
+            } else {
+                0.0
+            },
         ]);
         let previous_eye = self.prev_camera_pos.unwrap_or(snapshot.camera.position);
         fog_params[52..56].copy_from_slice(&[
             crate::snapshot::fog_anisotropy(snapshot.fog.anisotropy),
-            previous_eye.x, previous_eye.y, previous_eye.z,
+            previous_eye.x,
+            previous_eye.y,
+            previous_eye.z,
         ]);
         uploads.write_buffer(
             &self.resources.fog_params_buffer,
@@ -1654,7 +1752,12 @@ impl Renderer {
         if bake {
             r.ensure_sky_bake(device);
         }
-        crate::passes::cloud_thickness::GpuMap::prepare(&mut r.cloud_thickness, device, queue, snapshot);
+        crate::passes::cloud_thickness::GpuMap::prepare(
+            &mut r.cloud_thickness,
+            device,
+            queue,
+            snapshot,
+        );
         if let Some(params) = atmosphere {
             let state = r.atmosphere.get_or_insert_with(|| {
                 crate::passes::atmosphere::Atmosphere::new(
@@ -1664,7 +1767,12 @@ impl Renderer {
                 )
             });
             let inputs = params.capture_inputs(snapshot, r.pt_cloud_time);
-            state.prepare(queue, inputs, device, r.cloud_thickness.as_ref().filter(|_| inputs[5][3] < 2.5));
+            state.prepare(
+                queue,
+                inputs,
+                device,
+                r.cloud_thickness.as_ref().filter(|_| inputs[5][3] < 2.5),
+            );
             let want_clouds = crate::passes::clouds::volumetric_active(snapshot);
             let clouds_ready = if want_clouds {
                 let full = r.rt.size;
@@ -1717,8 +1825,15 @@ impl Renderer {
                     crate::passes::particles::writes_air_depth(snapshot),
                 );
                 c.resolve.prepare(queue, snapshot, &u);
-                c.prepare(queue, u, params.clouds.seed, inputs, params.clouds.wind_mps,
-                    snapshot.scene_serial, crate::passes::cloud_thickness::identity(snapshot));
+                c.prepare(
+                    queue,
+                    u,
+                    params.clouds.seed,
+                    inputs,
+                    params.clouds.wind_mps,
+                    snapshot.scene_serial,
+                    crate::passes::cloud_thickness::identity(snapshot),
+                );
                 true
             } else {
                 if r.clouds.take().is_some() {
@@ -2682,7 +2797,11 @@ impl Renderer {
                 && snapshot.occlusion.active(snapshot.instances.len()));
         let ray_consumers = needs_gi_proxies(snapshot);
         let gi_needed = ray_consumers || occlusion_gpu_bounds;
-        let old_terrain=self.terrain_sdf.status.ready.then_some(self.terrain_sdf.revision);
+        let old_terrain = self
+            .terrain_sdf
+            .status
+            .ready
+            .then_some(self.terrain_sdf.revision);
         let key_start = Instant::now(); // includes the original proxy content hash, as before
         let clipmap_enabled = RuntimeKey::SdfClipmap.enabled();
         let clipmap_source = self.sdf_clipmap.requests_source(device, clipmap_enabled);
@@ -2690,16 +2809,35 @@ impl Renderer {
         let ssrtgi_hybrid = super::ssrtgi_hybrid::requested(snapshot);
         let hybrid_terrain = ssrtgi_hybrid || self.hybrid_scene.requires_exact_source();
         let legacy_key = ray_consumers.then(|| gi_proxy_key(snapshot));
-        let proxy_key = if self.hybrid_scene.enabled() { self.hybrid_scene.proxy_key(snapshot, legacy_key) } else { legacy_key.unwrap_or(0) };
+        let proxy_key = if self.hybrid_scene.enabled() {
+            self.hybrid_scene.proxy_key(snapshot, legacy_key)
+        } else {
+            legacy_key.unwrap_or(0)
+        };
         self.terrain_sdf.request_proxy(typed_terrain);
         let source_key = if typed_terrain || clipmap_source || hybrid_terrain {
             let deformed = self.ray_scene.deformable_meshes();
-            let programs = snapshot.surface_graphs.iter().fold(0u64, |h,g| h.rotate_left(11)^g.identity_hash);
-            let deform = deformed.iter().fold(0u64, |h,id| h^u64::from(id.0).wrapping_mul(0x9E3779B97F4A7C15));
-            let geo = self.terrain_sdf.source_key(snapshot, (ray_consumers || self.hybrid_scene.enabled()).then_some(proxy_key));
+            let programs = snapshot
+                .surface_graphs
+                .iter()
+                .fold(0u64, |h, g| h.rotate_left(11) ^ g.identity_hash);
+            let deform = deformed.iter().fold(0u64, |h, id| {
+                h ^ u64::from(id.0).wrapping_mul(0x9E3779B97F4A7C15)
+            });
+            let geo = self.terrain_sdf.source_key(
+                snapshot,
+                (ray_consumers || self.hybrid_scene.enabled()).then_some(proxy_key),
+            );
             geo ^ programs ^ deform
-        } else { 0 };
-        self.terrain_sdf.update(snapshot, source_key, typed_terrain || clipmap_source || hybrid_terrain, self.ray_scene.deformable_meshes());
+        } else {
+            0
+        };
+        self.terrain_sdf.update(
+            snapshot,
+            source_key,
+            typed_terrain || clipmap_source || hybrid_terrain,
+            self.ray_scene.deformable_meshes(),
+        );
         let mut native_update: Option<Option<u32>> = None;
         self.last_prep_breakdown.gi_proxy_needed = gi_needed;
         self.last_prep_breakdown.gi_proxy_count = self.gi_proxy_cache.proxy_count;
@@ -2726,8 +2864,17 @@ impl Renderer {
             if typed_terrain && self.terrain_sdf.status.pending {
                 let r = &self.resources;
                 let triangles = snapshot.ray_backend.uses_triangles();
-                if snapshot.gi_enabled || matches!(snapshot.debug_view, DebugView::Gi | DebugView::GiHits | DebugView::GiScene | DebugView::GiProxy) {
-                    let p = if r.rt.directional_sh().is_some_and(|sh| sh.trace_pipeline().is_some()) {
+                if snapshot.gi_enabled
+                    || matches!(
+                        snapshot.debug_view,
+                        DebugView::Gi | DebugView::GiHits | DebugView::GiScene | DebugView::GiProxy
+                    )
+                {
+                    let p = if r
+                        .rt
+                        .directional_sh()
+                        .is_some_and(|sh| sh.trace_pipeline().is_some())
+                    {
                         &r.gi_directional_trace_pipeline
                     } else if snapshot.world_cascade_active() || snapshot.ambient_cube_active() {
                         &r.gi_world_trace_pipeline
@@ -2736,15 +2883,30 @@ impl Renderer {
                     };
                     let _ = p.prewarm(needs_gi_triangle_trace(snapshot), true);
                 }
-                if snapshot.ssr_enabled { let _ = r.ssr_fallback_pipeline.prewarm(triangles, true); }
-                if snapshot.indirect_enabled || matches!(snapshot.debug_view, DebugView::Indirect | DebugView::PathTrace) {
+                if snapshot.ssr_enabled {
+                    let _ = r.ssr_fallback_pipeline.prewarm(triangles, true);
+                }
+                if snapshot.indirect_enabled
+                    || matches!(
+                        snapshot.debug_view,
+                        DebugView::Indirect | DebugView::PathTrace
+                    )
+                {
                     let _ = r.pt_trace_pipeline.prewarm(triangles, true);
                 }
-                if snapshot.ssao.enabled && snapshot.free_compute.is_empty() && snapshot.compute_graphs.is_empty() {
+                if snapshot.ssao.enabled
+                    && snapshot.free_compute.is_empty()
+                    && snapshot.compute_graphs.is_empty()
+                {
                     let _ = r.gtao_main_pipeline.prewarm(needs_rtao(snapshot), true);
                 }
             }
-            let proxy_key=proxy_key^if typed_terrain {self.terrain_sdf.revision.rotate_left(31)} else {0};
+            let proxy_key = proxy_key
+                ^ if typed_terrain {
+                    self.terrain_sdf.revision.rotate_left(31)
+                } else {
+                    0
+                };
             let base_key = if bounds_only {
                 self.ray_scene
                     .occlusion_bounds_scene_key(snapshot, proxy_key)
@@ -2763,22 +2925,34 @@ impl Renderer {
             self.last_prep_breakdown.gi_key_ms = key_start.elapsed().as_secs_f32() * 1000.0;
             // A GPU allocation refusal can change the published representation even
             // when the source key did not change. All GPU cache epochs use the actual one.
-            let publication_key=|typed| if typed {key^0xA72D_9D21_C096_1785} else {key};
-            let expected_typed=self.terrain_sdf.typed().is_some();
-            let cache_valid=self.gi_proxy_cache.key==Some(publication_key(expected_typed))
-                && self.gi_proxy_cache.capacity==self.resources.gi_proxy_capacity
-                && (!expected_typed || self.terrain_sdf.current_buffer(&self.resources.gi_proxy_buffer));
-            let mut needs_rebuild=!cache_valid;
+            let publication_key = |typed| {
+                if typed {
+                    key ^ 0xA72D_9D21_C096_1785
+                } else {
+                    key
+                }
+            };
+            let expected_typed = self.terrain_sdf.typed().is_some();
+            let cache_valid = self.gi_proxy_cache.key == Some(publication_key(expected_typed))
+                && self.gi_proxy_cache.capacity == self.resources.gi_proxy_capacity
+                && (!expected_typed
+                    || self
+                        .terrain_sdf
+                        .current_buffer(&self.resources.gi_proxy_buffer));
+            let mut needs_rebuild = !cache_valid;
             while needs_rebuild {
                 // One retry on the *same* snapshot with legacy OBBs. Never publish a partial owner.
-                let typed=self.terrain_sdf.typed().is_some();
+                let typed = self.terrain_sdf.typed().is_some();
                 let build_start = Instant::now();
                 // Bounds-only Two-Phase does not need analytical GI proxies.
                 // Keep the canonical empty proxy header so triangle arena
                 // offsets and all existing shader ABI remain unchanged.
                 let mut gi_scene = if ray_consumers {
-                    let (arena,bvh,ms)=build_gi_proxy_sections(
-                        snapshot,crate::bvh::ProxyBvhOptions::runtime(),self.terrain_sdf.typed(),false,
+                    let (arena, bvh, ms) = build_gi_proxy_sections(
+                        snapshot,
+                        crate::bvh::ProxyBvhOptions::runtime(),
+                        self.terrain_sdf.typed(),
+                        false,
                     );
                     self.last_prep_breakdown.gi_proxy_bvh_ms = ms;
                     self.last_prep_breakdown.gi_proxy_bvh_nodes = bvh.nodes;
@@ -2792,12 +2966,17 @@ impl Renderer {
                 let max_bytes = (limits.max_storage_buffer_binding_size as u64)
                     .min(limits.max_buffer_size)
                     & !4095;
-                let field_bytes=self.terrain_sdf.typed().map_or(0,|p|p.field.words.len() as u64*16);
-                let proxy_bytes = (gi_scene.len() * 4) as u64+field_bytes;
+                let field_bytes = self
+                    .terrain_sdf
+                    .typed()
+                    .map_or(0, |p| p.field.words.len() as u64 * 16);
+                let proxy_bytes = (gi_scene.len() * 4) as u64 + field_bytes;
                 // The old shader material pointer uses f32(+0.5). Its largest exact unit index
                 // is below 2^23. Reserve the triangle header + shared-map sentinel as well.
-                if typed && (proxy_bytes+32>max_bytes || gi_scene[3]>=8_388_608.0) {
-                    self.terrain_sdf.reject_proxy("terrain arena exceeds adapter/address limit".into()); continue;
+                if typed && (proxy_bytes + 32 > max_bytes || gi_scene[3] >= 8_388_608.0) {
+                    self.terrain_sdf
+                        .reject_proxy("terrain arena exceeds adapter/address limit".into());
+                    continue;
                 }
                 self.ray_scene.gpu_refit = true;
                 self.ray_scene.set_gpu_build(
@@ -2815,14 +2994,26 @@ impl Renderer {
                 if typed && triangle_enabled && !triangle_ready {
                     // Distinguish a real terrain budget regression from an already unavailable
                     // triangle sidecar. Retain the latter's existing canonical disabled header.
-                    let legacy=build_gi_scene_with_options(snapshot,crate::bvh::ProxyBvhOptions::runtime()).0;
-                    if self.ray_scene.prepare(snapshot,true,max_bytes,legacy.len() as u64*4,bounds_only) {
-                        self.terrain_sdf.reject_proxy("preserving native/bounds geometry budget".into()); continue;
+                    let legacy = build_gi_scene_with_options(
+                        snapshot,
+                        crate::bvh::ProxyBvhOptions::runtime(),
+                    )
+                    .0;
+                    if self.ray_scene.prepare(
+                        snapshot,
+                        true,
+                        max_bytes,
+                        legacy.len() as u64 * 4,
+                        bounds_only,
+                    ) {
+                        self.terrain_sdf
+                            .reject_proxy("preserving native/bounds geometry budget".into());
+                        continue;
                     }
                 }
                 gi_scene.extend(self.ray_scene.header);
                 self.last_prep_breakdown.gi_build_ms = build_start.elapsed().as_secs_f32() * 1000.0;
-                let prefix_bytes = (gi_scene.len() * 4) as u64+field_bytes;
+                let prefix_bytes = (gi_scene.len() * 4) as u64 + field_bytes;
                 if triangle_requested {
                     native_update = Some(triangle_ready.then_some((prefix_bytes / 16 - 1) as u32));
                 }
@@ -2872,18 +3063,37 @@ impl Renderer {
                 let proxy_count = (gi_scene[0] + gi_scene[1]) as u32;
                 let upload_start = Instant::now();
                 if typed {
-                    let payload=self.terrain_sdf.prepared.as_ref().expect("typed terrain").field.words.as_flattened();
-                    let payload_at=(1+gi_scene[0] as usize+4*gi_scene[1] as usize+2*gi_scene[2] as usize)*4;
-                    let byte_offset=payload_at as u64*4;
-                    let (before,after)=gi_scene.split_at(payload_at);
-                    let write_payload=self.terrain_sdf.needs_payload(&self.resources.gi_proxy_buffer,byte_offset);
-                    if let Err(error)=self.resources.upload_terrain_proxy_prefix(device,queue,gi_bytes,
-                        [f32_bytes(before),f32_bytes(payload),f32_bytes(after)],write_payload) {
+                    let payload = self
+                        .terrain_sdf
+                        .prepared
+                        .as_ref()
+                        .expect("typed terrain")
+                        .field
+                        .words
+                        .as_flattened();
+                    let payload_at = (1
+                        + gi_scene[0] as usize
+                        + 4 * gi_scene[1] as usize
+                        + 2 * gi_scene[2] as usize)
+                        * 4;
+                    let byte_offset = payload_at as u64 * 4;
+                    let (before, after) = gi_scene.split_at(payload_at);
+                    let write_payload = self
+                        .terrain_sdf
+                        .needs_payload(&self.resources.gi_proxy_buffer, byte_offset);
+                    if let Err(error) = self.resources.upload_terrain_proxy_prefix(
+                        device,
+                        queue,
+                        gi_bytes,
+                        [f32_bytes(before), f32_bytes(payload), f32_bytes(after)],
+                        write_payload,
+                    ) {
                         self.terrain_sdf.reject_proxy(error);
                         self.ray_scene.invalidate_upload();
                         continue;
                     }
-                    self.terrain_sdf.published(&self.resources.gi_proxy_buffer,byte_offset);
+                    self.terrain_sdf
+                        .published(&self.resources.gi_proxy_buffer, byte_offset);
                 } else {
                     self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
                     uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
@@ -3056,10 +3266,11 @@ impl Renderer {
                 self.last_prep_breakdown.gi_proxy_count = proxy_count;
                 self.last_prep_breakdown.gi_proxy_bytes = gi_bytes;
                 self.last_prep_breakdown.gi_proxy_rebuilt = true;
-                needs_rebuild=false;
+                needs_rebuild = false;
             }
             current_frame_proxy_published = ray_consumers
-                && self.gi_proxy_cache.key == Some(publication_key(self.terrain_sdf.typed().is_some()))
+                && self.gi_proxy_cache.key
+                    == Some(publication_key(self.terrain_sdf.typed().is_some()))
                 && self.gi_proxy_cache.capacity == self.resources.gi_proxy_capacity;
             if cache_valid {
                 // The bounds-only cache keeps BLAS allocations and topology
@@ -3185,70 +3396,139 @@ impl Renderer {
             uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&[0.0; 4]));
         }
 
-        let borrowed_hybrid=self.prepare_hybrid_provider(device,snapshot,ssrtgi_hybrid,proxy_key,current_frame_proxy_published,uploads);
-        self.sdf_clipmap.update(device, queue, uploads, &self.terrain_sdf, clipmap_enabled,
-            self.hybrid_scene.resident_field(self.terrain_sdf.generation()).or_else(||self.ssrtgi_provider.resident_field(self.terrain_sdf.generation())), snapshot.scene_serial, snapshot.camera.position.to_array());
-        let new_terrain=self.terrain_sdf.status.ready.then_some(self.terrain_sdf.revision);
-        self.prepare_ssrtgi_route(device,snapshot,ssrtgi_hybrid,borrowed_hybrid,proxy_key);
-        self.prepare_ssrtgi_miss_queue(device,snapshot);
-        let using_hybrid=self.resources.ssrtgi_hybrid.ready().is_some();
+        let borrowed_hybrid = self.prepare_hybrid_provider(
+            device,
+            snapshot,
+            ssrtgi_hybrid,
+            proxy_key,
+            current_frame_proxy_published,
+            uploads,
+        );
+        self.sdf_clipmap.update(
+            device,
+            queue,
+            uploads,
+            &self.terrain_sdf,
+            clipmap_enabled,
+            self.hybrid_scene
+                .resident_field(self.terrain_sdf.generation())
+                .or_else(|| {
+                    self.ssrtgi_provider
+                        .resident_field(self.terrain_sdf.generation())
+                }),
+            snapshot.scene_serial,
+            snapshot.camera.position.to_array(),
+        );
+        let new_terrain = self
+            .terrain_sdf
+            .status
+            .ready
+            .then_some(self.terrain_sdf.revision);
+        self.prepare_ssrtgi_route(device, snapshot, ssrtgi_hybrid, borrowed_hybrid, proxy_key);
+        self.prepare_ssrtgi_miss_queue(device, snapshot);
+        let using_hybrid = self.resources.ssrtgi_hybrid.ready().is_some();
         if self.ssrtgi_hybrid_state.status.history_reset {
-            uploads.write_buffer(&self.resources.frame_buffer,crate::resources::FRAME_GI_RESET_OFFSET,f32_bytes(&[1.0]));
+            uploads.write_buffer(
+                &self.resources.frame_buffer,
+                crate::resources::FRAME_GI_RESET_OFFSET,
+                f32_bytes(&[1.0]),
+            );
             self.resources.rt.world_cascade.invalidate_scene();
             self.resources.rt.ambient_cube.invalidate_scene();
         }
         // A pending exact source is not proof of free space. Suppress both
         // legacy caches until its matching geometry/irradiance can be bound.
-        let cube_sky_key = if snapshot.ambient_cube_active() { crate::passes::env_spec::SkyPlan::for_frame(snapshot, &self.resources, self.frame_index).key } else { 0 };
-        let mut cube_ready=false;
+        let cube_sky_key = if snapshot.ambient_cube_active() {
+            crate::passes::env_spec::SkyPlan::for_frame(snapshot, &self.resources, self.frame_index)
+                .ambient_key(snapshot)
+        } else {
+            0
+        };
+        let mut cube_ready = false;
         if ssrtgi_hybrid && snapshot.ambient_cube_active() {
-            let r=&mut self.resources;
+            let r = &mut self.resources;
             let sky_view = r.sky_env_binding().clone();
-            if let Some(program)=r.ssrtgi_hybrid.ready().and_then(|ready|ready.ambient) {
-                let key=super::scene_keys::ambient_hybrid_transport_key(snapshot,proxy_key) ^ cube_sky_key;
-                let before=r.rt.ambient_cube.header[0];
-                match r.rt.ambient_cube.prepare_hybrid(device,program,key,snapshot.camera.position.to_array(),
-                    snapshot.ssrtgi.sanitized().ambient_cube_near,&r.frame_buffer,&r.lights_buffer,&sky_view,&r.linear_sampler) {
-                    Ok(rebuilt)=>{
-                        if rebuilt {r.rebuild_rt_groups(device);}
-                        let cube=&mut r.rt.ambient_cube;
-                        cube.header[3]=r.rt.gi_tex.width() | (r.rt.gi_tex.height()<<16);
-                        uploads.write_buffer(&cube.table,0,cluster_bytes(&cube.header));
-                        if before!=cube.header[0] {
-                            self.ssrtgi_hybrid_state.status.history_reset=true;
-                            uploads.write_buffer(&r.frame_buffer,crate::resources::FRAME_GI_RESET_OFFSET,f32_bytes(&[1.]));
+            if let Some(program) = r.ssrtgi_hybrid.ready().and_then(|ready| ready.ambient) {
+                let key = super::scene_keys::ambient_hybrid_transport_key(snapshot, proxy_key)
+                    ^ cube_sky_key;
+                let before = r.rt.ambient_cube.header[0];
+                match r.rt.ambient_cube.prepare_hybrid(
+                    device,
+                    program,
+                    key,
+                    snapshot.camera.position.to_array(),
+                    snapshot.ssrtgi.sanitized().ambient_cube_near,
+                    &r.frame_buffer,
+                    &r.lights_buffer,
+                    &sky_view,
+                    &r.linear_sampler,
+                ) {
+                    Ok(rebuilt) => {
+                        if rebuilt {
+                            r.rebuild_rt_groups(device);
                         }
-                        self.ssrtgi_hybrid_state.status.ambient_update_planned=cube.hybrid.planned;
-                        cube_ready=true;
+                        let cube = &mut r.rt.ambient_cube;
+                        cube.header[3] = r.rt.gi_tex.width() | (r.rt.gi_tex.height() << 16);
+                        uploads.write_buffer(&cube.table, 0, cluster_bytes(&cube.header));
+                        if before != cube.header[0] {
+                            self.ssrtgi_hybrid_state.status.history_reset = true;
+                            uploads.write_buffer(
+                                &r.frame_buffer,
+                                crate::resources::FRAME_GI_RESET_OFFSET,
+                                f32_bytes(&[1.]),
+                            );
+                        }
+                        self.ssrtgi_hybrid_state.status.ambient_update_planned =
+                            cube.hybrid.planned;
+                        cube_ready = true;
                     }
-                    Err(reason)=>{ self.ssrtgi_hybrid_state.status.reason=Some(reason); }
+                    Err(reason) => {
+                        self.ssrtgi_hybrid_state.status.reason = Some(reason);
+                    }
                 }
             }
         }
         if self.ssrtgi_hybrid_state.publish_ambient(cube_ready) {
-            uploads.write_buffer(&self.resources.frame_buffer,crate::resources::FRAME_GI_RESET_OFFSET,f32_bytes(&[1.]));
+            uploads.write_buffer(
+                &self.resources.frame_buffer,
+                crate::resources::FRAME_GI_RESET_OFFSET,
+                f32_bytes(&[1.]),
+            );
         }
-        if !cube_ready {self.resources.rt.ambient_cube.suspend_hybrid();}
+        if !cube_ready {
+            self.resources.rt.ambient_cube.suspend_hybrid();
+        }
         if ssrtgi_hybrid && (snapshot.world_cascade_active() || snapshot.ambient_cube_active()) {
-            uploads.write_buffer(&self.resources.frame_buffer,crate::resources::FRAME_SSRTGI_WORLD_FLAGS_OFFSET,
-                f32_bytes(&[if cube_ready {2.0} else {0.0}]));
+            uploads.write_buffer(
+                &self.resources.frame_buffer,
+                crate::resources::FRAME_SSRTGI_WORLD_FLAGS_OFFSET,
+                f32_bytes(&[if cube_ready { 2.0 } else { 0.0 }]),
+            );
             if !cube_ready {
                 self.resources.rt.ambient_cube.invalidate_scene();
-                self.resources.rt.ambient_cube.header=[0;4];
+                self.resources.rt.ambient_cube.header = [0; 4];
             }
         }
         self.resources.terrain_sdf_published = new_terrain.is_some();
         self.resources.rt.ambient_cube.terrain_program = new_terrain.is_some();
         self.resources.rt.world_cascade.terrain_program = new_terrain.is_some();
-        if old_terrain!=new_terrain {
+        if old_terrain != new_terrain {
             // Frame uniforms are already staged: discard legacy/previous-generation transport
             // in the first frame that actually consumes the newly published proxy arena.
-            let reset=f32_bytes(&[1.0]);
+            let reset = f32_bytes(&[1.0]);
             if !using_hybrid {
-                uploads.write_buffer(&self.resources.frame_buffer,crate::resources::FRAME_GI_RESET_OFFSET,reset);
+                uploads.write_buffer(
+                    &self.resources.frame_buffer,
+                    crate::resources::FRAME_GI_RESET_OFFSET,
+                    reset,
+                );
             }
-            uploads.write_buffer(&self.resources.frame_buffer,crate::resources::FRAME_PT_RESET_OFFSET,reset);
-            uploads.write_buffer(&self.resources.ssr_acc_params,0,reset);
+            uploads.write_buffer(
+                &self.resources.frame_buffer,
+                crate::resources::FRAME_PT_RESET_OFFSET,
+                reset,
+            );
+            uploads.write_buffer(&self.resources.ssr_acc_params, 0, reset);
         }
 
         if !ssrtgi_hybrid && snapshot.world_cascade_active() {
@@ -3273,7 +3553,9 @@ impl Renderer {
         if !ssrtgi_hybrid && snapshot.ambient_cube_active() {
             // Light transport changes independently of proxy membership (sun, spot, punctual).
             let key = self.gi_proxy_cache.key.map(|geometry| {
-                geometry.rotate_left(21) ^ transport_scene_key(snapshot) ^ cube_sky_key
+                geometry.rotate_left(21)
+                    ^ transport_scene_key(snapshot)
+                    ^ cube_sky_key
                     ^ u64::from(snapshot.ssrtgi.sanitized().fallback_limit().to_bits())
             });
             let r = &mut self.resources;
@@ -3286,7 +3568,9 @@ impl Renderer {
                 snapshot.ssrtgi.sanitized().ambient_cube_near,
                 &r.gi_proxy_buffer,
                 &r.frame_buffer,
-                &r.lights_buffer, &sky_view, &r.linear_sampler,
+                &r.lights_buffer,
+                &sky_view,
+                &r.linear_sampler,
             ) {
                 r.rebuild_rt_groups(device);
             }

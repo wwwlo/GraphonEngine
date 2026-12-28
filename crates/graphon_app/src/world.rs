@@ -141,26 +141,26 @@ pub(crate) struct PlayRenderCache {
 pub mod simulation;
 // Existing authored A-Life definitions and save DTOs keep their public path.
 pub use simulation as alife;
+mod advanced_post;
 mod anim;
 mod assets;
-mod advanced_post;
-pub(crate) use advanced_post::{SceneLut, SceneDirt};
+pub(crate) use advanced_post::{SceneDirt, SceneLut};
 mod camera;
 mod curves;
 mod entities;
 mod extract;
 mod scatter_gpu;
 mod scatter_scene;
-pub(crate) use scatter_scene::{WorldScatterField,scatter_field_key};
 pub use extract::FoliageExtractProfile;
+pub(crate) use scatter_scene::{scatter_field_key, WorldScatterField};
+mod cloud_thickness;
 mod fog_volume;
 mod footsteps;
 mod graphs;
-mod cloud_thickness;
-mod sky;
 mod hierarchy;
 mod interaction;
 mod load;
+mod local_post_assets;
 mod machine;
 mod material_pass;
 mod multiscene;
@@ -168,7 +168,6 @@ pub mod navmesh;
 mod nla;
 mod play;
 mod post_volume;
-mod local_post_assets;
 mod prefabs;
 pub mod probe_volume;
 pub(crate) mod ragdoll;
@@ -176,8 +175,12 @@ mod reflection_probe;
 mod render_prefs;
 mod save_data;
 pub(crate) mod sequence;
+mod sky;
 mod spline;
 mod surface;
+pub mod time_of_day;
+#[path = "world/time_of_day/clock_world.rs"]
+mod time_of_day_clock_world;
 pub(crate) mod ui;
 mod vehicle_resources;
 mod view_filter;
@@ -193,7 +196,10 @@ pub(crate) use machine::{
     machine_sync_space_params, machine_transition_requests, MachineEnded,
 };
 pub(crate) use play::{skin_clip_resolved, skin_source_resolved, AnimSource};
-pub(crate) use post_volume::{PostField, POST_FIELDS, PostLayerIntensities, enabled_on_base, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
+pub(crate) use post_volume::{
+    enabled_on_base, PostField, PostLayerIntensities, PostVolumeNode, POST_FIELDS,
+    POST_VOLUME_COLOR_FIELD,
+};
 pub use reflection_probe::{ProbeMode, ReflectionProbeNode};
 pub use save_data::{SaveFile, GESAVE_VERSION};
 pub use ui::msdf_font_from_gtex;
@@ -1851,7 +1857,7 @@ pub struct World {
     /// Источник вида прошлого кадра (35c): (playing, камера id). Смена —
     /// RenderSnapshot.reset_history: рендер сбрасывает prev_view_proj/
     /// prev_csm (история TAA описывает другой ракурс).
-    last_view_source: std::cell::Cell<(bool, Option<u64>)>,
+    last_view_source: std::cell::Cell<(bool, Option<u64>, Option<u64>)>,
     /// Раз предупреждённые пути ConstantTexture (SG7a): extract каждый кадр,
     /// warn без дедупа заливал бы лог.
     /// Оверрайды параметров пост-графов (SG9): uid → карта значений.
@@ -1943,6 +1949,10 @@ pub struct World {
     /// мира — смена сцены меняет ключ и без правок.
     pub scene_version: u64,
     pub lights: Vec<PointLight>,
+    pub time_of_day: time_of_day::TimeOfDaySettings,
+    pub time_state: time_of_day::clock::TimeState,
+    pub time_overrides: time_of_day::SunOverrides,
+    pub sky_time_cache: time_of_day::CelestialCache,
     pub sun: DirectionalSnapshot,
     pub atmosphere: graphon_render::atmosphere::AtmosphereSnapshot,
     pub ambient_sky: Vec3,
@@ -2277,6 +2287,8 @@ pub struct World {
 /// у MachineFinished строковое имя записи.
 #[derive(Clone, Debug, PartialEq)]
 pub enum GameEvent {
+    /// Calendar events retain exact timestamp/date payload (not just custom f32 slots).
+    Calendar(crate::behavior_graph::BgEvent),
     /// Тела начали контакт (id сущностей, порядок не важен). `impulse` —
     /// суммарный нормальный импульс удара за шаг (для ноды «Импульс удара»,
     /// урона и звуков; 0 у кинематик-пар без динамики).
@@ -2346,6 +2358,7 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
         EV_MACHINE_FINISHED, EV_MACHINE_MARKER,
     };
     match ev {
+        GameEvent::Calendar(event) => event.clone(),
         GameEvent::CollisionStart { a, b, impulse } => BgEvent::new(
             EV_COLLISION_START,
             0,
@@ -2500,6 +2513,20 @@ fn bg_spline_sample(sample: crate::spline::SplineSample) -> graphon_behavior::Bg
 }
 
 impl crate::behavior_graph::BgHost for World {
+    fn local_calendar(&self) -> Option<graphon_behavior::time_nodes::CalendarReading> {
+        Some(time_of_day::events::reading(
+            &self.time_of_day,
+            self.time_state.utc_micros,
+            self.time_state.speed,
+        ))
+    }
+    fn set_local_hours(&mut self, hours: f32) -> bool {
+        self.seek_local_calendar_hour(hours)
+    }
+    fn set_calendar_speed(&mut self, speed: f32) -> bool {
+        self.set_time_of_day_speed(f64::from(speed))
+    }
+
     fn perception_scan_interval(&self, entity: u64) -> f32 {
         self.simulation_perception_interval(entity)
     }
@@ -4554,6 +4581,8 @@ pub struct PlayBg {
 /// Снимок мутируемого контента мира для Play/Stop (этап 21c).
 #[derive(Clone)]
 pub struct WorldSnapshot {
+    pub time_of_day: time_of_day::TimeOfDaySettings,
+    pub time_state: time_of_day::clock::TimeState,
     pub sky_mode: SkyMode,
     pub(crate) scene_scatter: Vec<WorldScatterField>,
     pub deformable_scene:

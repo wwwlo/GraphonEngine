@@ -287,39 +287,65 @@ impl FrameResources {
             },
             graphon_gfx::device_has_async_compute(device),
         );
-        self.install_gi_proxy_buffer(device,candidate,capacity);
+        self.install_gi_proxy_buffer(device, candidate, capacity);
     }
 
     /// Validate all sections in one ordered transaction. Allocation/upload failure
     /// leaves the original bind groups usable; the caller immediately writes legacy proxies.
-    pub(crate) fn upload_terrain_proxy_prefix(&mut self, device:&Device, queue:&wgpu::Queue,
-        size:u64, sections:[&[u8];3], write_terrain:bool)->Result<(),String> {
-        let capacity=size.checked_add(4095).ok_or("GI arena capacity overflow")? & !4095;
-        let growing=capacity>self.gi_proxy_capacity;
-        let internal=device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let oom=device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let invalid=device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let candidate=if growing {
-            graphon_gfx::create_buffer_with_sharing(device,&BufferDescriptor{
-                label:Some("terrain + proxy arena"),size:capacity,
-                usage:BufferUsages::STORAGE|BufferUsages::COPY_DST|BufferUsages::COPY_SRC,mapped_at_creation:false,
-            },graphon_gfx::device_has_async_compute(device))
-        } else {self.gi_proxy_buffer.clone()};
-        let [before,terrain,after]=sections;
-        queue.write_buffer(&candidate,0,before);
-        if growing || write_terrain {queue.write_buffer(&candidate,before.len() as u64,terrain);}
-        queue.write_buffer(&candidate,(before.len()+terrain.len()) as u64,after);
-        let errors=[super::hybrid_kbuffer::error_in(invalid),super::hybrid_kbuffer::error_in(oom),super::hybrid_kbuffer::error_in(internal)];
-        for result in errors {
-            if let Some(reason)=result.map_err(|_|"backend did not confirm terrain allocation/upload")? {return Err(reason);}
+    pub(crate) fn upload_terrain_proxy_prefix(
+        &mut self,
+        device: &Device,
+        queue: &wgpu::Queue,
+        size: u64,
+        sections: [&[u8]; 3],
+        write_terrain: bool,
+    ) -> Result<(), String> {
+        let capacity = size.checked_add(4095).ok_or("GI arena capacity overflow")? & !4095;
+        let growing = capacity > self.gi_proxy_capacity;
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let candidate = if growing {
+            graphon_gfx::create_buffer_with_sharing(
+                device,
+                &BufferDescriptor {
+                    label: Some("terrain + proxy arena"),
+                    size: capacity,
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                },
+                graphon_gfx::device_has_async_compute(device),
+            )
+        } else {
+            self.gi_proxy_buffer.clone()
+        };
+        let [before, terrain, after] = sections;
+        queue.write_buffer(&candidate, 0, before);
+        if growing || write_terrain {
+            queue.write_buffer(&candidate, before.len() as u64, terrain);
         }
-        if growing {self.install_gi_proxy_buffer(device,candidate,capacity);}
+        queue.write_buffer(&candidate, (before.len() + terrain.len()) as u64, after);
+        let errors = [
+            super::hybrid_kbuffer::error_in(invalid),
+            super::hybrid_kbuffer::error_in(oom),
+            super::hybrid_kbuffer::error_in(internal),
+        ];
+        for result in errors {
+            if let Some(reason) =
+                result.map_err(|_| "backend did not confirm terrain allocation/upload")?
+            {
+                return Err(reason);
+            }
+        }
+        if growing {
+            self.install_gi_proxy_buffer(device, candidate, capacity);
+        }
         Ok(())
     }
 
-    fn install_gi_proxy_buffer(&mut self,device:&Device,buffer:wgpu::Buffer,capacity:u64) {
-        self.gi_proxy_capacity=capacity;
-        self.gi_proxy_buffer=buffer;
+    fn install_gi_proxy_buffer(&mut self, device: &Device, buffer: wgpu::Buffer, capacity: u64) {
+        self.gi_proxy_capacity = capacity;
+        self.gi_proxy_buffer = buffer;
         self.contact_shadows.rebuild_targets(
             device,
             &self.rt,
@@ -1060,14 +1086,27 @@ impl FrameResources {
         full: (u32, u32),
         gi_divisor: u32,
     ) -> bool {
-        self.ensure_size_with_gi_layout(device, internal, full, gi_divisor, self.rt.compact_gi_history)
+        self.ensure_size_with_gi_layout(
+            device,
+            internal,
+            full,
+            gi_divisor,
+            self.rt.compact_gi_history,
+        )
     }
 
     pub(crate) fn ensure_size_with_gi_layout(
-        &mut self, device: &Device, internal: (u32,u32), full: (u32,u32),
-        gi_divisor: u32, compact_history: bool,
+        &mut self,
+        device: &Device,
+        internal: (u32, u32),
+        full: (u32, u32),
+        gi_divisor: u32,
+        compact_history: bool,
     ) -> bool {
-        if self.rt.size != internal || self.rt.full_size != full || self.rt.gi_divisor != gi_divisor || self.rt.compact_gi_history != compact_history
+        if self.rt.size != internal
+            || self.rt.full_size != full
+            || self.rt.gi_divisor != gi_divisor
+            || self.rt.compact_gi_history != compact_history
         {
             let had_directional_sh = self.rt.directional_sh().is_some();
             self.rt = RenderTargets::new_with_gi(
@@ -1557,7 +1596,9 @@ impl FrameResources {
                             crate::shader_graph::PostStage::BeforeTaa => 0x73c0_5e59_a4d2_2bf1,
                             crate::shader_graph::PostStage::BeforeFinalAa => 0x3385_11d7_9c03_770f,
                         }
-                    } else { 0 };
+                    } else {
+                        0
+                    };
                     (sk, fg.identity_hash ^ custom.layout_hash() ^ stage_key)
                 }
             };
@@ -2779,8 +2820,11 @@ impl FrameResources {
     /// Explicit graph sampler presets reuse the very same GPU samplers as Surface.
     /// Non-preset sampler declarations retain their historical linear behavior.
     pub(crate) fn free_graph_sampler(&self, name: &str) -> &Sampler {
-        crate::shader_graph::SG_PRESETS.iter().position(|p| p.name == name)
-            .and_then(|i| self.sg_preset_samplers.get(i)).unwrap_or(&self.linear_sampler)
+        crate::shader_graph::SG_PRESETS
+            .iter()
+            .position(|p| p.name == name)
+            .and_then(|i| self.sg_preset_samplers.get(i))
+            .unwrap_or(&self.linear_sampler)
     }
 
     pub(crate) fn free_bindable<'a>(
@@ -2838,7 +2882,12 @@ impl FrameResources {
                     .get(resource_name)
                     .expect("карта полная: SampledTexture в карте"),
             ),
-            S::FrameUniform | S::PointLights | S::LightClusters | S::PostUniform | S::CloudProjection | S::CloudShadowMap => {
+            S::FrameUniform
+            | S::PointLights
+            | S::LightClusters
+            | S::PostUniform
+            | S::CloudProjection
+            | S::CloudShadowMap => {
                 unreachable!("буферные слоты живут в группе 0")
             }
             S::GraphOwned | S::SgChainOut | S::UserStorageTexture => {
@@ -3301,7 +3350,8 @@ impl FrameResources {
         );
         if graph.post_stage == crate::shader_graph::PostStage::BeforeTaa {
             if let Some((_, samples_materials)) = variant.post.as_mut() {
-                *samples_materials = crate::passes::sky::SkyDependencies::of_entry(&native_src, "fs_post").textures;
+                *samples_materials =
+                    crate::passes::sky::SkyDependencies::of_entry(&native_src, "fs_post").textures;
             }
         }
         if let Some((_, deps)) = variant.sky_bake.as_mut() {
@@ -3995,11 +4045,13 @@ impl FrameResources {
             return Self::error_variant(uid, static_key, "раскрытие #import не удалось".into());
         };
         let source_native = native_material_source(
-            device, resolved, if matches!(kind, SgKind::Post | SgKind::Sky) {
+            device,
+            resolved,
+            if matches!(kind, SgKind::Post | SgKind::Sky) {
                 NativeMaterialPass::PostSky
             } else {
                 NativeMaterialPass::Frame
-            }
+            },
         );
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&label),
@@ -5658,7 +5710,9 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         let targets = [Some(ColorTargetState {
             format: if stage == crate::shader_graph::PostStage::BeforeFinalAa {
                 crate::resources::ldr_format_of(self.target_format)
-            } else { gbuffer_spec::light_buffer_format() },
+            } else {
+                gbuffer_spec::light_buffer_format()
+            },
             blend: None,
             write_mask: ColorWrites::ALL,
         })];
@@ -5678,7 +5732,9 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: if stage == crate::shader_graph::PostStage::BeforeTaa {
                         &[("sg_pre_taa", 1.0)]
-                    } else { &[] },
+                    } else {
+                        &[]
+                    },
                     ..Default::default()
                 },
             }),
@@ -6114,9 +6170,16 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         if env.is_none() && self.sky_env_key.is_some() {
             self.sky_env_tex = device.create_texture(&TextureDescriptor {
                 label: Some("sky env placeholder"),
-                size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-                mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba16Float, usage: TextureUsages::TEXTURE_BINDING,
+                size: Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba16Float,
+                usage: TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             self.sky_env_view = self.sky_env_tex.create_view(&Default::default());
@@ -6132,7 +6195,10 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         // owners together, including both history parities. No steady-frame rebuild.
         self.rebuild_rt_groups(device);
         self.sky_miss_group = Self::build_sky_miss_group(
-            device, &self.sky_miss_layout, self.sky_env_binding(), &self.linear_sampler,
+            device,
+            &self.sky_miss_layout,
+            self.sky_env_binding(),
+            &self.linear_sampler,
         );
         // Источник радианса бейка IBL — тот же вью, что у sky-группы:
         // пересобираем вместе, иначе после смены HDRI/sky-графа отражения
@@ -6147,18 +6213,27 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         );
     }
 
-    pub fn ensure_fog_textures(&mut self, device:&Device,queue:&Queue,
-        noise:Option<&crate::snapshot::FogNoiseSnapshot>, fields_changed:bool) {
-        let noise_key=noise.map_or(0,|n|n.key);
-        if noise_key==self.fog_noise_key && !fields_changed {return;}
-        if noise_key!=self.fog_noise_key {
-            if let Some(n)=noise {
-                self.fog_noise_tex=upload_fog_tex(device,queue,"fog noise",n);
-                self.fog_noise_view=self.fog_noise_tex.create_view(&Default::default());
-            } else {self.fog_noise_view=self.fog_noise_placeholder_view.clone();}
-            self.fog_noise_key=noise_key;
+    pub fn ensure_fog_textures(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        noise: Option<&crate::snapshot::FogNoiseSnapshot>,
+        fields_changed: bool,
+    ) {
+        let noise_key = noise.map_or(0, |n| n.key);
+        if noise_key == self.fog_noise_key && !fields_changed {
+            return;
         }
-        let fields=self.fog_fields.views();
+        if noise_key != self.fog_noise_key {
+            if let Some(n) = noise {
+                self.fog_noise_tex = upload_fog_tex(device, queue, "fog noise", n);
+                self.fog_noise_view = self.fog_noise_tex.create_view(&Default::default());
+            } else {
+                self.fog_noise_view = self.fog_noise_placeholder_view.clone();
+            }
+            self.fog_noise_key = noise_key;
+        }
+        let fields = self.fog_fields.views();
         let bgl = &self.bgl_fog_scatter;
         let volumes_buf = &self.fog_volumes_buffer;
         let params_buf = &self.fog_params_buffer;
@@ -6199,10 +6274,22 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                         binding: 7,
                         resource: BindingResource::Sampler(&self.linear_sampler),
                     },
-                    BindGroupEntry { binding: 8, resource: BindingResource::TextureView(fields[0]) },
-                    BindGroupEntry { binding: 9, resource: BindingResource::TextureView(fields[1]) },
-                    BindGroupEntry { binding: 12, resource: BindingResource::TextureView(fields[2]) },
-                    BindGroupEntry { binding: 13, resource: BindingResource::TextureView(fields[3]) },
+                    BindGroupEntry {
+                        binding: 8,
+                        resource: BindingResource::TextureView(fields[0]),
+                    },
+                    BindGroupEntry {
+                        binding: 9,
+                        resource: BindingResource::TextureView(fields[1]),
+                    },
+                    BindGroupEntry {
+                        binding: 12,
+                        resource: BindingResource::TextureView(fields[2]),
+                    },
+                    BindGroupEntry {
+                        binding: 13,
+                        resource: BindingResource::TextureView(fields[3]),
+                    },
                     // История: паритетный том прошлого кадра.
                     BindGroupEntry {
                         binding: 10,

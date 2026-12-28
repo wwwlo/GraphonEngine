@@ -4,7 +4,7 @@
 //! здесь — репроекция по prev_view_proj, клампинг истории по 3×3
 //! окрестности, ping-pong history по паритету кадра.
 
-use crate::stage::{CLEAR_BLACK, FrameContext, fullscreen_draw};
+use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 pub fn run(ctx: &mut FrameContext) {
     crate::passes::post::run_before_taa(ctx);

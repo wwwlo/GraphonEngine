@@ -348,7 +348,9 @@ fn main() {
             &target,
             &readback,
         );
-        world.select_sky_graph(SKY_REL.into()).expect("demo sky graph loads");
+        world
+            .select_sky_graph(SKY_REL.into())
+            .expect("demo sky graph loads");
         let after = render_frame_bytes(
             &mut world,
             &device,
@@ -380,7 +382,9 @@ fn main() {
             "верх кадра чёрный — бейк неба не попал в картинку: {top:?}"
         );
         log::info!("sky-бейк: верх кадра {top:?} — ок");
-        world.set_sky_mode(graphon_app::world::SkyMode::Procedural).unwrap();
+        world
+            .set_sky_mode(graphon_app::world::SkyMode::Procedural)
+            .unwrap();
     }
 
     // Секции (41c): GRAPHON_SG_SECTIONS=1 — программный двухсекционный меш

@@ -404,7 +404,9 @@ impl Pipeline {
                         "material_sampler_clamp" => {
                             wgpu::BindingResource::Sampler(&resources.material_sampler_clamp)
                         }
-                        "point_lights" => crate::resources::point_lights_binding(&resources.lights_buffer),
+                        "point_lights" => {
+                            crate::resources::point_lights_binding(&resources.lights_buffer)
+                        }
                         "rt_vertex_arena" => arena.as_entire_binding(),
                         "rt_vertex_job" => job_buffer.as_entire_binding(),
                         name => wgpu::BindingResource::Sampler(

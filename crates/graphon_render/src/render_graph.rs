@@ -480,8 +480,20 @@ fn build_topology() -> Topology {
             size_hint: "внутр",
             internal: false,
         },
-        ResourceNode { id: "hybrid_visibility", title: "Hybrid per-pixel counts + actual depth/primitive IDs", format: "U32 + K×RG32U", size_hint: "viewport (Hybrid only)", internal: true },
-        ResourceNode { id: "hybrid_commands", title: "GPU complementary Sorted / depth-rank commands", format: "indirect", size_hint: "draws × (K+1)", internal: true },
+        ResourceNode {
+            id: "hybrid_visibility",
+            title: "Hybrid per-pixel counts + actual depth/primitive IDs",
+            format: "U32 + K×RG32U",
+            size_hint: "viewport (Hybrid only)",
+            internal: true,
+        },
+        ResourceNode {
+            id: "hybrid_commands",
+            title: "GPU complementary Sorted / depth-rank commands",
+            format: "indirect",
+            size_hint: "draws × (K+1)",
+            internal: true,
+        },
         ResourceNode {
             id: "oit_accum",
             title: "OIT weighted accumulation",
@@ -1094,7 +1106,12 @@ fn build_topology() -> Topology {
         "tess_geometry",
         EdgeKind::SameFrame,
     );
-    r(&mut topo, "planar_reflection", "env_spec", EdgeKind::PrevFrame);
+    r(
+        &mut topo,
+        "planar_reflection",
+        "env_spec",
+        EdgeKind::PrevFrame,
+    );
     w(&mut topo, "planar_reflection", "planar_reflect");
     r(&mut topo, "gbuffer", "planar_reflect", EdgeKind::SameFrame);
     // Sample Reflection Probe в surface-графе: rolling capture идёт после
@@ -1331,10 +1348,27 @@ fn build_topology() -> Topology {
     r(&mut topo, "cloud_trace", "aerial", EdgeKind::SameFrame);
     w(&mut topo, "cloud_trace", "cloud_trace_scatter");
     w(&mut topo, "cloud_trace", "cloud_depth");
-    w(&mut topo,"cloud_trace","cloud_history");
-    r(&mut topo,"cloud_trace","cloud_history",EdgeKind::PrevFrame);
-    r(&mut topo, "volumetric_fog", "cloud_trace_scatter", EdgeKind::SameFrame);
-    for consumer in ["env_spec", "probe_capture", "gi_trace", "forward_transparent", "forward_refraction", "path_trace"] {
+    w(&mut topo, "cloud_trace", "cloud_history");
+    r(
+        &mut topo,
+        "cloud_trace",
+        "cloud_history",
+        EdgeKind::PrevFrame,
+    );
+    r(
+        &mut topo,
+        "volumetric_fog",
+        "cloud_trace_scatter",
+        EdgeKind::SameFrame,
+    );
+    for consumer in [
+        "env_spec",
+        "probe_capture",
+        "gi_trace",
+        "forward_transparent",
+        "forward_refraction",
+        "path_trace",
+    ] {
         r(&mut topo, consumer, "sky_bake", EdgeKind::SameFrame);
     }
     w(&mut topo, "env_spec", "env_spec");
@@ -1723,7 +1757,12 @@ fn build_topology() -> Topology {
     // inside one graphics encoder. Debug path reads the same GPU decision, not a delayed statistic.
     w(&mut topo, "forward_refraction", "hybrid_visibility");
     w(&mut topo, "forward_refraction", "hybrid_commands");
-    r(&mut topo, "forward_transparency_resolve", "hybrid_commands", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "forward_transparency_resolve",
+        "hybrid_commands",
+        EdgeKind::SameFrame,
+    );
     // Transparent velocity is cleared during forward_transparent and updated
     // immediately after each sorted HDR batch. The terminal resolve samples
     // it and composites over opaque velocity before TAA.
@@ -1812,7 +1851,13 @@ fn build_topology() -> Topology {
     );
 
     // --- Пост-обработка ---------------------------------------------------------
-    for input in ["taa_out", "velocity", "transparent_motion", "depth", "depth_merged"] {
+    for input in [
+        "taa_out",
+        "velocity",
+        "transparent_motion",
+        "depth",
+        "depth_merged",
+    ] {
         r(&mut topo, "motion_blur", input, EdgeKind::SameFrame);
     }
     w(&mut topo, "motion_blur", "post_ping");
@@ -1848,7 +1893,12 @@ fn build_topology() -> Topology {
     // the sun-only result (when present) and publishes the same flares attachment.
     w(&mut topo, "lens_flares", "flares");
     r(&mut topo, "post_composite", "taa_out", EdgeKind::SameFrame);
-    r(&mut topo, "post_composite", "post_ping", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "post_composite",
+        "post_ping",
+        EdgeKind::SameFrame,
+    );
     // Дебаг-вью 48 (Ssr) вычитает light_raw из НАКОПЛЕННОГО SSR (b13).
     r(&mut topo, "post_composite", "ssr_acc", EdgeKind::SameFrame);
     r(&mut topo, "post_composite", "bloom_u", EdgeKind::SameFrame);
@@ -1894,19 +1944,46 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     // Conditional producer-time inspection; no texture or commands on the normal path.
-    for pass in ["glass_depth", "forward_scene_color_pyramid", "forward_transparency_resolve"] {
+    for pass in [
+        "glass_depth",
+        "forward_scene_color_pyramid",
+        "forward_transparency_resolve",
+    ] {
         w(&mut topo, pass, "intermediate");
     }
-    r(&mut topo,"glass_depth","depth",EdgeKind::SameFrame);
-    w(&mut topo,"forward_transparent","diagnostic_refraction_delta");
-    w(&mut topo,"forward_refraction","diagnostic_refraction_delta");
-    r(&mut topo,"forward_transparency_resolve","diagnostic_refraction_delta",EdgeKind::SameFrame);
+    r(&mut topo, "glass_depth", "depth", EdgeKind::SameFrame);
+    w(
+        &mut topo,
+        "forward_transparent",
+        "diagnostic_refraction_delta",
+    );
+    w(
+        &mut topo,
+        "forward_refraction",
+        "diagnostic_refraction_delta",
+    );
+    r(
+        &mut topo,
+        "forward_transparency_resolve",
+        "diagnostic_refraction_delta",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "post_composite", "intermediate");
     // Optional display-referred subpasses reuse the later CAS target as
     // scratch; the chain always ends in intermediate before AA or CAS.
     w(&mut topo, "post_composite", "sharpened");
-    r(&mut topo, "post_composite", "sharpened", EdgeKind::SameFrame);
-    r(&mut topo, "post_composite", "intermediate", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "post_composite",
+        "sharpened",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "post_composite",
+        "intermediate",
+        EdgeKind::SameFrame,
+    );
     r(&mut topo, "dlaa_edge", "intermediate", EdgeKind::SameFrame);
     w(&mut topo, "dlaa_edge", "dlaa");
     r(&mut topo, "dlaa_fuse", "dlaa", EdgeKind::SameFrame);
@@ -1940,7 +2017,12 @@ fn build_topology() -> Topology {
         "sharpened",
         EdgeKind::SameFrame,
     );
-    r(&mut topo, "blit_to_swapchain", "intermediate", EdgeKind::SameFrame); // CAS bypass
+    r(
+        &mut topo,
+        "blit_to_swapchain",
+        "intermediate",
+        EdgeKind::SameFrame,
+    ); // CAS bypass
     w(&mut topo, "blit_to_swapchain", "upscaled");
     r(
         &mut topo,
@@ -2527,8 +2609,12 @@ mod tests {
         let t = topology();
         let planar = t.pass("planar_reflection");
         assert!(planar < t.pass("sky_bake"));
-        assert!(t.reads.contains(&(planar, t.resource("env_spec"), EdgeKind::PrevFrame)));
-        assert!(!t.reads.contains(&(planar, t.resource("env_spec"), EdgeKind::SameFrame)));
+        assert!(t
+            .reads
+            .contains(&(planar, t.resource("env_spec"), EdgeKind::PrevFrame)));
+        assert!(!t
+            .reads
+            .contains(&(planar, t.resource("env_spec"), EdgeKind::SameFrame)));
         for (writer, texture, reader) in [
             ("sky_bake", "sky_bake", "env_spec"),
             ("env_spec", "env_spec", "probe_capture"),
@@ -2541,9 +2627,12 @@ mod tests {
             assert!(t.writes.contains(&(w, id)));
             assert!(t.reads.contains(&(r, id, EdgeKind::SameFrame)));
             assert!(!t.reads.contains(&(r, id, EdgeKind::PrevFrame)));
-            assert!(t.concurrent_hazards(w..w + 1, r..r + 1).contains(
-                &ConcurrentHazard { resource: id, kind: ConcurrentHazardKind::ReadAfterWrite }
-            ));
+            assert!(t
+                .concurrent_hazards(w..w + 1, r..r + 1)
+                .contains(&ConcurrentHazard {
+                    resource: id,
+                    kind: ConcurrentHazardKind::ReadAfterWrite
+                }));
         }
     }
 

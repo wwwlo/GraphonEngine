@@ -63,10 +63,13 @@ struct BvhTri {
 @group(0) @binding(6) var apv_sky_sampler: sampler;
 
 fn sky_bake(dir: vec3f) -> vec3f {
+    let overlay_on=night_optics.data[7].x>0.;
+    let distant=celestial_space(dir,0.015,0.);
     if params.sky_gain < 0.0 {
-        return sky_gradient(dir); // Direct analytic sun is sampled separately.
+        return sky_gradient(dir)*select(1.,night_optics.data[7].y,overlay_on)+distant; // Direct analytic sun is sampled separately.
     }
-    return sky_sample_source(apv_sky_tex, apv_sky_sampler, dir, params.sky_gain);
+    let texel=sky_texel(apv_sky_tex,apv_sky_sampler,dir);
+    return texel.rgb*params.sky_gain+distant*select(1.,texel.a,night_optics.data[7].w>0.);
 }
 
 // === Трассировка: мировой BVH, Möller–Trumbore ============================

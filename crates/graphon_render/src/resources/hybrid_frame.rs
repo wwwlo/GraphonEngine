@@ -1,6 +1,6 @@
 //! Selection and lifetime of the main camera's GPU per-pixel transparency state.
-use super::hybrid_kbuffer::{DEFAULT_BUDGET, HybridDraw, HybridKBuffer, K, MAX_K};
-use super::{DEFAULT_PIPELINE_VARIANT, FrameResources, GraphDraw};
+use super::hybrid_kbuffer::{HybridDraw, HybridKBuffer, DEFAULT_BUDGET, K, MAX_K};
+use super::{FrameResources, GraphDraw, DEFAULT_PIPELINE_VARIANT};
 use crate::snapshot::TransparencyMode;
 use std::collections::BTreeMap;
 use wgpu::*;

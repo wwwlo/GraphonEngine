@@ -1,6 +1,6 @@
 //! Offline Ambient Cube lifecycle telemetry. GPU readbacks are opt-in and
 //! intentionally excluded from clean timing fixtures.
-use super::{Renderer, dump_texture, hybrid::flag, read_prefix};
+use super::{dump_texture, hybrid::flag, read_prefix, Renderer};
 use std::{collections::BTreeMap, fmt::Write, fs, path::Path};
 use wgpu::{Device, Queue};
 
