@@ -474,6 +474,66 @@ mod material_pass_section_guard {
     }
 
     #[test]
+    fn glass_depth_inspector_visible_inline_and_asset() {
+        let uid = 0xF21E_0000_0000_0301;
+        for zoom in [1.0, 2.0] {
+            for docked in [true, false] {
+                for asset in [false, true] {
+                    let ctx = egui::Context::default();
+                    ctx.set_zoom_factor(zoom);
+                    let mut world = World::from_scene(&crate::scene::SceneData::demo());
+                    let mut mat = crate::graphon_material::GraphonMaterial::new("glass_guard");
+                    mat.transparent = true;
+                    let shader_uid = uid + 1;
+                    let shader_path = "shader_graphs/glass_guard.gsg";
+                    let mut graph = graphon_render::ShaderGraph::new_surface("Glass guard");
+                    graph.kind = graphon_render::SgKind::Glass;
+                    graph.nodes[0].kind = graphon_render::shader_graph::SgNodeKind::GlassOutput;
+                    world.shader_graphs.insert(shader_uid, graph);
+                    world
+                        .shader_graph_paths
+                        .insert(shader_uid, shader_path.into());
+                    mat.shader = Some(crate::scene::GesRef {
+                        uid: shader_uid,
+                        path: shader_path.into(),
+                    });
+                    world.materials.insert(uid, mat);
+                    world
+                        .material_paths
+                        .insert(uid, "materials/glass_guard.gmat".into());
+                    let sm = world.instances[0]
+                        .instance
+                        .surface_mats
+                        .get_mut(&0)
+                        .unwrap();
+                    sm.transparent = true;
+                    sm.material_asset = if asset { uid } else { 0 };
+                    sm.material.shader = if asset { 0 } else { shader_uid };
+                    let mut session = crate::editor::test_session();
+                    session.details.open = true;
+                    session.details.docked = docked;
+                    session.selected_surface = Some(0);
+                    session.select_entity_slot(&world, EntitySlot::Object(0));
+                    if !docked {
+                        session.capture_float_rect(
+                            crate::editor::WIN_DETAILS,
+                            egui::Rect::from_min_size(
+                                egui::pos2(20.0, 20.0),
+                                egui::vec2(320.0, 1500.0),
+                            ),
+                        );
+                    }
+                    let _ = run_details(&ctx, &mut world, &mut session);
+                    let _ = run_details(&ctx, &mut world, &mut session);
+                    let texts = run_details(&ctx, &mut world, &mut session);
+                    assert_visible(&texts, "Участие в Glass Depth");
+                    assert_visible(&texts, "IOR");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn material_passes_section_visible_dock_and_float() {
         let uid = 0xF21E_0000_0000_0300;
         for docked in [true, false] {

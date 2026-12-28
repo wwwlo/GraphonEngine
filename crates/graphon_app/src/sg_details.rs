@@ -216,6 +216,38 @@ fn details_graph_ui(
                     ui.end_row();
                 }
                 if panel.kind == SgKind::Glass {
+                    ui.label("Запись глубины").on_hover_text(
+                        "Запись глубины цветового прохода Glass, отдельная от Glass Depth",
+                    );
+                    *changed |= ui
+                        .checkbox(&mut panel.render_state.glass_zwrite, "")
+                        .changed();
+                    ui.end_row();
+                    ui.label("Depth Test");
+                    use shader_graph::SgGlassDepthCompare as D;
+                    let old = panel.render_state.glass_depth_compare;
+                    egui::ComboBox::from_id_salt("sg_glass_depth_compare")
+                        .selected_text(format!("{old:?}"))
+                        .show_ui(ui, |ui| {
+                            for mode in [
+                                D::Never,
+                                D::Less,
+                                D::LessEqual,
+                                D::Equal,
+                                D::GreaterEqual,
+                                D::Greater,
+                                D::NotEqual,
+                                D::Always,
+                            ] {
+                                ui.selectable_value(
+                                    &mut panel.render_state.glass_depth_compare,
+                                    mode,
+                                    format!("{mode:?}"),
+                                );
+                            }
+                        });
+                    *changed |= old != panel.render_state.glass_depth_compare;
+                    ui.end_row();
                     ui.label("Блендинг");
                     let mut blend = panel.render_state.blend;
                     egui::ComboBox::from_id_salt("sg_rs_blend")
@@ -295,8 +327,86 @@ fn details_graph_ui(
                             *changed = true;
                         }
                         ui.end_row();
+                        ui.label("Уточнение").on_hover_text("Шаги бисекции луча");
+                        *changed |= ui
+                            .add(egui::DragValue::new(&mut p.refine_steps).range(0..=16))
+                            .changed();
+                        ui.end_row();
+                        ui.label("Отладка оптики");
+                        use graphon_render::shader_graph::SgProbeDebugView as D;
+                        let before = p.debug_view;
+                        let modes = [
+                            (D::Off, "Выключено", "Выкл."),
+                            (D::ReflectionHit, "Отражение: попадание", "Отр.: hit"),
+                            (D::RefractionHit, "Преломление: попадание", "Прел.: hit"),
+                            (D::ReflectionDistance, "Отражение: дистанция", "Отр.: dist"),
+                            (
+                                D::RefractionDistance,
+                                "Преломление: дистанция",
+                                "Прел.: dist",
+                            ),
+                        ];
+                        egui::ComboBox::from_id_salt("sg_probe_debug")
+                            .width(112.0)
+                            .selected_text(
+                                modes
+                                    .iter()
+                                    .find(|(mode, _, _)| *mode == before)
+                                    .map_or("Выкл.", |(_, _, short)| *short),
+                            )
+                            .show_ui(ui, |ui| {
+                                for (mode, label, _) in modes {
+                                    ui.selectable_value(&mut p.debug_view, mode, label);
+                                }
+                            });
+                        *changed |= before != p.debug_view;
+                        ui.end_row();
+                        ui.label("Допуск глубины");
+                        *changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut p.depth_bias)
+                                    .speed(0.0001)
+                                    .range(0.0..=1.0),
+                            )
+                            .changed();
+                        ui.end_row();
                     }
                 });
+            if let Some(p) = panel.probe.as_mut() {
+                for (title, sky, color) in [
+                    (
+                        "Промах отражения",
+                        &mut p.reflection_miss_sky,
+                        &mut p.reflection_miss_color,
+                    ),
+                    (
+                        "Промах преломления",
+                        &mut p.refraction_miss_sky,
+                        &mut p.refraction_miss_color,
+                    ),
+                ] {
+                    ui.separator();
+                    ui.label(title);
+                    *changed |= ui.checkbox(sky, "Использовать небо").changed();
+                    ui.small("Цвет промаха (linear RGB)");
+                    ui.horizontal(|ui| {
+                        let width = ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x)
+                            / 3.0)
+                            .max(40.0);
+                        for (c, channel) in color.iter_mut().zip(["R ", "G ", "B "]) {
+                            *changed |= ui
+                                .add_sized(
+                                    [width, ui.spacing().interact_size.y],
+                                    egui::DragValue::new(c)
+                                        .prefix(channel)
+                                        .speed(0.01)
+                                        .range(0.0..=100.0),
+                                )
+                                .changed();
+                        }
+                    });
+                }
+            }
         }
     }
     // Ресурсы свободного графа (SG24e): пользовательские текстуры/сэмплеры

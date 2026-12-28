@@ -324,6 +324,7 @@ pub(crate) fn material_pbr_rows_ui(
     dirty |= drag_f32(ui, "Срез альфы", &mut mat.alpha_cutoff, 0.01);
     dirty |= ui.checkbox(&mut mat.checker, "Шахматка").changed();
     dirty |= ui.checkbox(transparent, "Прозрачный (стекло)").changed();
+    dirty |= super::object::glass_depth_row_ui(ui, *transparent, &mut mat.glass_depth);
     dirty
 }
 
@@ -419,6 +420,7 @@ fn create_material_from_surface(
     mat.transmission = sm.material.transmission;
     mat.sss_gain = sm.material.sss_gain;
     mat.ior = sm.material.ior;
+    mat.glass_depth = sm.material.glass_depth;
     mat.alpha_cutoff = sm.material.alpha_cutoff;
     mat.forward = sm.material.forward;
     mat.alpha_hashed = sm.material.alpha_hashed;
@@ -967,6 +969,8 @@ pub(crate) fn material_section(
         } else {
             sm.material.shader
         };
+        let glass_graph =
+            world.shader_kind_of(active_shader) == Some(graphon_render::SgKind::Glass);
         // Как и в extract, назначенный материал определяет тип поверхности.
         if active_shader != 0 {
             if let Some(kind) = world.shader_kind_of(active_shader) {
@@ -1009,6 +1013,14 @@ pub(crate) fn material_section(
                 "Параметры поверхности",
                 |ui| {
                     asset_dirty |= surface_type_row_ui(ui, &mut working.transparent);
+                    asset_dirty |= super::object::glass_depth_row_ui(
+                        ui,
+                        working.transparent,
+                        &mut working.glass_depth,
+                    );
+                    if working.transparent && glass_graph {
+                        asset_dirty |= drag_f32_dec(ui, "IOR", &mut working.ior, 0.01);
+                    }
                     // Звуковая поверхность .gmat (footsteps): необязательная
                     // классификация из каталога проекта.
                     let catalog: Vec<String> = world
@@ -1055,6 +1067,14 @@ pub(crate) fn material_section(
                 "Параметры поверхности",
                 |ui| {
                     let mut dirty = surface_type_row_ui(ui, &mut sm.transparent);
+                    dirty |= super::object::glass_depth_row_ui(
+                        ui,
+                        sm.transparent,
+                        &mut sm.material.glass_depth,
+                    );
+                    if sm.transparent && glass_graph {
+                        dirty |= drag_f32_dec(ui, "IOR", &mut sm.material.ior, 0.01);
+                    }
                     dirty |= alpha_clip_rows_ui(ui, &mut sm.material.alpha_cutoff);
                     dirty |= super::object::render_path_rows_ui(
                         ui,

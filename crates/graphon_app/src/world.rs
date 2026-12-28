@@ -422,6 +422,7 @@ pub struct ResolvedMaterialAsset {
     /// максимум (SSS_GAIN в light.wgsl).
     pub sss_gain: f32,
     pub ior: f32,
+    pub glass_depth: bool,
     pub texture_layer: u32,
     /// Слои карт (44b): normal/MR — линейный data-массив, emissive —
     /// material-массив (sRGB); 0 — карты нет.
@@ -462,6 +463,7 @@ impl ResolvedMaterialAsset {
             transmission: self.transmission,
             sss_gain: self.sss_gain,
             ior: self.ior,
+            glass_depth: self.glass_depth,
             texture: self.texture_layer,
             texture_normal: self.texture_normal_layer,
             texture_mr: self.texture_mr_layer,

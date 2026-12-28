@@ -1331,11 +1331,18 @@ pub(crate) fn gmat_pbr_rows_ui(
 
 /// Опции поверхности материала-ассета .gmat: тип, срез альфы, тесселяция.
 /// true — что-то изменено.
+pub(crate) fn glass_depth_row_ui(ui: &mut egui::Ui, transparent: bool, enabled: &mut bool) -> bool {
+    transparent && ui.checkbox(enabled, "Участие в Glass Depth")
+        .on_hover_text("Учитывать поверхность в проходе глубины прозрачных объектов. Не изменяет запись глубины цветового прохода.")
+        .changed()
+}
+
 pub(crate) fn gmat_surface_options_ui(
     ui: &mut egui::Ui,
     m: &mut crate::graphon_material::GraphonMaterial,
 ) -> bool {
     let mut dirty = surface_type_row_ui(ui, &mut m.transparent);
+    dirty |= glass_depth_row_ui(ui, m.transparent, &mut m.glass_depth);
     dirty |= alpha_clip_rows_ui(ui, &mut m.alpha_cutoff);
     dirty |= render_path_rows_ui(
         ui,

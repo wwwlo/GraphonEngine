@@ -7,7 +7,9 @@
 //! Пара «док справа / плавающее окно» — паттерн ANIM_SPEC (windows.rs).
 
 use super::{
-    inspector::{asset_pick_ui_labeled, surface_catalog_combo_ui, PickChange},
+    inspector::{
+        asset_pick_ui_labeled, material_ref_pick_ui, surface_catalog_combo_ui, PickChange,
+    },
     windows::{docked_window_ui, floating_window_ui, DockSide, DockSpec},
     EditorSession, WIN_PROJECT,
 };
@@ -444,6 +446,30 @@ fn general_section(ui: &mut egui::Ui, world: &mut World) {
                     save(world);
                 }
             });
+            ui.label("Материал Water Surface");
+            let (change, _) = material_ref_pick_ui(
+                ui,
+                egui::Id::new("project_water_material"),
+                &[AssetKind::Material],
+                &world.assets,
+                world.project.water_material.as_ref(),
+                |path| {
+                    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                    crate::sg_blackboard::clip_middle(name, 22)
+                },
+            );
+            match change {
+                PickChange::Assign(path) => {
+                    let uid = world.assets.uid_of(&path).unwrap_or(0);
+                    world.project.water_material = Some(GesRef { uid, path });
+                    save(world);
+                }
+                PickChange::Clear => {
+                    world.project.water_material = None;
+                    save(world);
+                }
+                _ => {}
+            }
             ui.small("пишется в project.gproj рядом с assets/");
         });
 }
@@ -1697,6 +1723,7 @@ mod tests {
     struct Frame {
         texts: Vec<String>,
         places: Vec<(String, egui::Rect)>,
+        visible_texts: Vec<String>,
     }
 
     fn run(
@@ -1740,16 +1767,22 @@ mod tests {
         full.textures_delta.clear();
         let mut texts = Vec::new();
         let mut places = Vec::new();
+        let mut visible_texts = Vec::new();
         for c in &full.shapes {
             if let egui::epaint::Shape::Text(t) = &c.shape {
                 texts.push(t.galley.job.text.clone());
-                places.push((
-                    t.galley.job.text.clone(),
-                    egui::Rect::from_min_size(t.pos, t.galley.size()),
-                ));
+                let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                places.push((t.galley.job.text.clone(), rect));
+                if c.clip_rect.expand(0.5).contains_rect(rect) {
+                    visible_texts.push(t.galley.job.text.clone());
+                }
             }
         }
-        Frame { texts, places }
+        Frame {
+            texts,
+            places,
+            visible_texts,
+        }
     }
 
     /// Клик ЛКМ по центру подписи из пробы кадра (хит-тест egui 0.36 идёт
@@ -1784,6 +1817,35 @@ mod tests {
     /// окно короче контента: валик вертикального скролла честно режет
     /// хвост — там опорные подписи берутся из видимой части (правило
     /// стража), полную длину уже покрыл док-вариант.
+    #[test]
+    fn water_material_picker_visible_dock_and_float() {
+        for zoom in [1.0, 2.0] {
+            for docked in [true, false] {
+                let ctx = egui::Context::default();
+                ctx.set_zoom_factor(zoom);
+                let mut world = World::new();
+                world.project.water_material = Some(GesRef {
+                    uid: 0,
+                    path: "materials/very_long_water_material_folder/water.gmat".into(),
+                });
+                let mut session = crate::editor::test_session();
+                session.project_open = true;
+                session.project_docked = docked;
+                for _ in 0..3 {
+                    run(&ctx, &mut world, &mut session, docked, vec![]);
+                }
+                let frame = run(&ctx, &mut world, &mut session, docked, vec![]);
+                for label in ["Материал Water Surface", "water.gmat"] {
+                    assert!(
+                        frame.visible_texts.iter().any(|text| text.contains(label)),
+                        "dock={docked} zoom={zoom}: {label}: {:?}",
+                        frame.places
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn project_window_visible_headless() {
         for docked in [true, false] {

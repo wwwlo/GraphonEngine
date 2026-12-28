@@ -2064,6 +2064,17 @@ pub enum SgNodeKind {
     /// скоуп fs_glass, как у ScreenProbe; g_depth биндят обе glass-группы
     /// (bgl_glass/bgl_glass_sg, g1b3).
     DepthFade,
+    /// Side-aware dielectric Fresnel, including total internal reflection.
+    GlassFresnel,
+    /// Reject screen UV samples whose color footprint contains foreground geometry.
+    DepthSafeScreenUv,
+    /// RGB Beer-Lambert transmittance of the sampled or camera-side medium path.
+    GlassTransmittance,
+    GlassTransmission,
+    GlassCameraTransmittance,
+    GlassReflectionTransmittance,
+    /// 1 on the entering/front side of the dielectric, 0 on the exiting side.
+    GlassEntering,
 
     // ── Planar reflections (Etaz 5 plana otrazheniy) ──
     /// Plavnoe otrazhenie: cvet zerkalnogo kadra vody v tochke poverhnosti.
@@ -2899,17 +2910,47 @@ pub struct SgSubgraph {
     pub edges: Vec<SgEdge>,
 }
 
+/// Diagnostic output for a Glass graph; disabled by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u32)]
+pub enum SgProbeDebugView {
+    #[default]
+    Off = 0,
+    ReflectionHit = 1,
+    RefractionHit = 2,
+    ReflectionDistance = 3,
+    RefractionDistance = 4,
+}
+
+impl SgProbeDebugView {
+    pub fn from_code(code: u32) -> Self {
+        match code {
+            1 => Self::ReflectionHit,
+            2 => Self::RefractionHit,
+            3 => Self::ReflectionDistance,
+            4 => Self::RefractionDistance,
+            _ => Self::Off,
+        }
+    }
+}
+
 /// Настройки пробы экрана glass-графа (SG50): константы марша
 /// screen_probe в glass.wgsl. Частичный YAML допустим — недостающие поля
 /// берутся дефолтом; нефинитные/неположительные санитизируются при эмиссии.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SgProbe {
-    #[serde(default)]
     pub steps: u32,
-    #[serde(default)]
     pub step0: f32,
-    #[serde(default)]
     pub max_t: f32,
+    pub refine_steps: u32,
+    pub depth_bias: f32,
+    pub reflection_miss_color: [f32; 3],
+    pub refraction_miss_color: [f32; 3],
+    pub reflection_miss_sky: bool,
+    pub refraction_miss_sky: bool,
+    pub debug_view: SgProbeDebugView,
 }
 
 impl Default for SgProbe {
@@ -2918,19 +2959,41 @@ impl Default for SgProbe {
             steps: 16,
             step0: 0.12,
             max_t: 30.72,
+            refine_steps: 4,
+            depth_bias: 0.001,
+            reflection_miss_color: [0.02, 0.05, 0.07],
+            refraction_miss_color: [0.02, 0.05, 0.07],
+            reflection_miss_sky: true,
+            refraction_miss_sky: true,
+            debug_view: SgProbeDebugView::Off,
         }
     }
 }
 
 impl SgProbe {
-    /// Санитизация для WGSL-литералов: конечные положительные значения,
-    /// шаги 1..=256 — произвольный u32 из YAML мог бы сломать марш.
     pub fn sanitized(self) -> Self {
-        let f = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.12 };
+        let d = Self::default();
+        let finite = |v: f32, fallback: f32, lo: f32, hi: f32| {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                fallback
+            }
+        };
+        let color = |c: [f32; 3], default: [f32; 3]| {
+            std::array::from_fn(|i| finite(c[i], default[i], 0.0, 100.0))
+        };
         Self {
             steps: self.steps.clamp(1, 256),
-            step0: f(self.step0),
-            max_t: f(self.max_t),
+            step0: finite(self.step0, d.step0, 0.01, 2.0),
+            max_t: finite(self.max_t, d.max_t, 0.01, 1000.0),
+            refine_steps: self.refine_steps.min(16),
+            depth_bias: finite(self.depth_bias, d.depth_bias, 0.0, 1.0),
+            reflection_miss_color: color(self.reflection_miss_color, d.reflection_miss_color),
+            refraction_miss_color: color(self.refraction_miss_color, d.refraction_miss_color),
+            reflection_miss_sky: self.reflection_miss_sky,
+            refraction_miss_sky: self.refraction_miss_sky,
+            debug_view: self.debug_view,
         }
     }
 }
@@ -3075,11 +3138,36 @@ impl Default for SgBlend {
     }
 }
 
-/// Состояние растеризации графа (SG27f) — поле [`ShaderGraph::render_state`].
-/// Применимость по классам: cull — Surface и Glass; zwrite — только
-/// Surface (glass-варианты исторически пишут глубину выкл — hardcoded,
-/// смена под настройку не поднималась); blend и sort_priority — только Glass
-/// (gbuffer MRT deferred блендинг цвета не несёт).
+/// Depth comparison for the Glass color pass. The separate merged-depth
+/// pass always retains the nearest participating surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgGlassDepthCompare {
+    Never,
+    #[default]
+    Less,
+    LessEqual,
+    Equal,
+    GreaterEqual,
+    Greater,
+    NotEqual,
+    Always,
+}
+impl SgGlassDepthCompare {
+    pub fn is_default(v: &Self) -> bool { *v == Self::default() }
+    pub fn wgpu(self) -> wgpu::CompareFunction {
+        use wgpu::CompareFunction as C;
+        match self {
+            Self::Never => C::Never, Self::Less => C::Less, Self::LessEqual => C::LessEqual,
+            Self::Equal => C::Equal, Self::GreaterEqual => C::GreaterEqual, Self::Greater => C::Greater,
+            Self::NotEqual => C::NotEqual, Self::Always => C::Always,
+        }
+    }
+}
+
+/// Raster state for Surface and Glass. Glass color depth writes are opt-in
+/// and use a separate writable attachment to preserve opaque probe depth.
+/// Glass blend and sort_priority do not affect deferred Surface MRTs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SgRenderState {
     /// Отсечение граней (дефолт Off — прежнее поведение движка).
@@ -3088,6 +3176,10 @@ pub struct SgRenderState {
     /// Запись глубины (gbuffer; для glass не применяется — см. выше).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub zwrite: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub glass_zwrite: bool,
+    #[serde(default, skip_serializing_if = "SgGlassDepthCompare::is_default")]
+    pub glass_depth_compare: SgGlassDepthCompare,
     /// Блендинг цвета forward-пайплайна (glass).
     #[serde(default, skip_serializing_if = "is_blend_replace")]
     pub blend: SgBlend,
@@ -3102,6 +3194,8 @@ impl Default for SgRenderState {
         SgRenderState {
             cull: SgCull::Off,
             zwrite: true,
+            glass_zwrite: false,
+            glass_depth_compare: SgGlassDepthCompare::Less,
             blend: SgBlend::Replace,
             sort_priority: 0,
         }

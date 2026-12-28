@@ -286,6 +286,8 @@ pub(crate) struct SurfaceVariant {
     pub shadow_point_skinned: Option<RenderPipeline>,
     /// Forward-пайплайн стекла (SG3; только у Glass-графов).
     pub glass: Option<RenderPipeline>,
+    /// Opt-in forward color depth write, distinct from TransparentDepth.
+    pub glass_zwrite: bool,
     /// Weighted blended OIT pipeline for Alpha/Additive glass graphs.
     /// Replace/refraction variants keep this None and use globally sorted draws.
     pub glass_oit: Option<RenderPipeline>,
@@ -367,6 +369,7 @@ pub(crate) struct GraphDraw {
     /// distance-squared key. Multi-bucket overlap still requires global sort
     /// or OIT; a chunk key alone does not guarantee per-fragment layering.
     pub depth: f32,
+    pub glass_depth: bool,
 }
 
 /// Секционный дро с дефолтным PBR-пайплайном (41c): не индекс

@@ -474,6 +474,8 @@ pub struct RenderPrefs {
     #[serde(default)]
     pub transparency_mode: graphon_render::snapshot::TransparencyMode,
     #[serde(default = "default_true")]
+    pub glass_depth_enabled: bool,
+    #[serde(default = "default_true")]
     pub ssr_enabled: bool,
     #[serde(default = "default_true")]
     pub ssr_temporal_enabled: bool,
@@ -646,6 +648,7 @@ impl Default for RenderPrefs {
             shadows_enabled: true,
             glass_enabled: true,
             transparency_mode: Default::default(),
+            glass_depth_enabled: true,
             ssr_enabled: true,
             ssr_temporal_enabled: true,
             ssr_roughness_threshold: default_ssr_roughness_threshold(),
@@ -1494,6 +1497,27 @@ mod tests {
         let reopened: RenderPrefs = serde_yaml_ng::from_str(&saved).unwrap();
         assert_eq!(reopened.ssrtgi, prefs.ssrtgi);
         assert_eq!(reopened.directional_gi, old.directional_gi);
+    }
+
+    #[test]
+    fn glass_depth_preference_preserves_transparency_mode_and_legacy_default() {
+        let mut world = crate::world::World::new();
+        let old: RenderPrefs = serde_yaml_ng::from_str("{}").unwrap();
+        assert!(old.glass_depth_enabled);
+        let mut prefs = old;
+        prefs.glass_depth_enabled = false;
+        prefs.transparency_mode = graphon_render::snapshot::TransparencyMode::Sorted;
+        world.apply_render_prefs(&prefs);
+        let restored: RenderPrefs =
+            serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&world.render_prefs()).unwrap())
+                .unwrap();
+        assert!(!restored.glass_depth_enabled);
+        assert_eq!(restored.transparency_mode, prefs.transparency_mode);
+        assert!(
+            !world
+                .extract(16.0 / 9.0, 50.0, 0.1, 500.0)
+                .glass_depth_enabled
+        );
     }
 
     #[test]

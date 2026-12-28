@@ -45,6 +45,9 @@ pub struct ProjectSettings {
     /// Стартовая сцена: семантика GesRef — uid в приоритете, путь фолбэк.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_scene: Option<GesRef>,
+    /// User-selected material used by the Water Surface creation command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_material: Option<GesRef>,
     /// Сцены билда: порядок в списке — порядок в билде.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenes: Vec<GesRef>,
@@ -461,6 +464,7 @@ impl Default for ProjectSettings {
         Self {
             name: String::new(),
             start_scene: None,
+            water_material: None,
             scenes: Vec::new(),
             layers: default_layers(),
             collision: default_collision(),
@@ -693,6 +697,9 @@ pub fn validate_refs(p: &ProjectSettings, assets: &crate::asset_ids::AssetRegist
     if let Some(s) = &p.start_scene {
         check(s, "Стартовая сцена");
     }
+    if let Some(material) = &p.water_material {
+        check(material, "Материал воды");
+    }
     for s in &p.scenes {
         check(s, "Сцена билда");
     }
@@ -717,6 +724,22 @@ pub fn default_project_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn water_material_project_roundtrip() {
+        let project = ProjectSettings {
+            water_material: Some(GesRef {
+                uid: 42,
+                path: "materials/custom.gmat".into(),
+            }),
+            ..Default::default()
+        };
+        let serialized = serde_yaml_ng::to_string(&project).unwrap();
+        let restored: ProjectSettings = serde_yaml_ng::from_str(&serialized).unwrap();
+        assert_eq!(restored.water_material, project.water_material);
+        let old: ProjectSettings = serde_yaml_ng::from_str("{}").unwrap();
+        assert!(old.water_material.is_none());
+    }
 
     fn rich_project() -> ProjectSettings {
         let mut p = ProjectSettings {

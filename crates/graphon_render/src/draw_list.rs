@@ -154,6 +154,7 @@ mod tests {
             index_count: 3,
             lod: 0,
             depth,
+            glass_depth: true,
         };
         let mut draws = vec![
             draw(4, 2, 64, 3.0),
@@ -184,6 +185,7 @@ mod tests {
             index_count: 3,
             lod: 0,
             depth,
+            glass_depth: true,
         };
         let authored_draws = [
             draw(3, 1, 16, 5.0), // shell

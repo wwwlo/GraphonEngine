@@ -1017,6 +1017,12 @@ pub(crate) fn material_body_ui(
         .as_ref()
         .is_some_and(|g| g.uid != 0 || !g.path.is_empty());
     let mut dirty = crate::editor::inspector::surface_type_row_ui(ui, &mut mat.transparent);
+    dirty |=
+        crate::editor::inspector::glass_depth_row_ui(ui, mat.transparent, &mut mat.glass_depth);
+    if mat.transparent && root_uid.and_then(|uid| world.shader_kind_of(uid)) == Some(SgKind::Glass)
+    {
+        dirty |= crate::editor::inspector::drag_f32_dec(ui, "IOR", &mut mat.ior, 0.01);
+    }
     dirty |= crate::editor::inspector::alpha_clip_rows_ui(ui, &mut mat.alpha_cutoff);
     dirty |= crate::editor::inspector::render_path_rows_ui(
         ui,

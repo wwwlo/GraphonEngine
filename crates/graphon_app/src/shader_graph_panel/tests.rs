@@ -7990,3 +7990,192 @@ edges: []
             }
         )));
 }
+
+#[test]
+fn glass_optics_details_visible_dock_and_float() {
+    for zoom in [1.0, 2.0] {
+        for floating in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.set_zoom_factor(zoom);
+            let mut session = crate::editor::test_session();
+            let mut graph = ShaderGraph::new_surface("Glass guard");
+            graph.kind = SgKind::Glass;
+            graph.nodes[0].kind = SgNodeKind::GlassOutput;
+            graph.probe = Some(shader_graph::SgProbe::default());
+            session.shader_panel.load_from(graph, "");
+            session.shader_panel.details_open = true;
+            session.shader_panel.blackboard_open = false;
+            session.shader_panel.previews_on = false;
+            session.shader_panel.mat_preview_on = false;
+            let mut world = crate::world::World::new();
+            let mut labels = Vec::new();
+            for _ in 0..4 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1800.0, 1500.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut changed = false;
+                let mut save = false;
+                let mut out = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let body = |ui: &mut egui::Ui| {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        };
+                        if floating {
+                            crate::editor::floating_window_ui(
+                                &SHADER_SPEC,
+                                ui,
+                                true,
+                                false,
+                                "Шейдер-граф",
+                                Some([20.0, 20.0, 1400.0, 1200.0]),
+                                body,
+                            );
+                        } else {
+                            crate::editor::docked_window_ui_with_saved_size(
+                                &SHADER_SPEC,
+                                ui,
+                                true,
+                                true,
+                                Some(1200.0),
+                                body,
+                            );
+                        }
+                    });
+                });
+                out.textures_delta.clear();
+                labels = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::epaint::Shape::Text(t) => {
+                            let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                            s.clip_rect
+                                .expand(0.5)
+                                .contains_rect(rect)
+                                .then(|| t.galley.job.text.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            for label in [
+                "Запись глубины",
+                "Depth Test",
+                "Уточнение",
+                "Отладка оптики",
+                "Допуск глубины",
+                "Промах отражения",
+                "Промах преломления",
+                "Цвет промаха (linear RGB)",
+            ] {
+                assert!(
+                    labels.iter().any(|text: &String| text.contains(label)),
+                    "float={floating} zoom={zoom}: {label}: {labels:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn glass_material_editor_controls_visible_dock_and_float() {
+    for zoom in [1.0, 2.0] {
+        for floating in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.set_zoom_factor(zoom);
+            let uid = 0xA110_0010;
+            let shader_path = "shader_graphs/glass_guard.gsg";
+            let mut session = crate::editor::test_session();
+            let mut graph = ShaderGraph::new_surface("Glass guard");
+            graph.kind = SgKind::Glass;
+            graph.nodes[0].kind = SgNodeKind::GlassOutput;
+            let mut world = crate::world::World::new();
+            world.shader_graphs.insert(uid, graph);
+            world.shader_graph_paths.insert(uid, shader_path.into());
+            let mut material = crate::graphon_material::GraphonMaterial::new("Glass guard");
+            material.transparent = true;
+            material.shader = Some(crate::scene::GesRef {
+                uid,
+                path: shader_path.into(),
+            });
+            let mut labels = Vec::new();
+            for _ in 0..4 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1800.0, 1500.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut open_parent = false;
+                let mut out = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let body = |ui: &mut egui::Ui| {
+                            material_body_ui(
+                                ui,
+                                &mut world,
+                                &mut session,
+                                "materials/glass_guard.gmat",
+                                &mut material,
+                                &mut open_parent,
+                            )
+                        };
+                        if floating {
+                            crate::editor::floating_window_ui(
+                                &SHADER_SPEC,
+                                ui,
+                                true,
+                                false,
+                                "Материал",
+                                Some([20.0, 20.0, 1400.0, 1200.0]),
+                                body,
+                            );
+                        } else {
+                            crate::editor::docked_window_ui_with_saved_size(
+                                &SHADER_SPEC,
+                                ui,
+                                true,
+                                true,
+                                Some(1200.0),
+                                body,
+                            );
+                        }
+                    });
+                });
+                out.textures_delta.clear();
+                labels = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::epaint::Shape::Text(t) => {
+                            let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                            s.clip_rect
+                                .expand(0.5)
+                                .contains_rect(rect)
+                                .then(|| t.galley.job.text.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            for label in ["Участие в Glass Depth", "IOR"] {
+                assert!(
+                    labels.iter().any(|text: &String| text.contains(label)),
+                    "float={floating} zoom={zoom}: {label}: {labels:?}"
+                );
+            }
+        }
+    }
+}

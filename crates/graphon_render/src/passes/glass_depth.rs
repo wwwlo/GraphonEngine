@@ -43,6 +43,9 @@ pub fn run(ctx: &mut FrameContext) {
 
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     for gd in ctx.resources.glass_graph_draws().iter().copied() {
+        if !gd.glass_depth {
+            continue;
+        }
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
         let default_material = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
         let variant = (!default_material).then(|| ctx.resources.surface_variant(gd.variant));

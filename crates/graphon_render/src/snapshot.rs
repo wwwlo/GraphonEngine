@@ -79,6 +79,7 @@ pub struct MaterialSnapshot {
     pub sss_gain: f32,
     /// Показатель преломления (относительный на границе воздух→материал).
     pub ior: f32,
+    pub glass_depth: bool,
     /// Слой альбедо-текстуры в material-массиве (этап 7b); 0 — без текстуры
     /// (белый слой: albedo × 1).
     pub texture: u32,
@@ -149,6 +150,7 @@ impl Default for MaterialSnapshot {
             transmission: 0.0,
             sss_gain: 1.0,
             ior: 1.5,
+            glass_depth: true,
             texture: 0,
             texture_normal: 0,
             texture_mr: 0,

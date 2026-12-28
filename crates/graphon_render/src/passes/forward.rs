@@ -130,7 +130,7 @@ pub fn run_transparent(ctx: &mut FrameContext) {
         // OIT is only enabled for screen-independent alpha/additive graphs;
         // the deterministic per-instance stream supplies their motion.
         let count = ctx.resources.glass_graph_draws().len();
-        accumulate_transparent_motion(ctx, 0..count, DrawGate::Direct);
+        accumulate_transparent_motion(ctx, 0..count, DrawGate::Direct, false);
         ctx.note_pass("weighted blended OIT alpha/additive");
     } else {
         // Sorting is executed by forward_refraction. Keep Alpha/Additive in
@@ -250,6 +250,7 @@ fn accumulate_transparent_motion(
     ctx: &mut FrameContext,
     range: std::ops::Range<usize>,
     gate: DrawGate,
+    writable_depth: bool,
 ) {
     let rt = &ctx.resources.rt;
     {
@@ -265,8 +266,18 @@ fn accumulate_transparent_motion(
                 depth_slice: None,
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &rt.depth,
-                depth_ops: None,
+                view: if writable_depth {
+                    &rt.glass_forward_depth
+                        .as_ref()
+                        .expect("motion depth")
+                        .motion
+                } else {
+                    &rt.depth
+                },
+                depth_ops: writable_depth.then_some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
                 stencil_ops: None,
             }),
             timestamp_writes: None,
@@ -572,6 +583,29 @@ fn snapshot_previous_transparent_layers(ctx: &mut FrameContext, gate: DrawGate) 
 }
 
 fn draw_sorted_layered(ctx: &mut FrameContext, gate: DrawGate) {
+    let writable_depth =
+        matches!(gate, DrawGate::Direct) && ctx.resources.rt.glass_forward_depth.is_some();
+    if writable_depth {
+        let rt = &ctx.resources.rt;
+        let depth = rt
+            .glass_forward_depth
+            .as_ref()
+            .expect("opt-in Sorted depth");
+        // Both depth streams start from identical immutable opaque depth.
+        // Each stream replays the same ordered state and fragment discard;
+        // the motion pass never observes a partially modified color depth.
+        for target in [&depth.color_tex, &depth.motion_tex] {
+            ctx.encoder.copy_texture_to_texture(
+                rt.depth_tex.as_image_copy(),
+                target.as_image_copy(),
+                wgpu::Extent3d {
+                    width: rt.size.0.max(1),
+                    height: rt.size.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
     // Replace and default PBR glass are always refractive. Glass Shader
     // Graphs that sample screen color deliberately have no OIT pipeline;
     // their Alpha/Additive variants are refractive here as well. A malformed
@@ -582,11 +616,20 @@ fn draw_sorted_layered(ctx: &mut FrameContext, gate: DrawGate) {
         .iter()
         .map(|gd| hybrid::is_refractive(ctx.resources, gd))
         .collect();
-    for (range, needs_snapshot) in sorted_layer_batches(&refractive) {
+    let batches = if writable_depth {
+        refractive
+            .iter()
+            .enumerate()
+            .map(|(i, refractive)| (i..i + 1, i != 0 && *refractive))
+            .collect()
+    } else {
+        sorted_layer_batches(&refractive)
+    };
+    for (range, needs_snapshot) in batches {
         if needs_snapshot {
             snapshot_previous_transparent_layers(ctx, gate);
         }
-        draw_globally_sorted(ctx, range.clone(), gate);
+        draw_globally_sorted(ctx, range.clone(), gate, writable_depth);
         if ctx.snapshot.debug_view == DebugView::RefractionChange && refractive[range.start] {
             if let Some(debug) = &ctx.resources.rt.transparency_debug {
                 debug.add_layer(ctx.encoder, gate.args(ctx.resources));
@@ -594,11 +637,16 @@ fn draw_sorted_layered(ctx: &mut FrameContext, gate: DrawGate) {
         }
         // Re-evaluate the exact SG alpha/discard with this layer's HDR snapshot,
         // before refraction refreshes scene_color for the next draw.
-        accumulate_transparent_motion(ctx, range, gate);
+        accumulate_transparent_motion(ctx, range, gate, writable_depth);
     }
 }
 
-fn draw_globally_sorted(ctx: &mut FrameContext, range: std::ops::Range<usize>, gate: DrawGate) {
+fn draw_globally_sorted(
+    ctx: &mut FrameContext,
+    range: std::ops::Range<usize>,
+    gate: DrawGate,
+    writable_depth: bool,
+) {
     let stamp = ctx.gpu_stamp("global transparent sort");
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -613,8 +661,15 @@ fn draw_globally_sorted(ctx: &mut FrameContext, range: std::ops::Range<usize>, g
             depth_slice: None,
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &rt.depth,
-            depth_ops: None,
+            view: if writable_depth {
+                &rt.glass_forward_depth.as_ref().expect("color depth").color
+            } else {
+                &rt.depth
+            },
+            depth_ops: writable_depth.then_some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
             stencil_ops: None,
         }),
         timestamp_writes: stamp,

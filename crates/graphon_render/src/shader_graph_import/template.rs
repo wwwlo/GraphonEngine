@@ -421,7 +421,11 @@ pub(crate) fn strip_probe_span(src: &str) -> String {
     }
     // Форма генерата: комментарий кодогена … строка const SG_PROBE_MAX_T.
     if let Some(i) = src.find("// Константы пробы экрана (SG50)") {
-        if let Some(j) = src[i..].find("const SG_PROBE_MAX_T") {
+        if let Some(j) = src[i..]
+            .find("const SG_PROBE_DEBUG")
+            .or_else(|| src[i..].find("const SG_PROBE_REFRACTION_SKY"))
+            .or_else(|| src[i..].find("const SG_PROBE_MAX_T"))
+        {
             let line_end = src[i + j..].find('\n').map_or(src.len(), |k| i + j + k + 1);
             return format!("{}{}", &src[..i], &src[line_end..]);
         }

@@ -48,6 +48,14 @@ pub(crate) fn rt_texture_mips(
     (texture, base, views)
 }
 
+/// Independent attachments for exact color/motion replay in Sorted ZWrite.
+pub(crate) struct GlassForwardDepth {
+    pub color: TextureView,
+    pub color_tex: Texture,
+    pub motion: TextureView,
+    pub motion_tex: Texture,
+}
+
 /// Цветные/depth таргеты кадра (пересоздаются при ресайзе).
 pub struct RenderTargets {
     pub(crate) rgb_audit: bool,
@@ -113,6 +121,8 @@ pub struct RenderTargets {
     pub depth_fade: TextureView,
     /// Текстура fade-глубины (приёмник копии rt.depth → rt.depth_fade).
     pub depth_fade_tex: Texture,
+    /// Independent depth attachment for opt-in Glass color depth writes.
+    pub(crate) glass_forward_depth: Option<GlassForwardDepth>,
     /// SSAO/GTAO-выход (денойзенный AO, 1 = открыто); пишется compute-пассом
     /// gtao (storage), читается deferred_light/композитом/gi_apply.
     pub ssao: TextureView,
@@ -322,6 +332,39 @@ pub struct RenderTargets {
 }
 
 impl RenderTargets {
+    /// No allocations for default read-only Glass. Release both scratch
+    /// textures when a frame no longer requires writes (or RT is resized).
+    pub(crate) fn prepare_glass_forward_depth(&mut self, device: &Device, enabled: bool) {
+        if !enabled {
+            self.glass_forward_depth = None;
+            return;
+        }
+        if self.glass_forward_depth.is_some() {
+            return;
+        }
+        let usage = TextureUsages::COPY_DST | TextureUsages::COPY_SRC;
+        let (color_tex, color) = rt_texture(
+            device,
+            "glass forward color depth",
+            gbuffer_spec::DEPTH_FORMAT,
+            self.size,
+            usage,
+        );
+        let (motion_tex, motion) = rt_texture(
+            device,
+            "glass forward motion depth",
+            gbuffer_spec::DEPTH_FORMAT,
+            self.size,
+            usage,
+        );
+        self.glass_forward_depth = Some(GlassForwardDepth {
+            color,
+            color_tex,
+            motion,
+            motion_tex,
+        });
+    }
+
     pub(crate) fn prepare_shadow_denoiser(
         &mut self,
         device: &Device,
@@ -1417,6 +1460,7 @@ impl RenderTargets {
             composite_depth_group,
             depth_fade,
             depth_fade_tex,
+            glass_forward_depth: None,
             ssao,
             ssao_neutralized: std::sync::atomic::AtomicBool::new(false),
             sao_a,

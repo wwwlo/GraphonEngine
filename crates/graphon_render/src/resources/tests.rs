@@ -1433,6 +1433,7 @@ fn forward_pending_vis_scan() {
             glass_motion: None,
             glass_deform_motion: None,
             glass_deform_motion_reset: None,
+            glass_zwrite: false,
             glass_depth: None,
             glass_blended: false,
             glass_sort_priority: 0,
@@ -1458,6 +1459,7 @@ fn forward_pending_vis_scan() {
             index_count: 3,
             lod: 0,
             depth: 0.0,
+            glass_depth: true,
         }
     }
     let variants = [
@@ -1510,6 +1512,7 @@ fn planar_pending_vis_scan() {
             glass_motion: None,
             glass_deform_motion: None,
             glass_deform_motion_reset: None,
+            glass_zwrite: false,
             glass_depth: None,
             glass_blended: false,
             glass_sort_priority: 0,
@@ -1535,6 +1538,7 @@ fn planar_pending_vis_scan() {
             index_count: 3,
             lod: 0,
             depth: 0.0,
+            glass_depth: true,
         }
     }
     let variants = [
@@ -1920,4 +1924,17 @@ fn glass_screen_inputs_follow_gi_target_reallocation_gpu() {
             "glass must read current scene color, GI and depth after GI target replacement"
         );
     }
+}
+
+#[test]
+fn glass_depth_opt_in_preserves_opaque_probes() {
+    let source = include_str!("../passes/forward.rs");
+    assert!(source.contains("for target in [&depth.color_tex, &depth.motion_tex]"));
+    assert!(source.contains("rt.depth_tex.as_image_copy()"));
+    assert!(source.contains("glass_forward_depth"));
+    let depth = include_str!("../passes/glass_depth.rs");
+    assert!(depth.contains("if !gd.glass_depth"));
+    let shader = include_str!("../../../../shaders/glass.wgsl");
+    assert!(shader.contains("let exiting = !ff;"));
+    assert!(shader.contains("glass_dielectric_fresnel(unit_rd, n, ior, exiting)"));
 }

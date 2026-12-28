@@ -1688,6 +1688,8 @@ impl Renderer {
                         index_count,
                         lod: *lod,
                         depth,
+                        glass_depth: li != 1
+                            || snapshot.instances[chunk[0] as usize].material.glass_depth,
                     };
                     draws.push(gd);
                     if li == 1 && want_hybrid {
@@ -1857,6 +1859,7 @@ impl Renderer {
                         index_count,
                         lod: lod as u8,
                         depth: distance * distance,
+                        glass_depth: true,
                     });
                     if let Some(values) = page {
                         pages[slot * page_floats..slot * page_floats + page_floats]
@@ -1948,6 +1951,16 @@ impl Renderer {
         let visible = snapshot.glass_enabled
             && snapshot.debug_view != crate::DebugView::PathTrace
             && !self.resources.glass_graph_draws.is_empty();
+        let glass_writes_depth = visible
+            && self.resources.glass_graph_draws.iter().any(|draw| {
+                self.resources
+                    .surface_variants
+                    .get(draw.variant)
+                    .is_some_and(|v| v.error.is_none() && v.glass_zwrite)
+            });
+        self.resources
+            .rt
+            .prepare_glass_forward_depth(device, glass_writes_depth);
         self.resources.prepare_hybrid(
             device,
             queue,
@@ -2069,6 +2082,7 @@ impl Renderer {
                         index_count,
                         lod: *lod,
                         depth: 0.0,
+                        glass_depth: true,
                     });
                 if let Some(src) = page_src {
                     pages[page * page_floats..page * page_floats + page_floats]
@@ -2177,6 +2191,7 @@ impl Renderer {
                             index_count,
                             lod: 0,
                             depth: 0.0,
+                            glass_depth: true,
                         });
                     procedural_shadow_bounds.push(tile_sphere);
                     if let Some(values) = src {

@@ -467,6 +467,20 @@ fn build_topology() -> Topology {
             internal: false,
         },
         ResourceNode {
+            id: "glass_forward_depth",
+            title: "Opt-in Sorted Glass Forward Depth (opaque copy)",
+            format: "D32F",
+            size_hint: "internal",
+            internal: true,
+        },
+        ResourceNode {
+            id: "glass_motion_depth",
+            title: "Opt-in Sorted Glass Motion Replay Depth (opaque copy)",
+            format: "D32F",
+            size_hint: "internal",
+            internal: true,
+        },
+        ResourceNode {
             id: "transparent_motion",
             title: "Transparent Motion + Coverage",
             format: "RGBA16F",
@@ -1753,6 +1767,8 @@ fn build_topology() -> Topology {
     // refractive draw. Commands are sequential inside forward_refraction:
     // copying and sampling never overlap with a writable color attachment.
     w(&mut topo, "forward_refraction", "scene_color");
+    w(&mut topo, "forward_refraction", "glass_forward_depth");
+    w(&mut topo, "forward_refraction", "glass_motion_depth");
     // Capture → sort → argument gating → material replay are explicitly ordered
     // inside one graphics encoder. Debug path reads the same GPU decision, not a delayed statistic.
     w(&mut topo, "forward_refraction", "hybrid_visibility");

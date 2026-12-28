@@ -507,7 +507,7 @@ impl RefsIndex {
         index
     }
 
-    /// Include project scenes, surface sounds, input map and custom cursor.
+    /// Include project scenes, water material, surface sounds, input map and custom cursor.
     /// UID references resolve first; path-only resources use their authored rel.
     pub fn add_project_usage(&mut self, project: &ProjectSettings, registry: &AssetRegistry) {
         let mut uses: Vec<String> = Vec::new();
@@ -515,6 +515,7 @@ impl RefsIndex {
             .start_scene
             .iter()
             .chain(&project.scenes)
+            .chain(&project.water_material)
             .cloned()
             .chain(project.surface_audio_refs());
         for r in uid_references {

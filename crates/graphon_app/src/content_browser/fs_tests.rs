@@ -745,11 +745,16 @@ fn typed_project_references_warn_for_delete_and_block_rename_without_writes() {
     let other = root.join("pack/other.ges");
     let input = root.join("pack/play.geim");
     let cursor = root.join("pack/cursor.png");
+    let water = root.join("pack/water.gmat");
     std::fs::create_dir_all(root.join("pack")).unwrap();
     std::fs::write(&main, scene_with_shader("external.gsg")).unwrap();
     std::fs::write(&other, scene_with_shader("external.gsg")).unwrap();
     touch(&input);
     touch(&cursor);
+    touch(&water);
+    let water_uid = crate::asset_ids::ensure_uid(&water, MetaKind::Material).unwrap();
+    let water_meta = crate::asset_ids::meta_path_of(&water);
+    let water_before = std::fs::read(&water_meta).unwrap();
     let uid = crate::asset_ids::ensure_uid(&main, MetaKind::Scene).unwrap();
     let meta = crate::asset_ids::meta_path_of(&main);
     let before = std::fs::read(&meta).unwrap();
@@ -764,6 +769,10 @@ fn typed_project_references_warn_for_delete_and_block_rename_without_writes() {
     });
     project.input_map = Some("pack/play.geim".into());
     project.cursor = "pack/cursor.png".into();
+    project.water_material = Some(crate::scene::GesRef {
+        uid: water_uid,
+        path: "stale/water.gmat".into(),
+    });
     let original_project = project.clone();
 
     let index = crate::refs_index::RefsIndex::build_with_project(root, &project);
@@ -772,6 +781,7 @@ fn typed_project_references_warn_for_delete_and_block_rename_without_writes() {
         "pack/other.ges",
         "pack/play.geim",
         "pack/cursor.png",
+        "pack/water.gmat",
     ] {
         assert!(
             index
@@ -789,6 +799,8 @@ fn typed_project_references_warn_for_delete_and_block_rename_without_writes() {
     assert!(error.contains("project.gproj"), "{error}");
     assert_eq!(project, original_project);
     assert_eq!(std::fs::read(&meta).unwrap(), before);
+    assert!(water.is_file());
+    assert_eq!(std::fs::read(&water_meta).unwrap(), water_before);
     for path in [&other, &input, &cursor] {
         assert!(path.is_file());
         assert!(!crate::asset_ids::meta_path_of(path).exists());

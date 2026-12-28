@@ -371,7 +371,11 @@ impl FrameResources {
             layers,
             bytes,
             geometry,
-            if f.active { "legacy_indexed_indirect" } else { "none" },
+            if f.active {
+                "legacy_indexed_indirect"
+            } else {
+                "none"
+            },
             f.draws.len(),
             f.draws
                 .iter()
@@ -532,6 +536,7 @@ mod primitive_key_tests {
             index_count: 3 * triangles,
             lod,
             depth: 0.0,
+            glass_depth: true,
         }
     }
 

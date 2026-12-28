@@ -1242,3 +1242,16 @@ stored shadow settings.
 - В prepare выбираются источники, пересекающие консервативный frustum общей сетки и её дальность; при превышении лимита порядок по persistent object ID. Для полей GPU-кэш ключуется UID + revision + размер + формат; повторные выпуски одного поля с общим идентификатором могут использовать общий слот. До 4 различных 3D-текстур, 32 МиБ на поле, 64 МиБ на выбранный резидентный набор; до 16 аналитических Box и всего 32 lit records (отдельно до 16 legacy-сфер). Невалидные данные пропускаются. Spare cache может оставить ранее видимые поля, пока позволяет бюджет; `Renderer::fog_field_stats` разделяет resident/accepted/invalid/over-budget и cumulative uploads.
 - Froxel grid — ceil(width/16) × ceil(height/16) × 64; пара ping-pong 3D RGBA16F содержит radiance и extinction. Половина срезов покрывает ближайшую четверть диапазона, композиция считает длину участка в метрах вдоль луча. Ключ истории учитывает источники, transforms, параметры, revision, selection revision, размер, глубину и сброс камеры. Для Baked Volume вычисляются 8–16 подвыборок внутри пересечения луча с локальным боксом; внутренние полосы тоньше шага подвыборки могут теряться. Квадратичный профиль Sphere усредняется аналитически по отсечённой хорде.
 - При обоих выключенных источниках нет scatter/SG Volume. Интегратор по-прежнему формирует HDR и mask, включая независимые небо/воздух/облака, затем distortion/transparent проходят существующими стадиями. Отдельная TAA-история не подменяет froxel history.
+
+### Water P0 / Glass depth policy (28.12.2026)
+
+Порядок стадий не меняется. Global Glass Depth и per-material Glass Depth
+управляют независимой TransparentDepth (для CompositeDepth), не
+прозрачным forward ZWrite. Настройки Glass ZWrite и ZTest наследуются
+совместимо из графа. Hybrid/OIT используют прежний GPU-слоевой путь,
+если depth state совместим; иначе весь кадр использует существующий
+Sorted fallback. При активном ZWrite цвет и motion replay пишут
+отдельные D32F-копии OpaqueDepth (суммарно 8 B/пиксель),
+с одинаковым state/порядком, а оптические пробы и AO/SSR/GI читают
+только неизменный opaque depth. См. [WATER_P0](WATER_P0.md) и
+[RENDER_GRAPH](RENDER_GRAPH.md).

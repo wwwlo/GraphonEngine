@@ -116,6 +116,13 @@ CSM/point-shadow не используют camera-only отбрасывание.
   `forward_transparent` копирует этот immutable background в
   `transparency_color` и смешивает SG Glass Alpha/Additive;
   `forward_refraction` добавляет refractive/default/Replace материалы.
+  Для opt-in Glass ZWrite/nonstandard ZTest `forward_refraction` использует
+  Sorted и два независимых D32F-ресурса `glass_forward_depth` и
+  `glass_motion_depth`, каждый инициализируется копией OpaqueDepth.
+  Цвет и motion повторяют одинаковую последовательность draw, depth state
+  и alpha discard. Пробы по-прежнему читают неизменный OpaqueDepth;
+  scratch не доступен через путь optical depth. Ресурсы ленивые (8 B/пиксель
+  только при активном ZWrite), после выключения освобождаются.
   `forward_transparency_resolve` публикует готовый HDR в `fogged`
   и выполняет weighted прозрачные deformable motion vectors перед TAA.
   Граф рёбер помечает оба автора `transparency_color` и обе записи

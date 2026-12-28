@@ -209,6 +209,13 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
     for d in &defs {
         bp.fn_defs.insert(d.name.clone(), d.clone());
     }
+    // Debug capture calls are generated diagnostics, not graph edges.
+    // The final regeneration comparison still checks them.
+    let block = if kind == SgKind::Glass {
+        block.lines()
+            .filter(|line| !line.trim_start().starts_with("glass_probe_debug_capture(&sg_probe_debug,"))
+            .collect::<Vec<_>>().join("\n")
+    } else { block };
     let name = bp.parse_block(kind, &block)?;
     if let Some(vb) = &vblock {
         // Sidecar vertex-блока — в общую карту (пины VertexOutput и общие
@@ -220,6 +227,61 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
         bp.parse_vertex_block(&vb, kind)?;
     }
     let mut g = bp.assemble(kind)?;
+    if kind == SgKind::Glass {
+        let mut p = shader_graph::SgProbe::default();
+        let value = |name: &str| {
+            full.lines().find_map(|line| {
+                let (head, value) = line.trim().strip_suffix(';')?.split_once(" = ")?;
+                (head.strip_prefix("const ")?.split_once(':')?.0 == name).then_some(value)
+            })
+        };
+        if let Some(v) = value("SG_PROBE_STEPS").and_then(|v| v.trim_end_matches('u').parse().ok())
+        {
+            p.steps = v;
+        }
+        if let Some(v) = value("SG_PROBE_STEP0").and_then(|v| v.parse().ok()) {
+            p.step0 = v;
+        }
+        if let Some(v) = value("SG_PROBE_MAX_T").and_then(|v| v.parse().ok()) {
+            p.max_t = v;
+        }
+        if let Some(v) =
+            value("SG_PROBE_REFINE_STEPS").and_then(|v| v.trim_end_matches('u').parse().ok())
+        {
+            p.refine_steps = v;
+        }
+        if let Some(v) = value("SG_PROBE_DEPTH_BIAS").and_then(|v| v.parse().ok()) {
+            p.depth_bias = v;
+        }
+        let rgb = |name| -> Option<[f32; 3]> {
+            let v = value(name)?.strip_prefix("vec3f(")?.strip_suffix(')')?;
+            let v = v
+                .split(',')
+                .map(|x| x.trim().parse::<f32>())
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            v.try_into().ok()
+        };
+        if let Some(v) = rgb("SG_PROBE_REFLECTION_MISS") {
+            p.reflection_miss_color = v;
+        }
+        if let Some(v) = rgb("SG_PROBE_REFRACTION_MISS") {
+            p.refraction_miss_color = v;
+        }
+        if let Some(v) = value("SG_PROBE_REFLECTION_SKY").and_then(|v| v.parse().ok()) {
+            p.reflection_miss_sky = v;
+        }
+        if let Some(v) = value("SG_PROBE_REFRACTION_SKY").and_then(|v| v.parse().ok()) {
+            p.refraction_miss_sky = v;
+        }
+        if let Some(v) = value("SG_PROBE_DEBUG").and_then(|v| v.trim_end_matches('u').parse().ok()) {
+            p.debug_view = shader_graph::SgProbeDebugView::from_code(v);
+        }
+        if p != shader_graph::SgProbe::default() {
+            g.probe = Some(p);
+        }
+    }
+
     if !header_consts.is_empty() {
         g.consts = header_consts;
     }

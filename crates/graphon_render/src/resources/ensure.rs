@@ -62,7 +62,9 @@ impl FrameResources {
             // deformation; no oversized buffer or partial morph tail is exposed.
             self.skin_underused_frames = [0; 2];
             if !self.skin_budget_bypassed {
-                log::warn!("Skin storage budget exceeded ({current}/{previous} slots, limit {limit}); bypassing raster skin and morph deformation");
+                log::warn!(
+                    "Skin storage budget exceeded ({current}/{previous} slots, limit {limit}); bypassing raster skin and morph deformation"
+                );
             }
             (1, 1)
         };
@@ -973,10 +975,14 @@ impl FrameResources {
         );
         log::info!(
             "shadow caster pool: meshes {} -> {}, slots {} -> {}, list words/volume {} -> {}, binding {} -> {}",
-            self.shadow_cull_capacity, mesh_capacity,
-            self.shadow_cull_slot_capacity, slot_capacity,
-            self.shadow_cull_list_capacity, list_capacity,
-            self.shadow_cull_binding_words, binding_words,
+            self.shadow_cull_capacity,
+            mesh_capacity,
+            self.shadow_cull_slot_capacity,
+            slot_capacity,
+            self.shadow_cull_list_capacity,
+            list_capacity,
+            self.shadow_cull_binding_words,
+            binding_words,
         );
         let mesh_grew = mesh_capacity > self.shadow_cull_capacity;
         self.shadow_cull_capacity = mesh_capacity;
@@ -3361,7 +3367,12 @@ impl FrameResources {
         // and default unconnected tint) samples the already-composited scene.
         // Keep its Alpha/Additive blend but render it in the layered sorted
         // stream alongside Replace and ordinary PBR refraction.
-        if graph.kind == SgKind::Glass && variant.error.is_none() {
+        if graph.kind == SgKind::Glass
+            && variant.error.is_none()
+            && !graph.render_state.glass_zwrite
+            && graph.render_state.glass_depth_compare
+                == crate::shader_graph::SgGlassDepthCompare::Less
+        {
             variant.hybrid = super::hybrid_material::HybridMaterial::graph(
                 device,
                 &self.bgl_frame,
@@ -3372,7 +3383,10 @@ impl FrameResources {
             );
         }
         if graph.kind == SgKind::Glass
-            && shader_graph::graph_requires_layered_refraction(graph, fns)
+            && (shader_graph::graph_requires_layered_refraction(graph, fns)
+                || graph.render_state.glass_zwrite
+                || graph.render_state.glass_depth_compare
+                    != crate::shader_graph::SgGlassDepthCompare::Less)
         {
             variant.glass_oit = None;
         }
@@ -4106,6 +4120,7 @@ impl FrameResources {
             glass_motion: None,
             glass_deform_motion: None,
             glass_deform_motion_reset: None,
+            glass_zwrite: false,
             glass_depth: None,
             glass_blended: false,
             glass_sort_priority: 0,
@@ -4201,6 +4216,7 @@ impl FrameResources {
                     glass_motion: None,
                     glass_deform_motion: None,
                     glass_deform_motion_reset: None,
+                    glass_zwrite: false,
                     glass_depth: None,
                     glass_blended: false,
                     glass_sort_priority: 0,
@@ -4243,6 +4259,7 @@ impl FrameResources {
                     glass_motion: Some(glass_motion),
                     glass_deform_motion: Some(glass_deform_motion),
                     glass_deform_motion_reset: Some(glass_deform_motion_reset),
+                    glass_zwrite: state.glass_zwrite,
                     glass_depth: Some(glass_depth),
                     glass_blended: state.blend != crate::shader_graph::SgBlend::Replace,
                     glass_sort_priority: state.sort_priority,
@@ -4275,6 +4292,7 @@ impl FrameResources {
                     glass_motion: None,
                     glass_deform_motion: None,
                     glass_deform_motion_reset: None,
+                    glass_zwrite: false,
                     glass_depth: None,
                     glass_blended: false,
                     glass_sort_priority: 0,
@@ -4307,6 +4325,7 @@ impl FrameResources {
                     glass_motion: None,
                     glass_deform_motion: None,
                     glass_deform_motion_reset: None,
+                    glass_zwrite: false,
                     glass_depth: None,
                     glass_blended: false,
                     glass_sort_priority: 0,
@@ -4339,6 +4358,7 @@ impl FrameResources {
                     glass_motion: None,
                     glass_deform_motion: None,
                     glass_deform_motion_reset: None,
+                    glass_zwrite: false,
                     glass_depth: None,
                     glass_blended: false,
                     glass_sort_priority: 0,
@@ -4411,12 +4431,15 @@ impl FrameResources {
             let signature = "@fragment\nfn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> ForwardFillOut {";
             let (prefix, body) = conservative.split_once(signature)?;
             let (alpha, _) = body.split_once("// gbuffer1 (Э2 v2): нормаль листвы")?;
-            format!("{prefix}@fragment\nfn fs_early_depth(in: VsOutForward, @builtin(front_facing) ff: bool) {{\n{alpha}\n{}", r#"
+            format!(
+                "{prefix}@fragment\nfn fs_early_depth(in: VsOutForward, @builtin(front_facing) ff: bool) {{\n{alpha}\n{}",
+                r#"
     if (object.params6.z > 0.0) {
         discard;
     }
 }
-"#)
+"#
+            )
         } else {
             // Exclude fade surfaces and make hashed coverage stable. Graph-
             // authored late resource reads still fail reflection.
@@ -5473,10 +5496,10 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             },
             depth_stencil: Some(DepthStencilState {
                 format: gbuffer_spec::DEPTH_FORMAT,
-                // Запись глубины glass-вариантов исторически выключена
-                // (SG27f: state.zwrite применяется только gbuffer-пасу).
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::Less),
+                // Opt-in writes use the independent Sorted forward depth.
+                // Other transparency modes require legacy read-only Less.
+                depth_write_enabled: Some(state.glass_zwrite),
+                depth_compare: Some(state.glass_depth_compare.wgpu()),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -5541,8 +5564,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             },
             depth_stencil: Some(DepthStencilState {
                 format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::Less),
+                depth_write_enabled: Some(state.glass_zwrite),
+                depth_compare: Some(state.glass_depth_compare.wgpu()),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -5562,6 +5585,11 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         label: &str,
         state: crate::shader_graph::SgRenderState,
     ) -> Option<RenderPipeline> {
+        if state.glass_zwrite
+            || state.glass_depth_compare != crate::shader_graph::SgGlassDepthCompare::Less
+        {
+            return None;
+        }
         let entry_point = match state.blend {
             crate::shader_graph::SgBlend::Replace => return None,
             crate::shader_graph::SgBlend::Alpha => "fs_glass_oit_alpha",

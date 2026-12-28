@@ -2312,8 +2312,11 @@ fn probe_consts(graph: &ShaderGraph) -> String {
     // Без имени графа: round-trip WGSL→граф имя не восстанавливает —
     // регенерация обязана совпадать бит-в-бит (verify импортёра).
     format!(
-        "// Константы пробы экрана (SG50): подставлено кодогеном из настроек графа.\nconst SG_PROBE_STEPS: u32 = {}u;\nconst SG_PROBE_STEP0: f32 = {};\nconst SG_PROBE_MAX_T: f32 = {};\n",
-        p.steps, p.step0, p.max_t
+        "// Константы пробы экрана (SG50): подставлено кодогеном из настроек графа.\nconst SG_PROBE_STEPS: u32 = {}u;\nconst SG_PROBE_STEP0: f32 = {};\nconst SG_PROBE_MAX_T: f32 = {};\nconst SG_PROBE_REFINE_STEPS: u32 = {}u;\nconst SG_PROBE_DEPTH_BIAS: f32 = {};\nconst SG_PROBE_REFLECTION_MISS: vec3f = vec3f({}, {}, {});\nconst SG_PROBE_REFRACTION_MISS: vec3f = vec3f({}, {}, {});\nconst SG_PROBE_REFLECTION_SKY: bool = {};\nconst SG_PROBE_REFRACTION_SKY: bool = {};\nconst SG_PROBE_DEBUG: u32 = {}u;\n",
+        p.steps, p.step0, p.max_t, p.refine_steps, p.depth_bias,
+        p.reflection_miss_color[0], p.reflection_miss_color[1], p.reflection_miss_color[2],
+        p.refraction_miss_color[0], p.refraction_miss_color[1], p.refraction_miss_color[2],
+        p.reflection_miss_sky, p.refraction_miss_sky, p.debug_view as u32
     )
 }
 
@@ -5922,8 +5925,8 @@ impl<'g> Codegen<'g> {
         ])
     }
 
-    /// Эмиссия пробы экрана (SG52): два let'а — uv (марш по глубине) и
-    /// color (сэмпл кадра по uv, промах — miss_radiance). Луч строится из
+    /// Эмиссия пробы экрана (SG52): один марш по глубине, безопасный UV,
+    /// цвет, факт и расстояние попадания. Луч строится из
     /// поданной нормали (волны) поверх скоупа fs_glass: unit_rd/p_view —
     /// прелюда шаблона, scene_color/linear_sampler — биндинги b2/b4.
     /// Roughness-вход не подключён — LOD буквально 0.0 (строка бит-в-бит
@@ -5947,8 +5950,12 @@ impl<'g> Codegen<'g> {
         };
         // Направление луча (мир): Снелл на входе (η = 1/ior) или зеркало.
         let dir = match mode {
-            SgProbeMode::Refract => format!("dielectric_refract(unit_rd, {n}, 1.0 / {ior})"),
+            SgProbeMode::Refract => format!("glass_refract(unit_rd, {n}, {ior}, exiting)"),
             SgProbeMode::Reflect => format!("reflect(unit_rd, {n})"),
+        };
+        let fallback = match mode {
+            SgProbeMode::Refract => "miss_refract_radiance",
+            SgProbeMode::Reflect => "miss_radiance",
         };
         let mut lines = vec![
             format!(
@@ -5956,15 +5963,26 @@ impl<'g> Codegen<'g> {
             ),
             format!("{indent}let sg{id}_hit = screen_probe(p_view, sg{id}_view_ray);"),
         ];
-        lines.push(match mode {
-            SgProbeMode::Refract => format!(
-                "{indent}let sg{id}_1 = select(refracted_background_uv(p_view, sg{id}_view_ray), sg{id}_hit, sg{id}_hit.x >= 0.0);"
-            ),
-            SgProbeMode::Reflect => format!("{indent}let sg{id}_1 = sg{id}_hit;"),
-        });
+        match mode {
+            SgProbeMode::Refract => {
+                // Preserve composited rear transparency when the opaque
+                // march misses; validate the bilinear footprint without
+                // turning an out-of-screen miss into a valid hit.
+                lines.push(format!(
+                    "{indent}let sg{id}_sample_uv = select(refracted_background_uv(p_view, sg{id}_view_ray), sg{id}_hit, sg{id}_hit.x >= 0.0);"
+                ));
+                lines.push(format!(
+                    "{indent}let sg{id}_1 = select(sg{id}_sample_uv, glass_safe_scene_uv(sg{id}_sample_uv, in.pos), glass_uv_valid(sg{id}_sample_uv));"
+                ));
+            }
+            SgProbeMode::Reflect => lines.push(format!("{indent}let sg{id}_1 = sg{id}_hit;")),
+        }
         lines.push(format!(
-            "{indent}let sg{id}_0 = select(textureSampleLevel(scene_color, linear_sampler, sg{id}_1, {lod}).rgb, miss_radiance({dir}), sg{id}_1.x < 0.0);"
+            "{indent}let sg{id}_0 = select(textureSampleLevel(scene_color, linear_sampler, sg{id}_1, {lod}).rgb, {fallback}({dir}), sg{id}_1.x < 0.0);"
         ));
+        lines.push(format!("{indent}let sg{id}_2 = glass_probe_hit(sg{id}_hit);"));
+        lines.push(format!("{indent}let sg{id}_3 = glass_probe_distance(sg{id}_hit, p_view);"));
+        lines.push(format!("{indent}glass_probe_debug_capture(&sg_probe_debug, sg{id}_hit, p_view, {});", matches!(mode, SgProbeMode::Refract)));
         Ok(lines)
     }
 

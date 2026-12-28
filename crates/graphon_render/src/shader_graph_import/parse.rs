@@ -362,7 +362,7 @@ impl BlockParse {
                 if parse_sg_ref(lhs).is_none()
                     && !crate::shader_graph_import::planar_prelude_lhs(lhs)
                     && !(lhs.starts_with("sg")
-                        && (lhs.ends_with("_view_ray") || lhs.ends_with("_hit")))
+                        && (lhs.ends_with("_view_ray") || lhs.ends_with("_hit") || lhs.ends_with("_sample_uv")))
                 {
                     let want = final_names.get(final_idx).copied().unwrap_or("<лишний>");
                     if lhs != want {
@@ -669,6 +669,39 @@ impl BlockParse {
             }
             return Ok(());
         }
+        if let Some(id) = lhs
+            .strip_prefix("sg")
+            .and_then(|s| s.strip_suffix("_sample_uv"))
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            if !self.pending_probes.contains_key(&id)
+                || rhs_src != format!("select(refracted_background_uv(p_view, sg{id}_view_ray), sg{id}_hit, sg{id}_hit.x >= 0.0)")
+            {
+                return self.err(format!("invalid ScreenProbe sample UV for node {id}: {rhs_src}"));
+            }
+            return Ok(());
+        }
+        // The raw ray hit is distinct from port 1, which may contain a
+        // substituted background UV. The diagnostic outputs belong to the
+        // same ScreenProbe and must survive the round trip as ports 2/3.
+        if let Some((id, port)) = parse_sg_ref(lhs) {
+            if self.pending_probes.contains_key(&id) && matches!(port, 2 | 3) {
+                let expected = if port == 2 {
+                    format!("glass_probe_hit(sg{id}_hit)")
+                } else {
+                    format!("glass_probe_distance(sg{id}_hit, p_view)")
+                };
+                if rhs_src != expected
+                    || !self.nodes.iter().any(|(node_id, kind, _)| {
+                        *node_id == id && matches!(kind, SgNodeKind::ScreenProbe { .. })
+                    })
+                {
+                    return self.err(format!("invalid ScreenProbe diagnostic {lhs}: {rhs_src}"));
+                }
+                self.outs.insert((id, port), (false, 1));
+                return Ok(());
+            }
+        }
         // Temp-вызов функции (SG19): `let sg{ID}_c = sg_fn_x(args);` —
         // запоминается, узел строится первым чтением `sg{ID}_c.{pin}`.
         if lhs.starts_with("sg") && lhs.ends_with("_c") {
@@ -701,12 +734,14 @@ impl BlockParse {
         let recovered_probe = if let Some((id, ray)) = ray {
             let refract = rhs_src == format!(
                 "select(refracted_background_uv(p_view, sg{id}_view_ray), sg{id}_hit, sg{id}_hit.x >= 0.0)"
+            ) || rhs_src == format!(
+                "select(sg{id}_sample_uv, glass_safe_scene_uv(sg{id}_sample_uv, in.pos), glass_uv_valid(sg{id}_sample_uv))"
             );
             let reflect = rhs_src == format!("sg{id}_hit");
             if !refract && !reflect {
                 return self.err(format!("invalid ScreenProbe UV for node {id}: {rhs_src}"));
             }
-            if refract != ray.render().contains("dielectric_refract(") {
+            if refract != (ray.render().contains("dielectric_refract(") || ray.render().contains("glass_refract(")) {
                 return self.err(format!(
                     "ScreenProbe ray and UV mode disagree for node {id}"
                 ));
@@ -758,6 +793,11 @@ impl BlockParse {
             } else {
                 self.nodes.push((id, m.kind, m.in_ports));
             }
+            return Ok(());
+        }
+        if let Some(m) = crate::shader_graph_import::match_depth_fade(self, &rhs)? {
+            self.outs.insert((id, m.out_port), m.out_ty);
+            self.nodes.push((id, m.kind, m.in_ports));
             return Ok(());
         }
         // Вложенные вызовы — отдельные узлы; верхнеуровневый остаётся

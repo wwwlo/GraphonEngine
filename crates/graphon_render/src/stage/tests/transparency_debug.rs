@@ -408,3 +408,141 @@ mod hybrid;
 mod hybrid_transport;
 #[path = "hybrid_triangle_order_gpu.rs"]
 mod hybrid_triangle_order;
+
+#[test]
+#[ignore = "requires a hardware Vulkan adapter"]
+fn transparency_gpu_sorted_zwrite_exact_motion_depth_and_opaque_isolation() {
+    let instance = Instance::new(InstanceDescriptor {
+        backends: Backends::VULKAN,
+        ..InstanceDescriptor::new_without_display_handle()
+    });
+    let a = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+        power_preference: PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .unwrap();
+    assert_ne!(a.get_info().device_type, DeviceType::Cpu);
+    let (d, q) = pollster::block_on(a.request_device(&DeviceDescriptor {
+        required_features: a.features() & Features::PRIMITIVE_INDEX,
+        required_limits: graphon_gfx::desktop_limits(&a),
+        ..Default::default()
+    }))
+    .unwrap();
+    let sz = (96, 64);
+    let mut r = Renderer::new(&d, TextureFormat::Rgba8UnormSrgb, sz, 1.0);
+    let place = |z, scale| {
+        Mat4::from_scale_rotation_translation(
+            Vec3::splat(scale),
+            glam::Quat::IDENTITY,
+            Vec3::new(0., 0., z),
+        )
+    };
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        place(-7., 3.),
+    );
+    let proj = glam::camera::rh::proj::directx::perspective(65f32.to_radians(), 1.5, 0.1, 100.);
+    s.camera.proj = proj;
+    s.camera.view_proj = proj;
+    s.camera.inv_view_proj = proj.inverse();
+    s.taa_enabled = false;
+    s.shadow_taa_enabled = false;
+    s.ssr_enabled = false;
+    s.shadows_enabled = false;
+    s.gi_enabled = false;
+    s.indirect_enabled = false;
+    s.ssao.enabled = false;
+    s.transparency_mode = crate::snapshot::TransparencyMode::Hybrid;
+    let opaque = s.instances[0].clone();
+    let layer = |id, z, shader| {
+        let mut o = opaque.clone();
+        o.object_id = id;
+        o.model = place(z, 1.0);
+        o.prev_model = place(z - 0.1, 1.0);
+        o.material.shader = shader;
+        o.transparent = true;
+        o
+    };
+    let red = include_str!("../../../../../assets/shader_graphs/weighted_oit_alpha_red.gsg");
+    let green = include_str!("../../../../../assets/shader_graphs/weighted_oit_alpha_green.gsg");
+    let mut red = graph(191, red);
+    red.graph.render_state.glass_zwrite = true;
+    // Equal center depths use the sort-priority tie break: draw the larger,
+    // closer geometric surface first.
+    red.graph.render_state.sort_priority = -10;
+    let mut green = graph(192, green);
+    green.graph.render_state.glass_zwrite = true;
+    green.graph.render_state.sort_priority = 10;
+    s.surface_graphs = vec![red, green];
+    let read_opaque = |r: &Renderer| {
+        let (t, f, sz) = r.readback_source("depth").unwrap();
+        gpu_read(&d, &q, &t, f, sz)
+    };
+    let mut rear_hidden = layer(4, -10., 192);
+    rear_hidden.model = place(-10., 1.);
+    s.instances = vec![opaque.clone()].into();
+    picture(&d, &q, &mut r, &mut s, V::Final, sz);
+    assert!(r.resources.rt.glass_forward_depth.is_none());
+    let opaque_depth = read_opaque(&r);
+    // Geometry completely behind the opaque cube must write neither replay target.
+    s.instances = vec![opaque.clone(), rear_hidden.clone()].into();
+    picture(&d, &q, &mut r, &mut s, V::Final, sz);
+    let depths = r.resources.rt.glass_forward_depth.as_ref().unwrap();
+    let color = gpu_read(&d, &q, &depths.color_tex, TextureFormat::Depth32Float, sz);
+    let motion = gpu_read(&d, &q, &depths.motion_tex, TextureFormat::Depth32Float, sz);
+    assert_eq!(color, opaque_depth, "opaque rejection failed");
+    assert_eq!(motion, color, "motion rejection differs from color");
+    assert_eq!(read_opaque(&r), opaque_depth, "opaque depth mutated");
+
+    // Same center, same mesh: the larger red cube has the earlier surface.
+    // The smaller green cube lies entirely behind it in screen space.
+    let mut front = layer(2, -4., 191);
+    front.model = place(-4., 4.);
+    front.prev_model = place(-4.1, 4.);
+    let rear = layer(3, -4., 192);
+    s.instances = vec![opaque.clone(), front.clone()].into();
+    picture(&d, &q, &mut r, &mut s, V::Final, sz);
+    let depths = r.resources.rt.glass_forward_depth.as_ref().unwrap();
+    let front_depth = gpu_read(&d, &q, &depths.color_tex, TextureFormat::Depth32Float, sz);
+    assert_ne!(front_depth, opaque_depth);
+    let front_hdr = hdr_at(&d, &q, &r, "fogged");
+    s.instances = vec![opaque.clone(), front, rear, rear_hidden].into();
+    picture(&d, &q, &mut r, &mut s, V::Final, sz);
+    assert!(!r.resources.hybrid.active && !r.resources.frame_transparency_oit);
+    let priorities: Vec<_> = r
+        .resources
+        .glass_graph_draws()
+        .iter()
+        .filter(|gd| gd.depth == 4.0)
+        .map(|gd| r.resources.surface_variant(gd.variant).glass_sort_priority)
+        .collect();
+    assert_eq!(
+        priorities,
+        [-10, 10],
+        "equal-center overlap must replay front first"
+    );
+    assert_eq!(
+        hdr_at(&d, &q, &r, "fogged"),
+        front_hdr,
+        "depth-rejected rear changed composited color"
+    );
+    let depths = r.resources.rt.glass_forward_depth.as_ref().unwrap();
+    let color = gpu_read(&d, &q, &depths.color_tex, TextureFormat::Depth32Float, sz);
+    let motion = gpu_read(&d, &q, &depths.motion_tex, TextureFormat::Depth32Float, sz);
+    assert_eq!(
+        color, front_depth,
+        "rear transparent geometry passed earlier ZWrite"
+    );
+    assert_eq!(
+        motion, color,
+        "motion must replay identical ZWrite and compare"
+    );
+    assert_eq!(read_opaque(&r), opaque_depth, "opaque depth mutated");
+    s.instances = vec![opaque].into();
+    picture(&d, &q, &mut r, &mut s, V::Final, sz);
+    assert!(
+        r.resources.rt.glass_forward_depth.is_none(),
+        "unused depth copies remain allocated"
+    );
+}
