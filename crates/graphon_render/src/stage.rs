@@ -21,11 +21,13 @@ use crate::resources::{
 use crate::snapshot::{InstanceSnapshot, RenderSnapshot, MAX_POINT_LIGHTS};
 
 mod bucket_membership;
+mod draw_cones;
 mod encode_plan;
 /// Workgroup compute-куллинга (зеркалит shaders/cull.wgsl).
 // === этап R6: механический вынос без изменения логики ===
 mod frame_data;
 mod instance_database;
+mod pbr_budget;
 pub(crate) mod probe_base;
 mod renderer_encode;
 mod renderer_prepare;

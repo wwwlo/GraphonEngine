@@ -1055,6 +1055,7 @@ fn scene_with_physics() -> SceneData {
             sss_gain: 1.0,
             ior: 1.5,
             glass_depth: true,
+            cull: Default::default(),
             texture: None,
             texture_normal: None,
             texture_mr: None,
@@ -1218,6 +1219,7 @@ fn play_kinematic_walks_and_is_not_clobbered() {
             sss_gain: 1.0,
             ior: 1.5,
             glass_depth: true,
+            cull: Default::default(),
             texture: None,
             texture_normal: None,
             texture_mr: None,
@@ -1372,6 +1374,7 @@ fn play_move_character_faces_movement() {
             sss_gain: 1.0,
             ior: 1.5,
             glass_depth: true,
+            cull: Default::default(),
             texture: None,
             texture_normal: None,
             texture_mr: None,
@@ -1478,6 +1481,7 @@ fn walker_object(id: u64, pos: [f32; 3]) -> crate::scene::SceneObject {
             sss_gain: 1.0,
             ior: 1.5,
             glass_depth: true,
+            cull: Default::default(),
             texture: None,
             texture_normal: None,
             texture_mr: None,
@@ -5648,6 +5652,7 @@ fn play_bg_move_to_reaches_target() {
             sss_gain: 1.0,
             ior: 1.5,
             glass_depth: true,
+            cull: Default::default(),
             texture: None,
             texture_normal: None,
             texture_mr: None,
@@ -6007,6 +6012,7 @@ fn group_hierarchy_attach_and_round_trip() {
         sss_gain: 1.0,
         ior: 1.5,
         glass_depth: true,
+        cull: Default::default(),
         texture: None,
         texture_normal: None,
         texture_mr: None,
@@ -6514,6 +6520,7 @@ fn surface_override_survives_scene_round_trip() {
                 SurfaceMat {
                     material: graphon_render::snapshot::MaterialSnapshot {
                         albedo: Vec3::new(0.9, 0.1, 0.1),
+                        cull: graphon_render::shader_graph::SgCull::Front,
                         ..Default::default()
                     },
                     sg_params: std::collections::BTreeMap::new(),
@@ -6557,6 +6564,10 @@ fn surface_override_survives_scene_round_trip() {
         "альбедо поверхности"
     );
     assert!(reloaded.instances.len() >= base + 1);
+    assert_eq!(
+        sm.material.cull,
+        graphon_render::shader_graph::SgCull::Front
+    );
 }
 
 /// Поверхности (41c): extract размножает объект с оверрайдами

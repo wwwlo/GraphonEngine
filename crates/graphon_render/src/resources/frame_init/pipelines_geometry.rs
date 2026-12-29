@@ -4,34 +4,34 @@
 use super::*;
 
 pub(crate) struct GeometryPipelines {
-    pub(crate) gbuffer_pipeline: RenderPipeline,
-    pub(crate) gbuffer_skinned_pipeline: RenderPipeline,
+    pub(crate) gbuffer_pipeline: PbrCullPipeline,
+    pub(crate) gbuffer_skinned_pipeline: PbrCullPipeline,
     /// Z-prepass (depth_prepass): depth-only силуэт gbuffer — тот же
     /// mesh.wgsl с entry fs_prepass (альфа-срез, без MRT-записей).
     /// Пишут rt.depth перед gbuffer; глубина чистая — Less.
-    pub(crate) prepass_pipeline: RenderPipeline,
-    pub(crate) prepass_skinned_pipeline: RenderPipeline,
-    pub(crate) occlusion_prepass_pipeline: RenderPipeline,
-    pub(crate) occlusion_prepass_skinned_pipeline: RenderPipeline,
+    pub(crate) prepass_pipeline: PbrCullPipeline,
+    pub(crate) prepass_skinned_pipeline: PbrCullPipeline,
+    pub(crate) occlusion_prepass_pipeline: PbrCullPipeline,
+    pub(crate) occlusion_prepass_skinned_pipeline: PbrCullPipeline,
     /// Masked-заливка непрозрачного forward (регион Forward): та же
     /// mesh.wgsl, пишутся depth/velocity/mask + gbuffer1 (нормаль листвы
     /// для GTAO/normal-offset марша/TAA, Э2 v2; см.
     /// gbuffer_fill_target_states_normals в resources.rs).
-    pub(crate) gbuffer_fill_pipeline: RenderPipeline,
-    pub(crate) gbuffer_fill_skinned_pipeline: RenderPipeline,
+    pub(crate) gbuffer_fill_pipeline: PbrCullPipeline,
+    pub(crate) gbuffer_fill_skinned_pipeline: PbrCullPipeline,
     /// Forward-пасс (forward_lit): shading во фрагменте поверх gi_applied.
-    pub(crate) forward_lit_pipeline: RenderPipeline,
-    pub(crate) forward_lit_skinned_pipeline: RenderPipeline,
+    pub(crate) forward_lit_pipeline: PbrCullPipeline,
+    pub(crate) forward_lit_skinned_pipeline: PbrCullPipeline,
     /// Planar reflections (Этап 5): зеркальные варианты forward_lit
     /// (перевёрнутый cull — зеркальная камера несобственная).
-    pub(crate) planar_lit_pipeline: RenderPipeline,
-    pub(crate) planar_lit_skinned_pipeline: RenderPipeline,
-    pub(crate) debug_override_pipeline: RenderPipeline,
-    pub(crate) debug_override_skinned_pipeline: RenderPipeline,
+    pub(crate) planar_lit_pipeline: PbrCullPipeline,
+    pub(crate) planar_lit_skinned_pipeline: PbrCullPipeline,
+    pub(crate) debug_override_pipeline: PbrCullPipeline,
+    pub(crate) debug_override_skinned_pipeline: PbrCullPipeline,
     pub(crate) debug_wireframe_pipeline: RenderPipeline,
     pub(crate) debug_wireframe_skinned_pipeline: RenderPipeline,
-    pub(crate) debug_overdraw_pipeline: RenderPipeline,
-    pub(crate) debug_overdraw_skinned_pipeline: RenderPipeline,
+    pub(crate) debug_overdraw_pipeline: PbrCullPipeline,
+    pub(crate) debug_overdraw_skinned_pipeline: PbrCullPipeline,
     pub(crate) decal_pipeline: RenderPipeline,
     pub(crate) glass_pipeline: RenderPipeline,
     pub(crate) glass_motion_pipeline: RenderPipeline,
@@ -297,172 +297,188 @@ impl GeometryPipelines {
             &default_forward_fill_source(),
         );
 
-        let gbuffer_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("gbuffer"),
-            // Третья группа — bgl_fade (mesh blend): копия prepass-глубины
-            // для depth-fade в fs_gbuffer; пасс биндит fade_group один раз.
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_geometry), Some(&bgl_fade)],
-            )),
-            vertex: VertexState {
-                module: &mesh_shader,
-                entry_point: Some("vs_mesh"),
-                buffers: &[Some(vertex_layout())],
-                compilation_options: Default::default(),
+        let gbuffer_pipeline = PbrCullPipeline::shaded(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("gbuffer"),
+                // Третья группа — bgl_fade (mesh blend): копия prepass-глубины
+                // для depth-fade в fs_gbuffer; пасс биндит fade_group один раз.
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry), Some(&bgl_fade)],
+                )),
+                vertex: VertexState {
+                    module: &mesh_shader,
+                    entry_point: Some("vs_mesh"),
+                    buffers: &[Some(vertex_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &mesh_shader,
+                    entry_point: Some("fs_gbuffer"),
+                    targets: &gbuffer_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    // LessEqual (Z-prepass): фрагменты с глубиной, уже лёгшей в
+                    // depth_prepass, проходят и перезаписывают ту же величину —
+                    // результат бит-в-бит прежний; без prepass равной глубины
+                    // от разных поверхностей вне coplanar-файтинга нет.
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(FragmentState {
-                module: &mesh_shader,
-                entry_point: Some("fs_gbuffer"),
-                targets: &gbuffer_targets,
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                // LessEqual (Z-prepass): фрагменты с глубиной, уже лёгшей в
-                // depth_prepass, проходят и перезаписывают ту же величину —
-                // результат бит-в-бит прежний; без prepass равной глубины
-                // от разных поверхностей вне coplanar-файтинга нет.
-                depth_compare: Some(CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
 
         // Скин-варианты (этап 13c): vs_mesh_skinned с JOINTS/WEIGHTS.
-        let gbuffer_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("gbuffer skinned"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_geometry), Some(&bgl_fade)],
-            )),
-            vertex: VertexState {
-                module: &mesh_shader,
-                entry_point: Some("vs_mesh_skinned"),
-                buffers: &[Some(vertex_layout()), Some(skin_layout())],
-                compilation_options: Default::default(),
+        let gbuffer_skinned_pipeline = PbrCullPipeline::shaded(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("gbuffer skinned"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry), Some(&bgl_fade)],
+                )),
+                vertex: VertexState {
+                    module: &mesh_shader,
+                    entry_point: Some("vs_mesh_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &mesh_shader,
+                    entry_point: Some("fs_gbuffer"),
+                    targets: &gbuffer_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    // LessEqual — по той же причине, что у нормального gbuffer.
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(FragmentState {
-                module: &mesh_shader,
-                entry_point: Some("fs_gbuffer"),
-                targets: &gbuffer_targets,
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                // LessEqual — по той же причине, что у нормального gbuffer.
-                depth_compare: Some(CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
 
         // Z-prepass (depth_prepass): тот же vertex-вход gbuffer + entry
         // fs_prepass (только альфа-срез, цветовых таргетов нет — глубина
         // пишется fixed-function). Силуэт бит-в-бит gbuffer (общие хелперы
         // alpha_lod_floor/alpha_cut). Глубина чистая — Less достаточно.
-        let prepass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("depth prepass"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_geometry)],
-            )),
-            vertex: VertexState {
-                module: &mesh_shader,
-                entry_point: Some("vs_mesh"),
-                buffers: &[Some(vertex_layout())],
-                compilation_options: Default::default(),
+        let prepass_pipeline = PbrCullPipeline::new(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("depth prepass"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &mesh_shader,
+                    entry_point: Some("vs_mesh"),
+                    buffers: &[Some(vertex_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &mesh_shader,
+                    entry_point: Some("fs_prepass"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(FragmentState {
-                module: &mesh_shader,
-                entry_point: Some("fs_prepass"),
-                targets: &[],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let prepass_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("depth prepass skinned"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_geometry)],
-            )),
-            vertex: VertexState {
-                module: &mesh_shader,
-                entry_point: Some("vs_mesh_skinned"),
-                buffers: &[Some(vertex_layout()), Some(skin_layout())],
-                compilation_options: Default::default(),
+        );
+        let prepass_skinned_pipeline = PbrCullPipeline::new(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("depth prepass skinned"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &mesh_shader,
+                    entry_point: Some("vs_mesh_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &mesh_shader,
+                    entry_point: Some("fs_prepass"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(FragmentState {
-                module: &mesh_shader,
-                entry_point: Some("fs_prepass"),
-                targets: &[],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let occlusion_prepass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("conservative occlusion depth"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_geometry)],
-            )),
-            vertex: VertexState {
-                module: &mesh_shader,
-                entry_point: Some("vs_mesh"),
-                buffers: &[Some(vertex_layout())],
-                compilation_options: Default::default(),
+        );
+        let occlusion_prepass_pipeline = PbrCullPipeline::new(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("conservative occlusion depth"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &mesh_shader,
+                    entry_point: Some("vs_mesh"),
+                    buffers: &[Some(vertex_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &mesh_shader,
+                    entry_point: Some("fs_occlusion_depth"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(FragmentState {
-                module: &mesh_shader,
-                entry_point: Some("fs_occlusion_depth"),
-                targets: &[],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let occlusion_prepass_skinned_pipeline =
-            device.create_render_pipeline(&RenderPipelineDescriptor {
+        );
+        let occlusion_prepass_skinned_pipeline = PbrCullPipeline::new(
+            device,
+            &RenderPipelineDescriptor {
                 label: Some("conservative occlusion depth skinned"),
                 layout: Some(&pipeline_layout(
                     device,
@@ -491,7 +507,8 @@ impl GeometryPipelines {
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
-            });
+            },
+        );
         // инстансы render_path=Forward рисуются здесь вторым проходом того же
         // gbuffer-пасса — глубина/velocity/mask обязаны лечь ДО shadow_march/
         // GTAO/TAA. Форматы таргетов те же (подпись пасса), write_mask пустой
@@ -506,35 +523,39 @@ impl GeometryPipelines {
                 bias: Default::default(),
             }
         };
-        let gbuffer_fill_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("gbuffer fill (forward)"),
-            // Fill рисует fs_gbuffer (mesh.wgsl) — ему нужна группа fade
-            // (mesh blend): заливка depth/velocity/mask обязана повторять
-            // fade-срез lit-прохода, иначе контур разойдётся с цветом.
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_geometry), Some(&bgl_fade)],
-            )),
-            vertex: VertexState {
-                module: &mesh_forward_fill_shader,
-                entry_point: Some("vs_mesh"),
-                buffers: &[Some(vertex_layout())],
-                compilation_options: Default::default(),
+        let gbuffer_fill_pipeline = PbrCullPipeline::shaded(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("gbuffer fill (forward)"),
+                // Fill рисует fs_gbuffer (mesh.wgsl) — ему нужна группа fade
+                // (mesh blend): заливка depth/velocity/mask обязана повторять
+                // fade-срез lit-прохода, иначе контур разойдётся с цветом.
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry), Some(&bgl_fade)],
+                )),
+                vertex: VertexState {
+                    module: &mesh_forward_fill_shader,
+                    entry_point: Some("vs_mesh"),
+                    buffers: &[Some(vertex_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &mesh_forward_fill_shader,
+                    entry_point: Some("fs_gbuffer"),
+                    targets: &gbuffer_fill_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(fill_depth()),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(FragmentState {
-                module: &mesh_forward_fill_shader,
-                entry_point: Some("fs_gbuffer"),
-                targets: &gbuffer_fill_targets,
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(fill_depth()),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let gbuffer_fill_skinned_pipeline =
-            device.create_render_pipeline(&RenderPipelineDescriptor {
+        );
+        let gbuffer_fill_skinned_pipeline = PbrCullPipeline::shaded(
+            device,
+            &RenderPipelineDescriptor {
                 label: Some("gbuffer fill (forward) skinned"),
                 layout: Some(&pipeline_layout(
                     device,
@@ -557,7 +578,8 @@ impl GeometryPipelines {
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
-            });
+            },
+        );
 
         // Forward-пасс (forward_lit): непрозрачный forward — shading во
         // фрагменте (shading.wgsl) поверх gi_applied. Глубина read-only,
@@ -574,39 +596,43 @@ impl GeometryPipelines {
             stencil: Default::default(),
             bias: Default::default(),
         };
-        let forward_lit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("forward lit"),
-            // Четвёртая группа — bgl_fade (mesh blend): fs_forward сэмплирует
-            // копию prepass-глубины; пасс биндит fade_group один раз.
-            layout: Some(&pipeline_layout(
-                device,
-                &[
-                    Some(&bgl_frame),
-                    Some(&bgl_forward_light),
-                    Some(&bgl_geometry),
-                    Some(&bgl_fade),
-                ],
-            )),
-            vertex: VertexState {
-                module: &mesh_forward_shader,
-                entry_point: Some("vs_mesh"),
-                buffers: &[Some(vertex_layout())],
-                compilation_options: Default::default(),
+        let forward_lit_pipeline = PbrCullPipeline::shaded(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("forward lit"),
+                // Четвёртая группа — bgl_fade (mesh blend): fs_forward сэмплирует
+                // копию prepass-глубины; пасс биндит fade_group один раз.
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[
+                        Some(&bgl_frame),
+                        Some(&bgl_forward_light),
+                        Some(&bgl_geometry),
+                        Some(&bgl_fade),
+                    ],
+                )),
+                vertex: VertexState {
+                    module: &mesh_forward_shader,
+                    entry_point: Some("vs_mesh"),
+                    buffers: &[Some(vertex_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &mesh_forward_shader,
+                    entry_point: Some("fs_forward"),
+                    targets: &fwd_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(fwd_depth.clone()),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(FragmentState {
-                module: &mesh_forward_shader,
-                entry_point: Some("fs_forward"),
-                targets: &fwd_targets,
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(fwd_depth.clone()),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let forward_lit_skinned_pipeline =
-            device.create_render_pipeline(&RenderPipelineDescriptor {
+        );
+        let forward_lit_skinned_pipeline = PbrCullPipeline::shaded(
+            device,
+            &RenderPipelineDescriptor {
                 label: Some("forward lit skinned"),
                 layout: Some(&pipeline_layout(
                     device,
@@ -634,7 +660,8 @@ impl GeometryPipelines {
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
-            });
+            },
+        );
 
         // Planar reflections (Этап 5): зеркальные варианты forward_lit.
         // Зеркальная камера несобственная (W' = R·W, det < 0) — обмотка
@@ -646,7 +673,7 @@ impl GeometryPipelines {
             write_mask: ColorWrites::ALL,
         })];
         let planar_primitive = PrimitiveState {
-            cull_mode: Some(wgpu::Face::Front),
+            cull_mode: None,
             ..PrimitiveState::default()
         };
         let mk_planar_depth = || DepthStencilState {
@@ -656,38 +683,42 @@ impl GeometryPipelines {
             stencil: Default::default(),
             bias: Default::default(),
         };
-        let planar_lit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("planar reflection"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[
-                    Some(&bgl_frame),
-                    Some(&bgl_forward_light),
-                    Some(&bgl_geometry),
-                ],
-            )),
-            vertex: VertexState {
-                module: &mesh_forward_shader,
-                entry_point: Some("vs_mesh"),
-                buffers: &[Some(vertex_layout())],
-                compilation_options: Default::default(),
+        let planar_lit_pipeline = PbrCullPipeline::shaded(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("planar reflection"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[
+                        Some(&bgl_frame),
+                        Some(&bgl_forward_light),
+                        Some(&bgl_geometry),
+                    ],
+                )),
+                vertex: VertexState {
+                    module: &mesh_forward_shader,
+                    entry_point: Some("vs_mesh"),
+                    buffers: &[Some(vertex_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &mesh_forward_shader,
+                    // Без mesh blend: fade_depth снята с главной камеры — в
+                    // зеркале она дала бы мусорный fade (см. mesh_forward.wgsl).
+                    entry_point: Some("fs_pbr_capture"),
+                    targets: planar_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: planar_primitive,
+                depth_stencil: Some(mk_planar_depth()),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(FragmentState {
-                module: &mesh_forward_shader,
-                // Без mesh blend: fade_depth снята с главной камеры — в
-                // зеркале она дала бы мусорный fade (см. mesh_forward.wgsl).
-                entry_point: Some("fs_forward_planar"),
-                targets: planar_targets,
-                compilation_options: Default::default(),
-            }),
-            primitive: planar_primitive,
-            depth_stencil: Some(mk_planar_depth()),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let planar_lit_skinned_pipeline =
-            device.create_render_pipeline(&RenderPipelineDescriptor {
+        );
+        let planar_lit_skinned_pipeline = PbrCullPipeline::shaded(
+            device,
+            &RenderPipelineDescriptor {
                 label: Some("planar reflection skinned"),
                 layout: Some(&pipeline_layout(
                     device,
@@ -705,7 +736,7 @@ impl GeometryPipelines {
                 },
                 fragment: Some(FragmentState {
                     module: &mesh_forward_shader,
-                    entry_point: Some("fs_forward_planar"),
+                    entry_point: Some("fs_pbr_capture"),
                     targets: planar_targets,
                     compilation_options: Default::default(),
                 }),
@@ -714,7 +745,8 @@ impl GeometryPipelines {
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
-            });
+            },
+        );
 
         // Material override (этап 34c): та же геометрия, что у gbuffer, но
         // атрибут режима пишется прямо в LightBuffer (свет-стадии скипнуты).
@@ -724,39 +756,43 @@ impl GeometryPipelines {
             include_str!("../../../../../shaders/debug_override.wgsl"),
         );
 
-        let debug_override_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("debug override"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_geometry)],
-            )),
-            vertex: VertexState {
-                module: &debug_override_shader,
-                entry_point: Some("vs_override"),
-                buffers: &[Some(vertex_layout())],
-                compilation_options: Default::default(),
+        let debug_override_pipeline = PbrCullPipeline::shaded(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("debug override"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &debug_override_shader,
+                    entry_point: Some("vs_override"),
+                    buffers: &[Some(vertex_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &debug_override_shader,
+                    entry_point: Some("fs_override"),
+                    targets: &gbuffer_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(FragmentState {
-                module: &debug_override_shader,
-                entry_point: Some("fs_override"),
-                targets: &gbuffer_targets,
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
 
-        let debug_override_skinned_pipeline =
-            device.create_render_pipeline(&RenderPipelineDescriptor {
+        let debug_override_skinned_pipeline = PbrCullPipeline::shaded(
+            device,
+            &RenderPipelineDescriptor {
                 label: Some("debug override skinned"),
                 layout: Some(&pipeline_layout(
                     device,
@@ -785,7 +821,8 @@ impl GeometryPipelines {
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
-            });
+            },
+        );
 
         // Wireframe (этап 34d): LineList по edge-индексам меша, один таргет
         // (LightBuffer), глубина read-only с pull-байсом — линии лежат на
@@ -859,33 +896,37 @@ impl GeometryPipelines {
             write_mask: ColorWrites::ALL,
         })];
 
-        let debug_overdraw_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("debug overdraw"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_geometry)],
-            )),
-            vertex: VertexState {
-                module: &debug_override_shader,
-                entry_point: Some("vs_override"),
-                buffers: &[Some(vertex_layout())],
-                compilation_options: Default::default(),
+        let debug_overdraw_pipeline = PbrCullPipeline::new(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("debug overdraw"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &debug_override_shader,
+                    entry_point: Some("vs_override"),
+                    buffers: &[Some(vertex_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &debug_override_shader,
+                    entry_point: Some("fs_overdraw"),
+                    targets: overdraw_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(FragmentState {
-                module: &debug_override_shader,
-                entry_point: Some("fs_overdraw"),
-                targets: overdraw_targets,
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
 
-        let debug_overdraw_skinned_pipeline =
-            device.create_render_pipeline(&RenderPipelineDescriptor {
+        let debug_overdraw_skinned_pipeline = PbrCullPipeline::new(
+            device,
+            &RenderPipelineDescriptor {
                 label: Some("debug overdraw skinned"),
                 layout: Some(&pipeline_layout(
                     device,
@@ -908,7 +949,8 @@ impl GeometryPipelines {
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
-            });
+            },
+        );
 
         let debug_wireframe_skinned_pipeline =
             device.create_render_pipeline(&RenderPipelineDescriptor {

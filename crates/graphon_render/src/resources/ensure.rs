@@ -1750,7 +1750,7 @@ impl FrameResources {
         let mut pending: Vec<usize> = Vec::new();
         for gd in draws {
             let vi = gd.variant;
-            if vi == DEFAULT_PIPELINE_VARIANT || pending.contains(&vi) {
+            if stock_pbr_cull(vi).is_some() || pending.contains(&vi) {
                 continue;
             }
             let Some(v) = variants.get(vi) else {
@@ -1850,7 +1850,7 @@ impl FrameResources {
         let mut pending: Vec<usize> = Vec::new();
         for gd in draws_a.iter().chain(draws_b.iter()) {
             let vi = gd.variant;
-            if vi == DEFAULT_PIPELINE_VARIANT || pending.contains(&vi) {
+            if stock_pbr_cull(vi).is_some() || pending.contains(&vi) {
                 continue;
             }
             let Some(v) = variants.get(vi) else {
@@ -4388,15 +4388,21 @@ impl FrameResources {
             return None;
         }
         let mut depth = graph.clone();
-        let output = depth.nodes.iter_mut().find(|node| matches!(
-            node.kind, crate::shader_graph::SgNodeKind::SurfaceOutput
-        ))?;
+        let output = depth
+            .nodes
+            .iter_mut()
+            .find(|node| matches!(node.kind, crate::shader_graph::SgNodeKind::SurfaceOutput))?;
         let inputs = output.kind.inputs();
         let output_id = output.id;
-        let affects_depth = |name: &str| matches!(name, "alpha" | "relief_depth_offset" | "relief_coverage");
+        let affects_depth =
+            |name: &str| matches!(name, "alpha" | "relief_depth_offset" | "relief_coverage");
         output.defaults.retain(|name, _| affects_depth(name));
-        depth.edges.retain(|edge| edge.to_node != output_id ||
-            inputs.get(edge.to_port as usize).is_some_and(|port| affects_depth(&port.name)));
+        depth.edges.retain(|edge| {
+            edge.to_node != output_id
+                || inputs
+                    .get(edge.to_port as usize)
+                    .is_some_and(|port| affects_depth(&port.name))
+        });
         Some(depth)
     }
 
@@ -4421,11 +4427,16 @@ impl FrameResources {
         let writes_relief = source.contains("fn relief_point(");
         // A prepass excludes faded objects. Restore the unshifted placeholder
         // for its coverage-only extraction; it must not bind or read fade_depth.
-        let coverage_source = writes_relief.then(|| source.replace("vec4f(in.pos.xy, relief_hit.depth, in.pos.w))", "in.pos)"));
+        let coverage_source = writes_relief
+            .then(|| source.replace("vec4f(in.pos.xy, relief_hit.depth, in.pos.w))", "in.pos)"));
         let source = coverage_source.as_deref().unwrap_or(source);
         // Opt-in camera relief must write the same depth in prepass, fill and
         // lighting. Never seed Hi-Z with the flat front face of a recessed texel.
-        let result = if writes_relief { " -> @builtin(frag_depth) f32" } else { "" };
+        let result = if writes_relief {
+            " -> @builtin(frag_depth) f32"
+        } else {
+            ""
+        };
         Some(if forward {
             // Replace stochastic hashed coverage by its phase-invariant opaque
             // core before extracting the real material alpha path.
@@ -4441,7 +4452,11 @@ impl FrameResources {
             let signature = "@fragment\nfn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> ForwardFillOut {";
             let (prefix, body) = conservative.split_once(signature)?;
             let (alpha, _) = body.split_once("// gbuffer1 (Э2 v2): нормаль листвы")?;
-            let depth = if writes_relief { "return relief_hit.depth;" } else { "" };
+            let depth = if writes_relief {
+                "return relief_hit.depth;"
+            } else {
+                ""
+            };
             format!(
                 "{prefix}@fragment\nfn fs_early_depth(in: VsOutForward, @builtin(front_facing) ff: bool){result} {{\n{alpha}\n    if (object.params6.z > 0.0) {{ discard; }}\n    {depth}\n}}\n"
             )
@@ -4457,7 +4472,11 @@ impl FrameResources {
                     "alpha_cut(object, coverage, in.world);",
                     "occlusion_alpha_cut(object, coverage);",
                 );
-            let depth = if writes_relief { "return surface.relief.depth;" } else { "" };
+            let depth = if writes_relief {
+                "return surface.relief.depth;"
+            } else {
+                ""
+            };
             format!(
                 "{source}\n@fragment\nfn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool){result} {{\n    let surface = sg_surface(in, ff);\n    let object = instances[in.obj];\n    if (object.params6.z > 0.0) {{ discard; }}\n    {depth}\n}}\n"
             )
@@ -5237,18 +5256,17 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         use crate::shader_graph::{fragment_source_with_group, MESH_FORWARD_WGSL};
         // The planar entry point shares the Forward material placeholders
         // and cloud-light bindings. Validate the final native ABI here too.
-        let lit_src = match fragment_source_with_group(
-            MESH_FORWARD_WGSL, graph, statics, fns, custom, 2,
-        )
-        .map_err(|error| error.to_string())
-        .and_then(|source| Self::validated_forward_material_source(device, &source))
-        {
-            Ok(source) => source,
-            Err(error) => {
-                log::warn!("{label} Planar material: {error}");
-                return None;
-            }
-        };
+        let lit_src =
+            match fragment_source_with_group(MESH_FORWARD_WGSL, graph, statics, fns, custom, 2)
+                .map_err(|error| error.to_string())
+                .and_then(|source| Self::validated_forward_material_source(device, &source))
+            {
+                Ok(source) => source,
+                Err(error) => {
+                    log::warn!("{label} Planar material: {error}");
+                    return None;
+                }
+            };
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let lit_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} lit")),

@@ -64,6 +64,7 @@ pub mod passes {
     pub mod indirect;
     pub mod light;
     pub mod material_passes;
+    mod mesh_bindings;
     pub mod outline;
     pub mod overdraw;
     pub mod particles;

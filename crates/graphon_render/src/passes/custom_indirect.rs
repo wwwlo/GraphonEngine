@@ -58,8 +58,7 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
     let has_late = ctx.resources.graph_draws().iter().any(|gd| {
-        gd.variant != crate::resources::DEFAULT_PIPELINE_VARIANT
-            && ctx.resources.surface_variant(gd.variant).late.is_some()
+        gd.pbr_cull().is_none() && ctx.resources.surface_variant(gd.variant).late.is_some()
     });
     if !has_late {
         ctx.note_skip("нет графов с экранными GI/SSR-нодами");
@@ -86,7 +85,7 @@ pub fn run(ctx: &mut FrameContext) {
 
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     for gd in ctx.resources.graph_draws() {
-        if gd.variant == crate::resources::DEFAULT_PIPELINE_VARIANT {
+        if gd.pbr_cull().is_some() {
             continue;
         }
         let variant = ctx.resources.surface_variant(gd.variant);

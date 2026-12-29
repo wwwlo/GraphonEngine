@@ -177,6 +177,7 @@ fn main() {
                             sss_gain: 1.0,
                             ior: 1.5,
                             glass_depth: true,
+                            cull: Default::default(),
                             texture: 0,
                             texture_normal: 0,
                             texture_mr: 0,

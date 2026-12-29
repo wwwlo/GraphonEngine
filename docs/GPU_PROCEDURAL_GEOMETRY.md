@@ -31,3 +31,26 @@ The new decoder and culler are source-level building blocks; they are **not yet 
 6. Run Debug unit/integration tests, Naga WGSL validation, Shader Graph tests, hardware smoke, A/B frame captures and p50/p95 CPU/GPU/memory comparisons at identical vegetation density, view, resolution and quality. Use `GRAPHON_HARDWARE_GPU=true`; no Release or unapproved workspace.
 
 Do not commit/push this stage until these acceptance gates have been met. Maintain the non-procedural instanced path for complex mesh variants and older hardware.
+
+### Existing indexed draw range optimization (not a meshlet renderer)
+
+The two-phase camera material compactor may reject an entire rigid stock-PBR
+Back range before inserting its instance ID in either indirect list. It builds
+a conservative cone from the actual triangle winding and a lower bound on
+the actual triangle plane offsets. No duplicate geometry, binding, draw,
+CPU visible list, or new pipeline is involved. The first five indirect words
+are unchanged; only the late record's previously unused words 5 and 6
+hold the cone proof. Early source, count/LOD and both destination offsets are
+unchanged. The shader never modifies the shared source membership or the
+visibility flags used by other passes. Probes and planar captures continue
+to draw using the source membership; shadows use light-space lists.
+
+Proofs are cached by scene serial, mesh generation, LOD and precise index
+range. Cold construction examines at most 8,192 triangles per frame and
+4,096 per range; oversized ranges or unavailable budget simply skip the
+optimization. Positive near-uniform rigid transforms and conventional
+perspective/orthographic views are eligible. Double-sided, Front,
+mirrored, nonuniform, skinned, morphing, GPU-deforming, tessellated, graph
+and procedural draws take the normal path. An inconsistent winding or a
+closed mesh with no common normal hemisphere yields no rejection. This does
+not split a draw into meshlets, and does not imply a frame-time improvement.

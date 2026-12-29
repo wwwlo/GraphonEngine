@@ -212,15 +212,17 @@ pub fn run(ctx: &mut FrameContext) {
         let mesh = crate::mesh::MeshId(gd.mesh);
         let gpu = ctx.resources.mesh(mesh);
         let (geometry, _) = ctx.resources.geometry(0, 0);
-        let default_section = gd.variant == crate::resources::DEFAULT_PIPELINE_VARIANT;
+        let default_section = gd.pbr_cull().is_some();
         let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
         let pipes = variant.and_then(|v| v.forward.as_ref());
         let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
             match pipes {
                 Some(p) => (&p.lit, &p.lit_skinned),
-                None => (
-                    &ctx.resources.forward_lit_pipeline,
+                None => ctx.resources.forward_lit_pipeline.draw_pair(
                     &ctx.resources.forward_lit_skinned_pipeline,
+                    gd,
+                    false,
+                    gpu.skin_buffer.is_some(),
                 ),
             };
         let tess = (gd.lod == 0)
@@ -312,7 +314,7 @@ pub fn run_resolve(ctx: &mut FrameContext) {
         return;
     }
     let needed = ctx.resources.forward_graph_draws().iter().any(|gd| {
-        gd.variant != crate::resources::DEFAULT_PIPELINE_VARIANT
+        gd.pbr_cull().is_none()
             && ctx
                 .resources
                 .surface_variant(gd.variant)
@@ -353,7 +355,7 @@ pub fn run_resolve(ctx: &mut FrameContext) {
     pass.set_bind_group(1, ctx.resources.fwd_light_group(parity), &[]);
     pass.set_bind_group(3, ctx.resources.sg_screen_indirect_group(parity), &[]);
     for gd in ctx.resources.forward_graph_draws() {
-        if gd.variant == crate::resources::DEFAULT_PIPELINE_VARIANT {
+        if gd.pbr_cull().is_some() {
             continue;
         }
         let Some(late) = ctx

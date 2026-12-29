@@ -246,6 +246,7 @@ fn run() -> Result<String, String> {
         sss_gain: 1.0,
         ior: 1.5,
         glass_depth: true,
+        cull: Default::default(),
         texture: None,
         texture_normal: None,
         texture_mr: None,

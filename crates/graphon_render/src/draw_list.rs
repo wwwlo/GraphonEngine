@@ -145,6 +145,7 @@ mod tests {
     fn global_transparent_graph_draws_sort_back_to_front_deterministically() {
         let draw = |mesh, variant, byte_offset, depth| crate::resources::GraphDraw {
             depth_faded: false,
+            probe_base: false,
             variant,
             mesh,
             byte_offset,
@@ -176,6 +177,7 @@ mod tests {
     fn glass_layer_priority_only_resolves_same_mesh_and_depth() {
         let draw = |mesh, variant, byte_offset, depth| crate::resources::GraphDraw {
             depth_faded: false,
+            probe_base: false,
             variant,
             mesh,
             byte_offset,

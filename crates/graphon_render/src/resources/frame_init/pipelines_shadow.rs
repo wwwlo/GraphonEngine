@@ -4,17 +4,17 @@
 use super::*;
 
 pub(crate) struct ShadowPipelines {
-    pub(crate) shadow_pipeline: RenderPipeline,
-    pub(crate) shadow_skinned_pipeline: RenderPipeline,
+    pub(crate) shadow_pipeline: PbrCullPipeline,
+    pub(crate) shadow_skinned_pipeline: PbrCullPipeline,
     pub(crate) shadow_point_pipeline: RenderPipeline,
     pub(crate) shadow_point_skinned_pipeline: RenderPipeline,
     /// Теневые SG-пайплайны дефолтного тела (чистый sg_shadow.wgsl без
     /// кодогена = семантика fs_shadow по CPU-слотам): общий фолбэк бакетов
     /// вариантов без своего теневого модуля (Glass/Post/raw/free/битый).
-    pub(crate) shadow_sg_default_pipeline: RenderPipeline,
-    pub(crate) shadow_sg_default_skinned_pipeline: RenderPipeline,
-    pub(crate) shadow_sg_default_point_pipeline: RenderPipeline,
-    pub(crate) shadow_sg_default_point_skinned_pipeline: RenderPipeline,
+    pub(crate) shadow_sg_default_pipeline: PbrCullPipeline,
+    pub(crate) shadow_sg_default_skinned_pipeline: PbrCullPipeline,
+    pub(crate) shadow_sg_default_point_pipeline: PbrCullPipeline,
+    pub(crate) shadow_sg_default_point_skinned_pipeline: PbrCullPipeline,
     pub(crate) shadow_march_pipeline: RenderPipeline,
     pub(crate) shadow_taa_pipeline: RenderPipeline,
     pub(crate) shadow_blur_pipeline_h: RenderPipeline,
@@ -44,73 +44,79 @@ impl ShadowPipelines {
         } = shaders.clone();
 
         // --- Пайплайны -------------------------------------------------
-        let shadow_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("shadow depth"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_shadow_vp), Some(&bgl_geometry)],
-            )),
-            vertex: VertexState {
-                module: &shadow_shader,
-                entry_point: Some("vs_shadow"),
-                buffers: &[Some(vertex_layout())],
-                compilation_options: Default::default(),
+        let shadow_pipeline = PbrCullPipeline::new(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("shadow depth"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_shadow_vp), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &shadow_shader,
+                    entry_point: Some("vs_shadow"),
+                    buffers: &[Some(vertex_layout())],
+                    compilation_options: Default::default(),
+                },
+                // Фрагментная стадия (срез альфы, листва): depth-only запись
+                // остаётся, цветовых целей нет.
+                fragment: Some(FragmentState {
+                    module: &shadow_shader,
+                    entry_point: Some("fs_shadow"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            // Фрагментная стадия (срез альфы, листва): depth-only запись
-            // остаётся, цветовых целей нет.
-            fragment: Some(FragmentState {
-                module: &shadow_shader,
-                entry_point: Some("fs_shadow"),
-                targets: &[],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
 
         // Скин-вариант shadow (этап 13c): + вторая vertex-запись, вход
         // vs_shadow_skinned (JOINTS/WEIGHTS, палитра в bgl_geometry@2).
-        let shadow_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("shadow depth skinned"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_shadow_vp), Some(&bgl_geometry)],
-            )),
-            vertex: VertexState {
-                module: &shadow_shader,
-                entry_point: Some("vs_shadow_skinned"),
-                buffers: &[Some(vertex_layout()), Some(skin_layout())],
-                compilation_options: Default::default(),
+        let shadow_skinned_pipeline = PbrCullPipeline::new(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("shadow depth skinned"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_shadow_vp), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &shadow_shader,
+                    entry_point: Some("vs_shadow_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                // Фрагментная стадия (срез альфы, листва): depth-only запись
+                // остаётся, цветовых целей нет.
+                fragment: Some(FragmentState {
+                    module: &shadow_shader,
+                    entry_point: Some("fs_shadow"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            // Фрагментная стадия (срез альфы, листва): depth-only запись
-            // остаётся, цветовых целей нет.
-            fragment: Some(FragmentState {
-                module: &shadow_shader,
-                entry_point: Some("fs_shadow"),
-                targets: &[],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
 
         // Грани точечных (38d): те же BGL, линейная дистанция пишется
         // отдельным fs_point_shadow через @builtin(frag_depth).
@@ -267,37 +273,40 @@ impl ShadowPipelines {
         let sg_default_static = [Some(vertex_layout())];
         let sg_default_skinned = [Some(vertex_layout()), Some(skin_layout())];
         let make_sg_default = |label: &str, vertex: &str, fragment: &str, skinned: bool| {
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&sg_default_layout),
-                vertex: VertexState {
-                    module: &sg_shadow_shader,
-                    entry_point: Some(vertex),
-                    buffers: if skinned {
-                        &sg_default_skinned[..]
-                    } else {
-                        &sg_default_static[..]
+            PbrCullPipeline::new(
+                device,
+                &RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&sg_default_layout),
+                    vertex: VertexState {
+                        module: &sg_shadow_shader,
+                        entry_point: Some(vertex),
+                        buffers: if skinned {
+                            &sg_default_skinned[..]
+                        } else {
+                            &sg_default_static[..]
+                        },
+                        compilation_options: Default::default(),
                     },
-                    compilation_options: Default::default(),
+                    fragment: Some(FragmentState {
+                        module: &sg_shadow_shader,
+                        entry_point: Some(fragment),
+                        targets: &[],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(DepthStencilState {
+                        format: gbuffer_spec::DEPTH_FORMAT,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(CompareFunction::Less),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                fragment: Some(FragmentState {
-                    module: &sg_shadow_shader,
-                    entry_point: Some(fragment),
-                    targets: &[],
-                    compilation_options: Default::default(),
-                }),
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: gbuffer_spec::DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let shadow_sg_default_pipeline =
             make_sg_default("shadow sg default", "vs_sg_shadow", "fs_sg_shadow", false);

@@ -75,6 +75,8 @@ pub(crate) mod fog_spatial;
 mod frame_init;
 pub(crate) use frame_init::upload_fog_tex as upload_r8_map;
 mod frame_types;
+mod pbr_cull;
+pub use pbr_cull::PbrCullPipeline;
 mod getters;
 pub use getters::MaterialTextureMemory;
 mod groups;
@@ -116,11 +118,11 @@ pub(crate) use sss::SssDiffusion;
 
 pub(crate) use frame_types::TessGpuState;
 use frame_types::*;
-pub use frame_types::{FrameResources, SgFreeComputePass, SgFreeLightPass};
 pub(crate) use frame_types::{
-    GraphDraw, MaterialPassDraw, MaterialPassVariant, SurfaceVariant, DEFAULT_PIPELINE_VARIANT,
-    WHOLE_MESH_SECTION,
+    stock_pbr_cull, stock_pbr_mirrored, stock_pbr_variant, GraphDraw, MaterialPassDraw,
+    MaterialPassVariant, SurfaceVariant, DEFAULT_PIPELINE_VARIANT, WHOLE_MESH_SECTION,
 };
+pub use frame_types::{FrameResources, SgFreeComputePass, SgFreeLightPass};
 pub(crate) use layout::SG_PARAMS_PAGE_BYTES;
 pub use layout::*;
 pub use render_targets::RenderTargets;

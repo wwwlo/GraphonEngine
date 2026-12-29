@@ -318,7 +318,8 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
     // Для графов используем только проверенный early-depth вариант. Без
     // fade-материалов копия не снимается и полный проход не нужен (prepass
     // остаётся дешёвым GPU-region-only).
-    if early || ctx.snapshot.has_fade || shadow_depth_fade {
+    let regular_sections = early || ctx.snapshot.has_fade || shadow_depth_fade;
+    if regular_sections || ctx.resources.frame_has_sided_pbr {
         // Unsupported graph variants stay in GBuffer.
         for (gd, is_forward) in ctx
             .resources
@@ -333,10 +334,18 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                     .map(|gd| (gd, true)),
             )
         {
-            if gd.depth_faded {
+            if gd.depth_faded
+                || (!regular_sections
+                    && !matches!(
+                        gd.pbr_cull(),
+                        Some(
+                            crate::shader_graph::SgCull::Back | crate::shader_graph::SgCull::Front
+                        )
+                    ))
+            {
                 continue;
             }
-            let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
+            let default_section = gd.pbr_cull().is_some();
             let sg_depth = if !default_section && include_forward {
                 let variant = ctx.resources.surface_variant(gd.variant);
                 if is_forward {
@@ -360,13 +369,17 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                 .flatten();
             match (&gpu.skin_buffer, tess) {
                 (Some(skin), _) => {
-                    pass.set_pipeline(sg_depth.map_or(prepass_skinned, |p| &p.1));
+                    pass.set_pipeline(
+                        sg_depth.map_or_else(|| prepass_skinned.for_draw(gd, false), |p| &p.1),
+                    );
                     pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                     pass.set_vertex_buffer(1, skin.slice(..));
                     pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 (None, Some(st)) => {
-                    pass.set_pipeline(sg_depth.map_or(prepass, |p| &p.0));
+                    pass.set_pipeline(
+                        sg_depth.map_or_else(|| prepass.for_draw(gd, false), |p| &p.0),
+                    );
                     let (vb, ib) = if st.stage2_active {
                         (
                             st.vertex_buffer2
@@ -383,7 +396,9 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 (None, None) => {
-                    pass.set_pipeline(sg_depth.map_or(prepass, |p| &p.0));
+                    pass.set_pipeline(
+                        sg_depth.map_or_else(|| prepass.for_draw(gd, false), |p| &p.0),
+                    );
                     pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                     pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 }
@@ -737,21 +752,25 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
     for gd in ctx.resources.forward_graph_draws() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
         let (geometry, _) = ctx.resources.geometry(0, 0);
-        let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
+        let default_section = gd.pbr_cull().is_some();
         let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
         let pipes = variant.and_then(|v| v.forward.as_ref());
         let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
             if default_section {
-                (
-                    &ctx.resources.gbuffer_fill_pipeline,
+                ctx.resources.gbuffer_fill_pipeline.draw_pair(
                     &ctx.resources.gbuffer_fill_skinned_pipeline,
+                    gd,
+                    false,
+                    gpu.skin_buffer.is_some(),
                 )
             } else {
                 match pipes {
                     Some(p) => (&p.fill, &p.fill_skinned),
-                    None => (
-                        &ctx.resources.gbuffer_fill_pipeline,
+                    None => ctx.resources.gbuffer_fill_pipeline.draw_pair(
                         &ctx.resources.gbuffer_fill_skinned_pipeline,
+                        gd,
+                        false,
+                        gpu.skin_buffer.is_some(),
                     ),
                 }
             };
@@ -835,33 +854,41 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
         // базовыми буферами (план их не теселирует) — здесь не трогаем.
         let tess0 = gd.lod == 0;
         let (geometry, _) = ctx.resources.geometry(0, 0);
-        let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
+        let default_section = gd.pbr_cull().is_some();
         let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
         let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
             if overriding {
-                (
-                    &ctx.resources.debug_override_pipeline,
+                ctx.resources.debug_override_pipeline.draw_pair(
                     &ctx.resources.debug_override_skinned_pipeline,
+                    gd,
+                    false,
+                    gpu.skin_buffer.is_some(),
                 )
             } else if default_section {
-                (
-                    &ctx.resources.gbuffer_pipeline,
+                ctx.resources.gbuffer_pipeline.draw_pair(
                     &ctx.resources.gbuffer_skinned_pipeline,
+                    gd,
+                    false,
+                    gpu.skin_buffer.is_some(),
                 )
             } else {
                 let v = variant
                     .as_ref()
                     .expect("у не-секционного бакета есть вариант");
                 match &v.error {
-                    Some(_) => (
-                        &ctx.resources.gbuffer_pipeline,
+                    Some(_) => ctx.resources.gbuffer_pipeline.draw_pair(
                         &ctx.resources.gbuffer_skinned_pipeline,
+                        gd,
+                        false,
+                        gpu.skin_buffer.is_some(),
                     ),
                     None => match (&v.gbuffer, &v.gbuffer_skinned) {
                         (Some(p), Some(ps)) => (p, ps),
-                        _ => (
-                            &ctx.resources.gbuffer_pipeline,
+                        _ => ctx.resources.gbuffer_pipeline.draw_pair(
                             &ctx.resources.gbuffer_skinned_pipeline,
+                            gd,
+                            false,
+                            gpu.skin_buffer.is_some(),
                         ),
                     },
                 }

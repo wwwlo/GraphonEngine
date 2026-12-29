@@ -304,7 +304,7 @@ fn accumulate_transparent_motion(
                     .vertex_composition_state(mesh)
                     .is_some_and(|(_, reset)| reset);
 
-            let is_default = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
+            let is_default = gd.pbr_cull().is_some();
             let variant = (!is_default).then(|| ctx.resources.surface_variant(gd.variant));
             let live_sg = variant.is_some_and(|v| v.error.is_none() && v.glass_motion.is_some());
             let pipeline = if live_sg {
@@ -466,7 +466,7 @@ fn draw_weighted_oit(ctx: &mut FrameContext) {
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
 
     for gd in ctx.resources.glass_graph_draws().iter().copied() {
-        if gd.variant == resources::DEFAULT_PIPELINE_VARIANT {
+        if gd.pbr_cull().is_some() {
             continue;
         }
         let variant = ctx.resources.surface_variant(gd.variant);
@@ -681,7 +681,7 @@ fn draw_globally_sorted(
     for idx in range {
         let gd = ctx.resources.glass_graph_draws()[idx];
         debug_assert_eq!(gd.count, 1, "sorted transparency must be per-instance");
-        let default_material = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
+        let default_material = gd.pbr_cull().is_some();
         let variant = (!default_material).then(|| ctx.resources.surface_variant(gd.variant));
         let pipeline = match variant {
             Some(v) => v

@@ -477,6 +477,10 @@ impl Renderer {
             (scene_prepare_ms - self.last_prep_breakdown.scene_assets_ms).max(0.0);
         let cull_data_start = Instant::now();
         self.write_cull_and_graph_data(device, queue, uploads, snapshot, csm);
+        // Mesh and Object capacities (and the sided-routing budget) may have
+        // changed this frame. Upload the mini-CSM lists only after that state
+        // is final, so encoding and upload resolve identical span offsets.
+        self.upload_planar_shadow_lists(uploads, snapshot);
         self.last_prep_breakdown.cull_data_ms = cull_data_start.elapsed().as_secs_f32() * 1000.0;
 
         // Декали: один storage-буфер на весь массив (60 слов = 240 Б
@@ -1074,59 +1078,6 @@ impl Renderer {
                         frame_uniform_as_bytes(&c.view_proj.to_cols_array()),
                     );
                 }
-                let cap = self.resources.planar_shadow_mesh_capacity as usize;
-                let slot = crate::resources::UNIFORM_SLOT_BYTES as usize;
-                let stride = crate::resources::PLANAR_SHADOW_LIST_STRIDE as usize;
-                let mut sel = vec![0u8; cap * slot];
-                let mut lists = vec![0u8; cap * stride];
-                let mut args = vec![0u8; cap * 32];
-                for (i, inst) in snapshot.instances.iter().enumerate() {
-                    if !inst.cast_shadows || !inst.material.base_pass {
-                        continue;
-                    }
-                    let m = inst.mesh.0 as usize;
-                    if m >= cap {
-                        continue;
-                    }
-                    // sel-окно меша: sel[0].x = id меша (фильтр vs_shadow).
-                    sel[m * slot..m * slot + 4].copy_from_slice(&(m as u32).to_le_bytes());
-                    // Список инстансов + счётчик в args[1].
-                    let aoff = m * 32;
-                    let count = u32::from_le_bytes(args[aoff + 4..aoff + 8].try_into().unwrap());
-                    if (count as u64) < crate::resources::SHADOW_LIST_CAP {
-                        let loff = m * stride + count as usize * 4;
-                        lists[loff..loff + 4].copy_from_slice(&(i as u32).to_le_bytes());
-                        args[aoff + 4..aoff + 8].copy_from_slice(&(count + 1).to_le_bytes());
-                    }
-                }
-                // args[0] = indexCount меша (полный индексный буфер) —
-                // только меши с кастерами: GPU-буферы ленивы (ensure_meshes
-                // по плану кадра), меши вне плана без буферов.
-                for inst in snapshot
-                    .instances
-                    .iter()
-                    .filter(|i| i.cast_shadows && i.material.base_pass)
-                {
-                    let m = inst.mesh.0 as u64;
-                    if m >= self.resources.planar_shadow_mesh_capacity {
-                        continue;
-                    }
-                    // Меш вне плана кадра — без GPU-буферов: дро не будет
-                    // (пасс идёт по тем же инстансам и тоже пропустит).
-                    let Some(gpu) = self.resources.mesh_opt(crate::mesh::MeshId(m as u32)) else {
-                        continue;
-                    };
-                    let index_count = self
-                        .resources
-                        .deformable_gpu
-                        .draw_range(crate::mesh::MeshId(m as u32), None)
-                        .map_or_else(|| (gpu.index_buffer.size() / 4) as u32, |range| range.1);
-                    args[m as usize * 32..m as usize * 32 + 4]
-                        .copy_from_slice(&index_count.to_le_bytes());
-                }
-                uploads.write_buffer(&self.resources.planar_shadow_sel, 0, &sel);
-                uploads.write_buffer(&self.resources.planar_shadow_list, 0, &lists);
-                uploads.write_buffer(&self.resources.planar_shadow_args, 0, &args);
             }
         } else {
             // ВЫключенный пасс — нода обязана давать чёрный: без записи
@@ -1574,6 +1525,55 @@ impl Renderer {
         view_proj
     }
 
+    fn upload_planar_shadow_lists(&self, uploads: &mut FrameUploads, snapshot: &RenderSnapshot) {
+        if !snapshot.planar.enabled
+            || !snapshot.planar.shadows
+            || snapshot.direct_sun().is_none()
+            || !matches!(
+                snapshot.debug_view.scene_view(),
+                crate::debug_view::DebugView::Final
+                    | crate::debug_view::DebugView::PlanarReflection
+            )
+        {
+            return;
+        }
+        let cap = self.resources.planar_shadow_mesh_capacity as usize;
+        let slot = crate::resources::UNIFORM_SLOT_BYTES as usize;
+        let stride = crate::resources::PLANAR_SHADOW_LIST_STRIDE as usize;
+        let mut sel = vec![0u8; cap * slot];
+        let mut lists = vec![0u8; cap * stride];
+        let mut args = vec![0u8; cap * 32];
+        let members = crate::passes::planar_shadow::members(
+            &snapshot.instances,
+            &snapshot.surface_graphs,
+            cap,
+            self.resources.instance_capacity as usize,
+            self.resources.frame_disable_sided_pbr,
+        );
+        for (mesh_id, members) in members {
+            let m = mesh_id as usize;
+            sel[m * slot..m * slot + 4].copy_from_slice(&mesh_id.to_le_bytes());
+            args[m * 32 + 4..m * 32 + 8]
+                .copy_from_slice(&(members.indices.len() as u32).to_le_bytes());
+            for (offset, index) in members.indices.iter().enumerate() {
+                let loff = m * stride + offset * 4;
+                lists[loff..loff + 4].copy_from_slice(&index.to_le_bytes());
+            }
+            let Some(gpu) = self.resources.mesh_opt(crate::mesh::MeshId(mesh_id)) else {
+                continue;
+            };
+            let index_count = self
+                .resources
+                .deformable_gpu
+                .draw_range(crate::mesh::MeshId(mesh_id), None)
+                .map_or_else(|| (gpu.index_buffer.size() / 4) as u32, |range| range.1);
+            args[m * 32..m * 32 + 4].copy_from_slice(&index_count.to_le_bytes());
+        }
+        uploads.write_buffer(&self.resources.planar_shadow_sel, 0, &sel);
+        uploads.write_buffer(&self.resources.planar_shadow_list, 0, &lists);
+        uploads.write_buffer(&self.resources.planar_shadow_args, 0, &args);
+    }
+
     /// Заливка ассетов и динамических данных кадра: GPU-меши и текстуры
     /// (лениво, из библиотеки снапшота), инстансы, палитра скиннинга,
     /// частицы, линии сетки редактора, кластеры света, прокси GI.
@@ -1598,6 +1598,19 @@ impl Renderer {
                 .sync(device, foliage_tables, |buffer, offset, bytes| {
                     uploads.write_buffer(buffer, offset, bytes)
                 });
+        let was_disabled = self.sided_budget.disabled;
+        self.sided_budget.update(snapshot);
+        if was_disabled != self.sided_budget.disabled {
+            self.cached_instance_fast_safe = false;
+            self.shadow_caster_counts = Default::default();
+            self.pbr_slot_population = Default::default();
+            self.graph_membership = Default::default();
+        }
+        self.resources.frame_has_sided_pbr =
+            self.sided_budget.has_sided && !self.sided_budget.disabled;
+        self.resources.frame_disable_sided_pbr = self.sided_budget.disabled;
+        self.shadow_caster_counts.disable_sided_pbr = self.sided_budget.disabled;
+        self.pbr_slot_population.disable_sided_pbr = self.sided_budget.disabled;
         // Reserve room for every live instance before constructing uploads.
         let instance_count = snapshot.instances.len();
         // CPU extraction and its persistent record mirror cover only authored
@@ -2111,6 +2124,9 @@ impl Renderer {
                     input.tess_stage2,
                     record,
                 );
+                if input.disable_sided_pbr {
+                    super::use_legacy_pbr_routing(instance, record);
+                }
                 if input.camera_rejected {
                     record[3 * 16 + 7 * 4] = -1.0;
                 }
@@ -2258,6 +2274,7 @@ impl Renderer {
                         || self.resources.deformable_gpu.is_registered(instance.mesh),
                     bounds_inflate: bounds_inflate + morph_inflate * scale,
                     tess_stage2,
+                    disable_sided_pbr: self.sided_budget.disabled && instance.uses_sided_pbr(),
                     camera_rejected: !gpu_cluster_cull
                         && cluster_camera_cull
                         && static_candidate

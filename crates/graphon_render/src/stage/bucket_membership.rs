@@ -24,6 +24,7 @@ pub(super) struct BucketKey {
     pub mesh: u32,
     pub section: u32,
     pub params: u64,
+    pub probe_base: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,6 +49,8 @@ struct MemberSlot {
     depth_faded: bool,
     object_id: u64,
     keys: Vec<BucketKey>,
+    /// A translation/rotation is not structural; a handedness change is.
+    stock_variant: usize,
 }
 
 #[derive(Default)]
@@ -104,6 +107,11 @@ impl BucketMembership {
             if event.index < old_count
                 && event.flags & STRUCTURAL == 0
                 && self.slots[event.index].object_id == event.object_id
+                && (event.flags & Change::TRANSFORM == 0
+                    || instances.get(event.index).is_some_and(|instance| {
+                        self.slots[event.index].stock_variant
+                            == crate::resources::stock_pbr_variant(instance)
+                    }))
             {
                 continue;
             }
@@ -111,6 +119,7 @@ impl BucketMembership {
             let keys = if let Some(instance) = instances.get(event.index) {
                 checked += 1;
                 old.object_id = instance.object_id;
+                old.stock_variant = crate::resources::stock_pbr_variant(instance);
                 classify(instance)
             } else {
                 Vec::new()
@@ -242,6 +251,7 @@ impl BucketMembership {
             self.slots.push(MemberSlot {
                 depth_faded,
                 object_id: instance.object_id,
+                stock_variant: crate::resources::stock_pbr_variant(instance),
                 keys,
             });
         }
@@ -412,44 +422,37 @@ pub(super) fn project(
     result
 }
 
-pub(super) fn classify(
-    capture_base: bool,
+fn uses_capture_base(instance: &InstanceSnapshot) -> bool {
+    instance.material.shader == 0
+        && !instance.sectioned
+        && !instance.transparent
+        && instance.material.base_pass
+}
+
+fn base_keys(
+    keys: &mut Vec<BucketKey>,
     instance: &InstanceSnapshot,
-    snapshot: &crate::snapshot::RenderSnapshot,
-    resources: &crate::resources::FrameResources,
-    associations: &super::scene_asset_database::SceneAssetAssociations,
-) -> Vec<BucketKey> {
+    capture_only: bool,
+    grouped_base: bool,
+    variant: usize,
+    sided_pbr: bool,
+) {
     use BucketPurpose::*;
     let material = &instance.material;
     let shader_graph = material.shader != 0;
-    let grouped_base = shader_graph || instance.sectioned || instance.transparent;
-    let pipeline = associations
-        .material_pipeline_of
-        .get(&material.material_asset)
-        .copied();
-    let capture_only = capture_base && !grouped_base && material.base_pass;
-    if !grouped_base && !capture_only && pipeline.is_none() {
-        return Vec::new();
-    }
-    let variant = if shader_graph {
-        let Some(&variant) = resources
-            .surface_variant_of
-            .get(&(material.shader, material.sg_statics_key))
-        else {
-            return Vec::new();
-        };
-        variant
-    } else {
-        crate::resources::DEFAULT_PIPELINE_VARIANT
-    };
     let make = |purpose, variant, params| BucketKey {
         purpose,
         variant,
         mesh: instance.mesh.0,
-        section: instance.section,
+        section: if sided_pbr && !instance.sectioned {
+            crate::resources::WHOLE_MESH_SECTION
+        } else {
+            instance.section
+        },
         params,
+        probe_base: sided_pbr && !instance.sectioned,
     };
-    let mut keys = Vec::new();
+
     if capture_only {
         keys.push(BucketKey {
             section: 0,
@@ -459,6 +462,9 @@ pub(super) fn classify(
     if grouped_base && material.base_pass {
         let params = if shader_graph {
             material.sg_params_key
+        } else if sided_pbr {
+            // Stock shaders source textures and material values from each Object.
+            0
         } else {
             super::pbr_bucket_key(material)
         };
@@ -470,10 +476,55 @@ pub(super) fn classify(
             Opaque
         };
         keys.push(make(purpose, variant, params));
-        if shader_graph && instance.cast_shadows {
+        if (shader_graph || sided_pbr) && instance.cast_shadows {
             keys.push(make(Shadow, variant, params));
         }
     }
+}
+
+pub(super) fn classify(
+    capture_base: bool,
+    disable_sided_pbr: bool,
+    instance: &InstanceSnapshot,
+    snapshot: &crate::snapshot::RenderSnapshot,
+    resources: &crate::resources::FrameResources,
+    associations: &super::scene_asset_database::SceneAssetAssociations,
+) -> Vec<BucketKey> {
+    use BucketPurpose::*;
+    let material = &instance.material;
+    let shader_graph = material.shader != 0;
+    let sided_pbr = !disable_sided_pbr && instance.uses_sided_pbr();
+    let grouped_base = shader_graph || instance.sectioned || instance.transparent || sided_pbr;
+    let pipeline = associations
+        .material_pipeline_of
+        .get(&material.material_asset)
+        .copied();
+    let capture_only = capture_base && uses_capture_base(instance);
+    if !grouped_base && !capture_only && pipeline.is_none() {
+        return Vec::new();
+    }
+    let variant = if shader_graph {
+        let Some(&variant) = resources
+            .surface_variant_of
+            .get(&(material.shader, material.sg_statics_key))
+        else {
+            return Vec::new();
+        };
+        variant
+    } else if sided_pbr {
+        crate::resources::stock_pbr_variant(instance)
+    } else {
+        crate::resources::DEFAULT_PIPELINE_VARIANT
+    };
+    let mut keys = Vec::new();
+    base_keys(
+        &mut keys,
+        instance,
+        capture_only,
+        grouped_base,
+        variant,
+        sided_pbr,
+    );
     if let Some(index) = pipeline {
         for (pass_index, pass) in snapshot.material_pipelines[index].passes.iter().enumerate() {
             let Some(pass_variant) = associations
@@ -492,7 +543,14 @@ pub(super) fn classify(
                 } else {
                     MaterialGeometry
                 };
-            keys.push(make(purpose, pass_variant, pass.params_key));
+            keys.push(BucketKey {
+                purpose,
+                variant: pass_variant,
+                mesh: instance.mesh.0,
+                section: instance.section,
+                params: pass.params_key,
+                probe_base: false,
+            });
         }
     }
     keys
@@ -531,6 +589,7 @@ mod tests {
             mesh,
             section: u32::MAX,
             params,
+            probe_base: false,
         }
     }
 
@@ -561,6 +620,139 @@ mod tests {
             ));
         }
         keys
+    }
+
+    #[test]
+    fn stock_sided_memberships_split_actual_cull_and_only_rebuild_on_parity_change() {
+        use crate::resources::{stock_pbr_cull, stock_pbr_variant, WHOLE_MESH_SECTION};
+        use crate::shader_graph::SgCull::{Back, Front, Off};
+        let classify = |i: &InstanceSnapshot| {
+            let mut keys = Vec::new();
+            let sided = i.uses_sided_pbr();
+            base_keys(
+                &mut keys,
+                i,
+                false,
+                sided || i.sectioned || i.transparent,
+                stock_pbr_variant(i),
+                sided,
+            );
+            keys
+        };
+        let mut items = vec![item(1, 0), item(2, 0), item(3, 0), item(4, 0)];
+        for (i, cull) in items.iter_mut().zip([Back, Front, Off, Back]) {
+            i.material.cull = cull;
+            i.section = 0;
+        }
+        items[3].material.roughness = 0.11;
+        let mut cache = BucketMembership::default();
+        cache.sync(Default::default(), &items, Some(&batch(1, &[])), classify);
+        assert!(classify(&items[2]).is_empty()); // owns canonical camera + shadow only
+        assert_eq!(cache.groups().count(), 4); // shared Back with different parameters
+        for (key, members) in cache.groups() {
+            assert_eq!(key.section, WHOLE_MESH_SECTION);
+            assert!(matches!(
+                key.purpose,
+                BucketPurpose::Opaque | BucketPurpose::Shadow
+            ));
+            if stock_pbr_cull(key.variant) == Some(Back) {
+                assert_eq!(members.as_slice(), &[0, 3]);
+            } else {
+                assert_eq!(stock_pbr_cull(key.variant), Some(Front));
+                assert_eq!(members.as_slice(), &[1]);
+            }
+        }
+        items[0].model = glam::Mat4::from_translation(glam::Vec3::X);
+        let work = cache.sync(
+            Default::default(),
+            &items,
+            Some(&batch(2, &[(0, 1, InstanceChange::TRANSFORM)])),
+            classify,
+        );
+        assert_eq!((work.checked, work.changed_groups), (0, 0));
+        items[0].model = glam::Mat4::from_scale(glam::vec3(-1., 1., 1.));
+        let work = cache.sync(
+            Default::default(),
+            &items,
+            Some(&batch(3, &[(0, 1, InstanceChange::TRANSFORM)])),
+            classify,
+        );
+        assert_eq!(work.checked, 1);
+        assert_eq!(cache.groups().count(), 6);
+        assert_ne!(stock_pbr_variant(&items[0]), stock_pbr_variant(&items[3]));
+        assert_eq!(stock_pbr_cull(stock_pbr_variant(&items[0])), Some(Back));
+        items[0].model = glam::Mat4::from_scale(glam::vec3(0., 1., 1.));
+        assert_eq!(stock_pbr_cull(stock_pbr_variant(&items[0])), Some(Off));
+        assert_eq!(classify(&items[0]).len(), 2); // grouped even for a singular matrix
+        items[0].transparent = true;
+        assert!(!items[0].uses_sided_pbr());
+        let keys = classify(&items[0]);
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].purpose, BucketPurpose::Glass);
+    }
+
+    #[test]
+    fn stock_sphere_capture_membership_is_independent_of_camera_lod_and_cull() {
+        use crate::resources::{stock_pbr_cull, stock_pbr_variant};
+        use crate::shader_graph::SgCull::{Back, Front, Off};
+        let classify = |i: &InstanceSnapshot| {
+            let mut keys = Vec::new();
+            let sided = i.uses_sided_pbr();
+            base_keys(
+                &mut keys,
+                i,
+                uses_capture_base(i),
+                sided || i.sectioned,
+                stock_pbr_variant(i),
+                sided,
+            );
+            keys
+        };
+        let mut items = vec![
+            item(1, MeshId::SPHERE.0),
+            item(2, MeshId::SPHERE.0),
+            item(3, MeshId::SPHERE.0),
+            item(4, MeshId::SPHERE.0),
+        ];
+        for (i, cull) in items.iter_mut().zip([Back, Back, Front, Off]) {
+            i.material.cull = cull;
+        }
+        items[1].model = glam::Mat4::from_scale(glam::vec3(-1., 1., 1.));
+        items[2].sectioned = true;
+        items[2].section = 0;
+        let mut cache = BucketMembership::default();
+        cache.sync(Default::default(), &items, Some(&batch(1, &[])), classify);
+        let captures: Vec<_> = cache
+            .groups()
+            .filter(|(k, _)| k.purpose == BucketPurpose::CaptureBase)
+            .collect();
+        assert_eq!(captures.len(), 3);
+        assert!(captures
+            .iter()
+            .any(|(k, ids)| stock_pbr_cull(k.variant) == Some(Back) && ids.as_slice() == [0]));
+        assert!(captures
+            .iter()
+            .any(|(k, ids)| k.variant == stock_pbr_variant(&items[1]) && ids.as_slice() == [1]));
+        assert!(captures
+            .iter()
+            .any(|(k, ids)| stock_pbr_cull(k.variant) == Some(Off) && ids.as_slice() == [3]));
+        // Camera might select coarse LOD on these same spheres, or cull them
+        // altogether; neither invalidates the immutable probe-base list.
+        let camera = project(&cache, false, |_| false, |_| 1, Some(|id| id == 2));
+        assert_eq!(camera.opaque.len(), 1);
+        assert_eq!(camera.opaque[0].4, 1);
+        assert_eq!(camera.opaque[0].5.as_slice(), &[2]);
+        assert_eq!(
+            cache
+                .groups()
+                .filter(|(k, _)| k.purpose == BucketPurpose::CaptureBase)
+                .count(),
+            3
+        );
+        assert!(cache
+            .groups()
+            .filter(|(k, _)| k.purpose == BucketPurpose::Opaque && k.probe_base)
+            .all(|(_, ids)| ids.iter().all(|&id| id < 2)));
     }
 
     fn batch(revision: u64, events: &[(usize, u64, u8)]) -> InstanceChangeBatch {

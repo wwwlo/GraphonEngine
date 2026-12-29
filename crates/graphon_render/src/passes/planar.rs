@@ -83,7 +83,8 @@ pub fn run(ctx: &mut FrameContext) {
         let draws_a = ctx.resources.graph_draws();
         let draws_b = ctx.resources.forward_graph_draws();
         for gd in draws_a.iter().chain(draws_b.iter()) {
-            let default_section = gd.variant == crate::resources::DEFAULT_PIPELINE_VARIANT;
+            let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
+            let default_section = gd.pbr_cull().is_some();
             let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
             let sg_ok = variant
                 .map(|v| v.error.is_none() && v.planar.is_some())
@@ -93,12 +94,13 @@ pub fn run(ctx: &mut FrameContext) {
                     Some(p) => (&p.lit, &p.lit_skinned),
                     // Дефолтный секционный бакет и фолбэк битого/raw-варианта:
                     // дефолтный материал зеркала (паритет main-путей).
-                    None => (
-                        &ctx.resources.planar_lit_pipeline,
+                    None => ctx.resources.planar_lit_pipeline.draw_pair(
                         &ctx.resources.planar_lit_skinned_pipeline,
+                        gd,
+                        true,
+                        gpu.skin_buffer.is_some(),
                     ),
                 };
-            let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
             let tess = (gd.lod == 0)
                 .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
                 .flatten();

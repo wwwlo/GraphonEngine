@@ -421,6 +421,7 @@ fn create_material_from_surface(
     mat.sss_gain = sm.material.sss_gain;
     mat.ior = sm.material.ior;
     mat.glass_depth = sm.material.glass_depth;
+    mat.cull = sm.material.cull;
     mat.alpha_cutoff = sm.material.alpha_cutoff;
     mat.forward = sm.material.forward;
     mat.alpha_hashed = sm.material.alpha_hashed;
@@ -1045,6 +1046,11 @@ pub(crate) fn material_section(
                         }
                     });
                     ui.small("для шагов; пусто — наследовать по объекту/проекту");
+                    asset_dirty |= super::object::pbr_cull_row_ui(
+                        ui,
+                        !working.transparent && working.shader.is_none(),
+                        &mut working.cull,
+                    );
                     asset_dirty |= alpha_clip_rows_ui(ui, &mut working.alpha_cutoff);
                     asset_dirty |= super::object::render_path_rows_ui(
                         ui,
@@ -1075,6 +1081,11 @@ pub(crate) fn material_section(
                     if sm.transparent && glass_graph {
                         dirty |= drag_f32_dec(ui, "IOR", &mut sm.material.ior, 0.01);
                     }
+                    dirty |= super::object::pbr_cull_row_ui(
+                        ui,
+                        !sm.transparent && sm.material.shader == 0,
+                        &mut sm.material.cull,
+                    );
                     dirty |= alpha_clip_rows_ui(ui, &mut sm.material.alpha_cutoff);
                     dirty |= super::object::render_path_rows_ui(
                         ui,

@@ -474,6 +474,54 @@ mod material_pass_section_guard {
     }
 
     #[test]
+    fn pbr_culling_visible_in_docked_and_floating_material_inspectors() {
+        let uid = 0xF21E_0000_0000_C011;
+        for zoom in [1.0, 2.0] {
+            for docked in [true, false] {
+                for asset in [false, true] {
+                    let ctx = egui::Context::default();
+                    ctx.set_zoom_factor(zoom);
+                    let mut world = World::from_scene(&crate::scene::SceneData::demo());
+                    world.materials.insert(
+                        uid,
+                        crate::graphon_material::GraphonMaterial::new("pbr_guard"),
+                    );
+                    world
+                        .material_paths
+                        .insert(uid, "materials/pbr_guard.gmat".into());
+                    let sm = world.instances[0]
+                        .instance
+                        .surface_mats
+                        .get_mut(&0)
+                        .unwrap();
+                    sm.material.shader = 0;
+                    sm.transparent = false;
+                    sm.material_asset = if asset { uid } else { 0 };
+                    let mut session = crate::editor::test_session();
+                    session.details.open = true;
+                    session.details.docked = docked;
+                    session.selected_surface = Some(0);
+                    session.select_entity_slot(&world, EntitySlot::Object(0));
+                    if !docked {
+                        session.capture_float_rect(
+                            crate::editor::WIN_DETAILS,
+                            egui::Rect::from_min_size(
+                                egui::pos2(20.0, 20.0),
+                                egui::vec2(320.0, 1500.0),
+                            ),
+                        );
+                    }
+                    let _ = run_details(&ctx, &mut world, &mut session);
+                    let _ = run_details(&ctx, &mut world, &mut session);
+                    let texts = run_details(&ctx, &mut world, &mut session);
+                    assert_visible(&texts, "Отсечение граней");
+                    assert_visible(&texts, "Выключено");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn glass_depth_inspector_visible_inline_and_asset() {
         let uid = 0xF21E_0000_0000_0301;
         for zoom in [1.0, 2.0] {

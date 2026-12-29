@@ -994,6 +994,7 @@ impl Renderer {
                 .enumerate()
             {
                 if instance.material.shader != 0
+                    || (!self.sided_budget.disabled && instance.uses_sided_pbr())
                     || instance.sectioned
                     || !instance.material.base_pass
                 {
@@ -1320,7 +1321,11 @@ impl Renderer {
         // Окклюзия (Hi-Z): флаги readback'а — окклюдированные инстансы
         // просто не попадают в бакеты (не рисуются), но в снапшоте
         // остаются — флаги продолжают обновляться, без дребезга.
-        let occluded_ids: std::collections::HashSet<u64> = if occl_on && !two_phase {
+        let occluded_ids: std::collections::HashSet<u64> = if occl_on
+            && !two_phase
+            && !snapshot.planar.enabled
+            && self.resources.probe_capture_slot < 0
+        {
             snapshot
                 .occlusion_flags
                 .as_ref()
@@ -1442,6 +1447,7 @@ impl Renderer {
             |instance| {
                 bucket_membership::classify(
                     capture_base,
+                    self.sided_budget.disabled,
                     instance,
                     snapshot,
                     &self.resources,
@@ -1734,7 +1740,7 @@ impl Renderer {
                 // Содержимое страницы: (uid варианта, ключ значений) бакета.
                 // Секции с дефолтным PBR (41c) страницу не читают — слот
                 // остаётся нулевым, surface_variants по сентинелу не ищем.
-                let (page_src, generated_depth) = if *vi == resources::DEFAULT_PIPELINE_VARIANT {
+                let (page_src, generated_depth) = if resources::stock_pbr_cull(*vi).is_some() {
                     (None, true)
                 } else {
                     let uid = self.resources.surface_variants[*vi].uid;
@@ -1742,6 +1748,11 @@ impl Renderer {
                         .get(&(uid, *key))
                         .map_or((None, false), |&(page, generated)| (Some(page), generated))
                 };
+                let probe_base = !self.sided_budget.disabled
+                    && indices.first().is_some_and(|&index| {
+                        let i = &snapshot.instances[index as usize];
+                        i.uses_sided_pbr() && !i.sectioned
+                    });
                 let depth_faded = li != 1
                     && snapshot.has_fade
                     && self.graph_membership.excludes_depth_draw(
@@ -1755,6 +1766,7 @@ impl Renderer {
                             mesh: *mesh,
                             section: *section,
                             params: *key,
+                            probe_base,
                         },
                         generated_depth,
                     );
@@ -1796,6 +1808,7 @@ impl Renderer {
                     };
                     let gd = resources::GraphDraw {
                         depth_faded,
+                        probe_base,
                         variant: *vi,
                         mesh: *mesh,
                         byte_offset: resources::cull_graph_slot_bytes(
@@ -1970,6 +1983,7 @@ impl Renderer {
                     });
                     self.resources.graph_draws.push(resources::GraphDraw {
                         depth_faded: false,
+                        probe_base: false,
                         variant: vi,
                         mesh,
                         byte_offset,
@@ -2005,6 +2019,9 @@ impl Renderer {
             cluster_bytes(&phase_header),
         );
         if two_phase && slot != 0 {
+            self.draw_cones
+                .begin_frame(snapshot.scene_serial, mesh_count);
+            let cone_view = super::draw_cones::supports_view(&snapshot.camera);
             for late in [false, true] {
                 let mut records = vec![0u32; slot * resources::CULL_ARGS_STRIDE as usize];
                 for gd in self
@@ -2027,14 +2044,28 @@ impl Renderer {
                         late,
                         self.resources.instance_capacity,
                     ) + slot * resources::GRAPH_SLOT_ENTRIES;
+                    let meta = if !late {
+                        super::draw_cones::source_count_lod(source as u32, gd.count, gd.lod)
+                    } else if cone_view
+                        && gd.pbr_cull() == Some(crate::shader_graph::SgCull::Back)
+                        && !gd.pbr_mirrored()
+                        && !tess_n2.contains_key(&gd.mesh)
+                        && !self.resources.deformable_gpu.is_registered(MeshId(gd.mesh))
+                    {
+                        let asset = snapshot.meshes.asset(MeshId(gd.mesh));
+                        self.draw_cones
+                            .get(gd.mesh, asset, gd.lod, gd.first_index, gd.index_count)
+                    } else {
+                        [0; 2]
+                    };
                     records[at..at + 8].copy_from_slice(&[
                         gd.index_count,
                         0,
                         gd.first_index,
                         0,
                         0,
-                        source as u32,
-                        gd.count | (u32::from(gd.lod) << 24),
+                        meta[0],
+                        meta[1],
                         dest as u32,
                     ]);
                 }
@@ -2161,7 +2192,7 @@ impl Renderer {
                 (Some(_), l) => base_range((l as usize).saturating_sub(1)),
                 (None, l) => base_range(l as usize),
             };
-            let page_src: Option<&[f32]> = if *vi != resources::DEFAULT_PIPELINE_VARIANT {
+            let page_src: Option<&[f32]> = if resources::stock_pbr_cull(*vi).is_none() {
                 let uid = self.resources.surface_variants[*vi].uid;
                 page_of_entry.get(&(uid, *key)).map(|&(page, _)| page)
             } else {
@@ -2188,6 +2219,7 @@ impl Renderer {
                     .shadow_graph_draws
                     .push(resources::GraphDraw {
                         depth_faded: false,
+                        probe_base: false,
                         variant: *vi,
                         mesh: *mesh,
                         byte_offset: resources::cull_shadow_graph_slot_bytes(
@@ -2300,6 +2332,7 @@ impl Renderer {
                         .shadow_graph_draws
                         .push(resources::GraphDraw {
                             depth_faded: false,
+                            probe_base: false,
                             variant: vi,
                             mesh,
                             byte_offset,
@@ -2527,14 +2560,20 @@ impl Renderer {
                         late,
                         self.resources.instance_capacity,
                     ) + u64::from(camera_slot) * resources::GRAPH_SLOT_ENTRIES;
+                    // MaterialPass can deform the surface; never use a rest-pose cone.
+                    let meta = if late {
+                        [0; 2]
+                    } else {
+                        super::draw_cones::source_count_lod(source as u32, gd.count, gd.lod)
+                    };
                     records[at..at + 8].copy_from_slice(&[
                         gd.index_count,
                         0,
                         gd.first_index,
                         0,
                         0,
-                        source as u32,
-                        gd.count | (u32::from(gd.lod) << 24),
+                        meta[0],
+                        meta[1],
                         dest as u32,
                     ]);
                 }

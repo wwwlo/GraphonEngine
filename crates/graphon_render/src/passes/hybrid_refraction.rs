@@ -121,7 +121,7 @@ fn bind_material<'a>(
 ) {
     bind_graph_geometry(pass, f, d);
     let offset = f.camera_graph_offset(d.byte_offset, false);
-    if d.variant == resources::DEFAULT_PIPELINE_VARIANT {
+    if d.pbr_cull().is_some() {
         pass.set_bind_group(1, f.glass_group(), &[offset]);
     } else {
         pass.set_bind_group(1, f.glass_sg(), &[offset, d.params_offset]);
@@ -138,7 +138,7 @@ fn material<'a>(
     f: &'a FrameResources,
     d: &GraphDraw,
 ) -> &'a resources::hybrid_material::HybridMaterial {
-    if d.variant == resources::DEFAULT_PIPELINE_VARIANT {
+    if d.pbr_cull().is_some() {
         f.hybrid_default.as_ref()
     } else {
         f.surface_variant(d.variant).hybrid.as_ref()
@@ -147,7 +147,7 @@ fn material<'a>(
 }
 
 pub(super) fn is_refractive(f: &FrameResources, d: &GraphDraw) -> bool {
-    d.variant == resources::DEFAULT_PIPELINE_VARIANT || {
+    d.pbr_cull().is_some() || {
         let v = f.surface_variant(d.variant);
         v.error.is_some() || !v.glass_blended || v.glass_oit.is_none()
     }

@@ -66,7 +66,10 @@ pub fn run(ctx: &mut FrameContext) {
             // Non-sectioned PBR lives in viewport-culled GPU regions rather
             // than graph_draws. The capture list is camera-independent.
             if let Some(base) = &ctx.resources.probe_base {
-                for (mesh, indices) in &base.draws {
+                for (mesh, variant, indices) in &base.draws {
+                    let cull =
+                        crate::resources::stock_pbr_cull(*variant).expect("stock capture bucket");
+                    let reverse = !crate::resources::stock_pbr_mirrored(*variant);
                     let gpu = ctx.resources.mesh(*mesh);
                     let Some((first, count)) =
                         ctx.snapshot.meshes.asset(*mesh).lod_absolute_range(0)
@@ -74,10 +77,14 @@ pub fn run(ctx: &mut FrameContext) {
                         continue;
                     };
                     if let Some(skin) = &gpu.skin_buffer {
-                        pass.set_pipeline(&ctx.resources.planar_lit_skinned_pipeline);
+                        pass.set_pipeline(
+                            ctx.resources
+                                .planar_lit_skinned_pipeline
+                                .select(cull, reverse),
+                        );
                         pass.set_vertex_buffer(1, skin.slice(..));
                     } else {
-                        pass.set_pipeline(&ctx.resources.planar_lit_pipeline);
+                        pass.set_pipeline(ctx.resources.planar_lit_pipeline.select(cull, reverse));
                     }
                     pass.set_bind_group(2, &base.group, &[0]);
                     pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
@@ -90,17 +97,22 @@ pub fn run(ctx: &mut FrameContext) {
             let draws_a = ctx.resources.graph_draws();
             let draws_b = ctx.resources.forward_graph_draws();
             for gd in draws_a.iter().chain(draws_b.iter()) {
+                if gd.probe_base && ctx.resources.probe_base.is_some() {
+                    continue;
+                }
                 let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
-                let default_section = gd.variant == crate::resources::DEFAULT_PIPELINE_VARIANT;
+                let default_section = gd.pbr_cull().is_some();
                 let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
                 // An unsupported graph falls back to the default PBR capture pipeline.
                 let pipes = variant.and_then(|v| v.planar.as_ref());
                 let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
                     match pipes {
                         Some(p) => (&p.lit, &p.lit_skinned),
-                        None => (
-                            &ctx.resources.planar_lit_pipeline,
+                        None => ctx.resources.planar_lit_pipeline.draw_pair(
                             &ctx.resources.planar_lit_skinned_pipeline,
+                            gd,
+                            true,
+                            gpu.skin_buffer.is_some(),
                         ),
                     };
                 let tess = (gd.lod == 0)

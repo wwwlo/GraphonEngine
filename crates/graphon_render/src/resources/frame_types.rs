@@ -349,6 +349,8 @@ pub(crate) struct GraphDraw {
     /// All source members are guaranteed to discard in the engine depth-only
     /// shader, independent of LOD, coverage, or the camera visibility subset.
     pub depth_faded: bool,
+    /// A camera-independent LOD0 list draws this stock mesh into probes.
+    pub probe_base: bool,
     /// Индекс в surface_variants; [`DEFAULT_PIPELINE_VARIANT`] — секция с
     /// дефолтным PBR-пайплайном (41c).
     pub variant: usize,
@@ -375,6 +377,49 @@ pub(crate) struct GraphDraw {
 /// Секционный дро с дефолтным PBR-пайплайном (41c): не индекс
 /// surface_variants.
 pub(crate) const DEFAULT_PIPELINE_VARIANT: usize = usize::MAX;
+
+// These are PSO identifiers, not indices into the SG variant array. The
+// same key is used by the persistent camera and shadow memberships.
+pub(crate) fn stock_pbr_variant(i: &crate::snapshot::InstanceSnapshot) -> usize {
+    use crate::shader_graph::SgCull;
+    if !i.uses_sided_pbr() {
+        return DEFAULT_PIPELINE_VARIANT;
+    }
+    let determinant = glam::Mat3::from_mat4(i.model).determinant();
+    if !determinant.is_finite() || determinant == 0.0 {
+        return DEFAULT_PIPELINE_VARIANT;
+    }
+    let mode = match i.material.cull {
+        SgCull::Back => 1,
+        SgCull::Front => 2,
+        SgCull::Off => return DEFAULT_PIPELINE_VARIANT,
+    };
+    DEFAULT_PIPELINE_VARIANT - mode - 2 * usize::from(determinant < 0.0)
+}
+
+pub(crate) fn stock_pbr_cull(variant: usize) -> Option<crate::shader_graph::SgCull> {
+    use crate::shader_graph::SgCull;
+    match DEFAULT_PIPELINE_VARIANT - variant {
+        0 => Some(SgCull::Off),
+        1 | 3 => Some(SgCull::Back),
+        2 | 4 => Some(SgCull::Front),
+        _ => None,
+    }
+}
+
+pub(crate) fn stock_pbr_mirrored(variant: usize) -> bool {
+    matches!(DEFAULT_PIPELINE_VARIANT - variant, 3 | 4)
+}
+
+impl GraphDraw {
+    pub(crate) fn pbr_cull(&self) -> Option<crate::shader_graph::SgCull> {
+        stock_pbr_cull(self.variant)
+    }
+
+    pub(crate) fn pbr_mirrored(&self) -> bool {
+        stock_pbr_mirrored(self.variant)
+    }
+}
 /// Весь индексный буфер меша — обычный SG-бакет без секций.
 pub(crate) const WHOLE_MESH_SECTION: u32 = u32::MAX;
 
@@ -557,34 +602,34 @@ pub struct FrameResources {
     pub(crate) bgl_fade: BindGroupLayout,
     pub(crate) bgl_tessellate: BindGroupLayout,
 
-    pub shadow_pipeline: RenderPipeline,
-    pub gbuffer_pipeline: RenderPipeline,
+    pub shadow_pipeline: PbrCullPipeline,
+    pub gbuffer_pipeline: PbrCullPipeline,
     /// Скин-варианты (этап 13c): вторая vertex-запись + палитра joint-матриц.
-    pub shadow_skinned_pipeline: RenderPipeline,
-    pub gbuffer_skinned_pipeline: RenderPipeline,
+    pub shadow_skinned_pipeline: PbrCullPipeline,
+    pub gbuffer_skinned_pipeline: PbrCullPipeline,
     /// Z-prepass (depth_prepass): depth-only силуэт gbuffer (fs_prepass).
-    pub prepass_pipeline: RenderPipeline,
-    pub prepass_skinned_pipeline: RenderPipeline,
-    pub(crate) occlusion_prepass_pipeline: RenderPipeline,
-    pub(crate) occlusion_prepass_skinned_pipeline: RenderPipeline,
+    pub prepass_pipeline: PbrCullPipeline,
+    pub prepass_skinned_pipeline: PbrCullPipeline,
+    pub(crate) occlusion_prepass_pipeline: PbrCullPipeline,
+    pub(crate) occlusion_prepass_skinned_pipeline: PbrCullPipeline,
     /// Masked-заливка непрозрачного forward: depth/velocity/mask только.
-    pub gbuffer_fill_pipeline: RenderPipeline,
-    pub gbuffer_fill_skinned_pipeline: RenderPipeline,
+    pub gbuffer_fill_pipeline: PbrCullPipeline,
+    pub gbuffer_fill_skinned_pipeline: PbrCullPipeline,
     /// Forward-пасс (forward_lit): shading поверх gi_applied.
-    pub forward_lit_pipeline: RenderPipeline,
-    pub forward_lit_skinned_pipeline: RenderPipeline,
+    pub forward_lit_pipeline: PbrCullPipeline,
+    pub forward_lit_skinned_pipeline: PbrCullPipeline,
     /// Planar reflections (Этап 5): зеркальные пайплайны (cull флипнут).
-    pub planar_lit_pipeline: RenderPipeline,
-    pub planar_lit_skinned_pipeline: RenderPipeline,
+    pub planar_lit_pipeline: PbrCullPipeline,
+    pub planar_lit_skinned_pipeline: PbrCullPipeline,
     /// Material override (этап 34c): та же геометрия, атрибут в LightBuffer.
-    pub debug_override_pipeline: RenderPipeline,
-    pub debug_override_skinned_pipeline: RenderPipeline,
+    pub debug_override_pipeline: PbrCullPipeline,
+    pub debug_override_skinned_pipeline: PbrCullPipeline,
     /// Wireframe (этап 34d): LineList по edge-индексам, read-only глубина.
     pub debug_wireframe_pipeline: RenderPipeline,
     pub debug_wireframe_skinned_pipeline: RenderPipeline,
     /// Overdraw-хитмапы (этап 34e): аддитивный счёт слоёв в LightBuffer.
-    pub debug_overdraw_pipeline: RenderPipeline,
-    pub debug_overdraw_skinned_pipeline: RenderPipeline,
+    pub debug_overdraw_pipeline: PbrCullPipeline,
+    pub debug_overdraw_skinned_pipeline: PbrCullPipeline,
     /// Контур выделения (этап 3, Unity-стиль): заливка выделенных в маску.
     pub selection_mask_pipeline: RenderPipeline,
     /// Контур выделения: поиск края маски → оранжевая линия в fogged.
@@ -687,6 +732,8 @@ pub struct FrameResources {
     pub(crate) graph_early_pipeline: ComputePipeline,
     pub(crate) graph_final_pipeline: ComputePipeline,
     pub(crate) late_dispatch_buffer: Buffer,
+    pub(crate) frame_has_sided_pbr: bool,
+    pub(crate) frame_disable_sided_pbr: bool,
     pub(crate) frame_two_phase: bool,
     pub(crate) frame_history_hiz_scheduled: bool,
     /// Restart-only rollout flag. Leave the extra PSO unbuilt by default.
@@ -843,10 +890,10 @@ pub struct FrameResources {
     pub shadow_point_skinned_pipeline: RenderPipeline,
     /// Теневой SG-пайплайн дефолтного тела (чистый sg_shadow.wgsl):
     /// фолбэк бакетов вариантов без теневого модуля (семантика fs_shadow).
-    pub shadow_sg_default_pipeline: RenderPipeline,
-    pub shadow_sg_default_skinned_pipeline: RenderPipeline,
-    pub shadow_sg_default_point_pipeline: RenderPipeline,
-    pub shadow_sg_default_point_skinned_pipeline: RenderPipeline,
+    pub shadow_sg_default_pipeline: PbrCullPipeline,
+    pub shadow_sg_default_skinned_pipeline: PbrCullPipeline,
+    pub shadow_sg_default_point_pipeline: PbrCullPipeline,
+    pub shadow_sg_default_point_skinned_pipeline: PbrCullPipeline,
     /// Частицы: записи билбордов (112 Б) + storage-параметры систем + квад.
     pub particle_buffer: Buffer,
     pub(crate) particle_capacity: u64,
@@ -1382,37 +1429,37 @@ pub(crate) struct FrameShaders {
 
 /// Пайплайны кадра (см. `FrameResources::create_pipelines`).
 pub(crate) struct FramePipelines {
-    pub(crate) shadow_pipeline: RenderPipeline,
-    pub(crate) shadow_skinned_pipeline: RenderPipeline,
+    pub(crate) shadow_pipeline: PbrCullPipeline,
+    pub(crate) shadow_skinned_pipeline: PbrCullPipeline,
     pub(crate) shadow_point_pipeline: RenderPipeline,
     pub(crate) shadow_point_skinned_pipeline: RenderPipeline,
     /// Теневой SG-пайплайн дефолтного тела (чистый sg_shadow.wgsl):
     /// бакеты вариантов без своего теневого модуля (Glass/Post/raw/free/
     /// битый граф) рисуются им — семантика fs_shadow по CPU-слотам.
-    pub(crate) shadow_sg_default_pipeline: RenderPipeline,
-    pub(crate) shadow_sg_default_skinned_pipeline: RenderPipeline,
-    pub(crate) shadow_sg_default_point_pipeline: RenderPipeline,
-    pub(crate) shadow_sg_default_point_skinned_pipeline: RenderPipeline,
-    pub(crate) gbuffer_pipeline: RenderPipeline,
-    pub(crate) gbuffer_skinned_pipeline: RenderPipeline,
+    pub(crate) shadow_sg_default_pipeline: PbrCullPipeline,
+    pub(crate) shadow_sg_default_skinned_pipeline: PbrCullPipeline,
+    pub(crate) shadow_sg_default_point_pipeline: PbrCullPipeline,
+    pub(crate) shadow_sg_default_point_skinned_pipeline: PbrCullPipeline,
+    pub(crate) gbuffer_pipeline: PbrCullPipeline,
+    pub(crate) gbuffer_skinned_pipeline: PbrCullPipeline,
     /// Z-prepass (depth_prepass): depth-only силуэт gbuffer (fs_prepass).
-    pub(crate) prepass_pipeline: RenderPipeline,
-    pub(crate) prepass_skinned_pipeline: RenderPipeline,
-    pub(crate) occlusion_prepass_pipeline: RenderPipeline,
-    pub(crate) occlusion_prepass_skinned_pipeline: RenderPipeline,
-    pub(crate) gbuffer_fill_pipeline: RenderPipeline,
-    pub(crate) gbuffer_fill_skinned_pipeline: RenderPipeline,
-    pub(crate) forward_lit_pipeline: RenderPipeline,
-    pub(crate) forward_lit_skinned_pipeline: RenderPipeline,
+    pub(crate) prepass_pipeline: PbrCullPipeline,
+    pub(crate) prepass_skinned_pipeline: PbrCullPipeline,
+    pub(crate) occlusion_prepass_pipeline: PbrCullPipeline,
+    pub(crate) occlusion_prepass_skinned_pipeline: PbrCullPipeline,
+    pub(crate) gbuffer_fill_pipeline: PbrCullPipeline,
+    pub(crate) gbuffer_fill_skinned_pipeline: PbrCullPipeline,
+    pub(crate) forward_lit_pipeline: PbrCullPipeline,
+    pub(crate) forward_lit_skinned_pipeline: PbrCullPipeline,
     /// Planar reflections (Этап 5): зеркальные пайплайны (cull флипнут).
-    pub(crate) planar_lit_pipeline: RenderPipeline,
-    pub(crate) planar_lit_skinned_pipeline: RenderPipeline,
-    pub(crate) debug_override_pipeline: RenderPipeline,
-    pub(crate) debug_override_skinned_pipeline: RenderPipeline,
+    pub(crate) planar_lit_pipeline: PbrCullPipeline,
+    pub(crate) planar_lit_skinned_pipeline: PbrCullPipeline,
+    pub(crate) debug_override_pipeline: PbrCullPipeline,
+    pub(crate) debug_override_skinned_pipeline: PbrCullPipeline,
     pub(crate) debug_wireframe_pipeline: RenderPipeline,
     pub(crate) debug_wireframe_skinned_pipeline: RenderPipeline,
-    pub(crate) debug_overdraw_pipeline: RenderPipeline,
-    pub(crate) debug_overdraw_skinned_pipeline: RenderPipeline,
+    pub(crate) debug_overdraw_pipeline: PbrCullPipeline,
+    pub(crate) debug_overdraw_skinned_pipeline: PbrCullPipeline,
     pub(crate) selection_mask_pipeline: RenderPipeline,
     pub(crate) outline_edge_pipeline: RenderPipeline,
     pub(crate) grid_pipeline: RenderPipeline,

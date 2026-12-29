@@ -1494,6 +1494,7 @@ fn scene_material_of_snapshot(
         sss_gain: m.sss_gain,
         ior: trim_zero(m.ior),
         glass_depth: m.glass_depth,
+        cull: m.cull,
         texture: (m.texture != 0).then(|| world.textures.name_of(m.texture).to_string()),
         texture_normal: (m.texture_normal != 0)
             .then(|| world.textures_data.name_of(m.texture_normal).to_string()),
@@ -1585,6 +1586,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                         sss_gain: mm.sss_gain,
                         ior: trim_zero(mm.ior),
                         glass_depth: mm.glass_depth,
+                        cull: mm.cull,
                         texture: if mm.texture == 0 {
                             None
                         } else {
@@ -1670,6 +1672,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                 sss_gain: m.sss_gain,
                 ior: trim_zero(m.ior),
                 glass_depth: m.glass_depth,
+                cull: m.cull,
                 texture: if m.texture == 0 {
                     None
                 } else {
@@ -2190,6 +2193,7 @@ impl SceneMaterial {
             sss_gain: self.sss_gain,
             ior: self.ior,
             glass_depth: self.glass_depth,
+            cull: self.cull,
             texture: slot(self.texture.as_deref(), textures),
             texture_normal: slot(self.texture_normal.as_deref(), textures_data),
             texture_mr: slot(self.texture_mr.as_deref(), textures_data),

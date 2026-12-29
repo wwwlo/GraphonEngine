@@ -251,6 +251,7 @@ pub(crate) fn ges_material(m: &SceneMaterial, reg: Option<&AssetRegistry>) -> Ge
         sss_gain: m.sss_gain,
         ior: m.ior,
         glass_depth: m.glass_depth,
+        cull: m.cull,
         texture: m.texture.as_ref().map(|t| asset_ref(t, reg)),
         texture_normal: m.texture_normal.as_ref().map(|t| asset_ref(t, reg)),
         texture_mr: m.texture_mr.as_ref().map(|t| asset_ref(t, reg)),
@@ -279,6 +280,7 @@ pub(crate) fn scene_material(g: &GesMaterial, reg: &AssetRegistry) -> SceneMater
         sss_gain: g.sss_gain,
         ior: g.ior,
         glass_depth: g.glass_depth,
+        cull: g.cull,
         texture: g.texture.as_ref().map(|t| asset_key(reg, t)),
         texture_normal: g.texture_normal.as_ref().map(|t| asset_key(reg, t)),
         texture_mr: g.texture_mr.as_ref().map(|t| asset_key(reg, t)),
@@ -2605,6 +2607,39 @@ impl SceneData {
                 "material.ior" => {
                     if let Some(v) = as_f32(value) {
                         o.material.ior = v
+                    }
+                }
+                "material.cull" => {
+                    if let Ok(mode) = serde_yaml_ng::from_value(value.clone()) {
+                        o.material.cull = mode;
+                    }
+                }
+                p if p.starts_with("material.surface_cull.") => {
+                    let index = p
+                        .strip_prefix("material.surface_cull.")
+                        .and_then(|s| s.parse::<u32>().ok());
+                    let mode = serde_yaml_ng::from_value::<graphon_render::shader_graph::SgCull>(
+                        value.clone(),
+                    );
+                    if let (Some(index), Ok(cull)) = (index, mode) {
+                        if let Some(surface) = o.surfaces.iter_mut().find(|s| s.index == index) {
+                            if surface.material.material.is_none()
+                                && surface.material.shader.is_none()
+                            {
+                                surface.material.cull = cull;
+                            }
+                        } else if o.material.material.is_none() && o.material.shader.is_none() {
+                            // A template with no explicit slot inherits its base
+                            // material. Create the minimal override from that base.
+                            let mut material = o.material.clone();
+                            material.cull = cull;
+                            o.surfaces.push(SceneSurface {
+                                index,
+                                name: String::new(),
+                                material,
+                                params: Default::default(),
+                            });
+                        }
                     }
                 }
                 "material.glass_depth" => {

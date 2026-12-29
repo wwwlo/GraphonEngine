@@ -878,6 +878,7 @@ impl EditorSession {
                     DEFAULT_MAT_ALBEDO[2],
                 );
                 m.checker = true;
+                m.cull = new_primitive_cull(mesh);
                 m
             }
         };
@@ -886,7 +887,7 @@ impl EditorSession {
         // в инспекторе меняют все дефолтные объекты сразу.
         let default_asset = source_material
             .is_none()
-            .then(|| default_material_asset(world));
+            .then(|| default_material_asset(world, material.cull));
         // Поверхности (41b): материал каждой секции — полный слот SurfaceMat,
         // все значения хранятся в нём (и у одиночного примитива тоже —
         // inline-материал объекта остаётся сидировкой/фолбэком).
@@ -1579,28 +1580,55 @@ pub(crate) fn material_snapshot_of_info(
     material
 }
 
+fn new_primitive_cull(mesh: &str) -> graphon_render::shader_graph::SgCull {
+    use graphon_render::shader_graph::SgCull;
+    // Explicit allow-list of solid primitives with tested outward triangle winding.
+    // Unknown files, cloth, planes and legacy primitives must remain two-sided.
+    match mesh {
+        "cube" | "sphere" => SgCull::Back,
+        _ => SgCull::Off,
+    }
+}
+
 /// Альбедо дефолтного материала (серый, как demo-пол и примитив Blender).
 const DEFAULT_MAT_ALBEDO: [f32; 3] = [0.7, 0.7, 0.7];
 
 /// Ассет дефолтного материала примитивов: лениво создаёт
-/// assets/materials/Default.gmat (серый + шахматка, без шейдер-графа) с
-/// .meta и прогружает в мир. Все дефолтные объекты ссылаются на один ассет —
-/// правка в инспекторе видна на них всех. 0 — записать не удалось: спавн
+/// Default.gmat для двусторонних и DefaultClosed.gmat для проверенных закрытых
+/// примитивов. Старый общий ассет не перезаписывается. 0 — записать не удалось: спавн
 /// остаётся на inline-фолбэке (тот же вид).
-fn default_material_asset(world: &mut World) -> u64 {
+fn default_material_asset(world: &mut World, cull: graphon_render::shader_graph::SgCull) -> u64 {
+    // A project or mounted author may customize its shared default (.gsg, textures,
+    // tint, passes, etc.). Preserve that exact asset/UID, even on a closed mesh.
+    let shared = "materials/Default.gmat";
+    if let Some(uid) = world.material_asset_uid_of(shared) {
+        return uid;
+    }
+    if crate::gltf::resolve_asset_path(shared).is_file() {
+        return world.load_material_asset(shared).unwrap_or_else(|e| {
+            log::warn!("Default.gmat: загрузка: {e}");
+            0
+        });
+    }
+    let (filename, name) = if cull == graphon_render::shader_graph::SgCull::Back {
+        ("DefaultClosed.gmat", "Дефолт (закрытая поверхность)")
+    } else {
+        ("Default.gmat", "Дефолт")
+    };
     let file = std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
         .join("materials")
-        .join("Default.gmat");
+        .join(filename);
     if !file.is_file() {
         let gm = crate::graphon_material::GraphonMaterial {
             albedo: DEFAULT_MAT_ALBEDO,
             checker: true,
-            ..crate::graphon_material::GraphonMaterial::new("Дефолт")
+            cull,
+            ..crate::graphon_material::GraphonMaterial::new(name)
         };
         let body = match gm.to_gmat_string() {
             Ok(body) => body,
             Err(e) => {
-                log::warn!("Default.gmat: сериализация: {e}");
+                log::warn!("{filename}: сериализация: {e}");
                 return 0;
             }
         };
@@ -1608,12 +1636,12 @@ fn default_material_asset(world: &mut World) -> u64 {
             .and_then(|_| std::fs::write(&file, body))
             .is_err()
         {
-            log::warn!("Default.gmat: файл не записан");
+            log::warn!("{filename}: файл не записан");
             return 0;
         }
     }
     if crate::asset_ids::ensure_uid(&file, crate::asset_ids::MetaKind::Material).is_none() {
-        log::warn!("Default.gmat: .meta не записан");
+        log::warn!("{filename}: .meta не записан");
         return 0;
     }
     let rel = file
@@ -1628,7 +1656,7 @@ fn default_material_asset(world: &mut World) -> u64 {
     match world.load_material_asset(&rel) {
         Ok(loaded_uid) => loaded_uid,
         Err(e) => {
-            log::warn!("Default.gmat: загрузка: {e}");
+            log::warn!("{filename}: загрузка: {e}");
             0
         }
     }
@@ -1721,6 +1749,64 @@ mod tests {
     /// ScatterHost сажает меш с его материалом): факторы копируются,
     /// forward/hashed-альфа сохраняются; текстур нет — слои 0, библиотеки
     /// не растут.
+    #[test]
+    fn pbr_cull_preserves_custom_shared_default_material_uid_and_properties() {
+        use graphon_render::shader_graph::SgCull;
+        let mut world = demo();
+        let uid = 0xC011_ED;
+        let mut shared = crate::graphon_material::GraphonMaterial::new("Custom default");
+        shared.shader = Some(crate::scene::GesRef {
+            uid: 901,
+            path: "materials/custom.gsg".into(),
+        });
+        shared.texture_normal = Some(crate::scene::GesRef {
+            uid: 902,
+            path: "textures/custom.png".into(),
+        });
+        world
+            .material_paths
+            .retain(|_, p| p != "materials/Default.gmat");
+        world
+            .material_paths
+            .insert(uid, "materials/Default.gmat".into());
+        world.materials.insert(uid, shared.clone());
+        assert_eq!(super::default_material_asset(&mut world, SgCull::Back), uid);
+        assert_eq!(world.materials.get(&uid), Some(&shared));
+    }
+
+    #[test]
+    fn only_audited_new_primitives_get_a_one_sided_default() {
+        use graphon_render::{mesh, shader_graph::SgCull};
+        for (name, mesh) in [("cube", mesh::cube()), ("sphere", mesh::sphere(32, 16))] {
+            assert_eq!(super::new_primitive_cull(name), SgCull::Back);
+            let mut faces = 0;
+            for tri in mesh.indices.chunks_exact(3) {
+                let position = |i: u32| {
+                    let v = mesh.vertices[i as usize];
+                    glam::Vec3::new(v[0], v[1], v[2])
+                };
+                let (a, b, c) = (position(tri[0]), position(tri[1]), position(tri[2]));
+                let n = (b - a).cross(c - a);
+                if n.length_squared() <= 1e-12 {
+                    continue;
+                } // sphere poles
+                assert!(n.dot(a + b + c) > 0.0, "{name}: inward face {tri:?}");
+                faces += 1;
+            }
+            assert!(faces >= 12);
+        }
+        for name in [
+            "plane",
+            "cylinder",
+            "cone",
+            "torus",
+            "file:test.gem",
+            "unknown",
+        ] {
+            assert_eq!(super::new_primitive_cull(name), SgCull::Off);
+        }
+    }
+
     #[test]
     fn material_snapshot_of_info_maps_source_factors() {
         let mut world = demo();

@@ -109,4 +109,38 @@ pub fn run(ctx: &mut FrameContext) {
             }
         }
     }
+    // Sectioned and one-sided stock draws live outside canonical mesh regions.
+    // Count their surviving rasterized triangles too, without a second scene walk.
+    if ctx.snapshot.debug_view == DebugView::OverdrawOpaque {
+        let mut bindings = super::mesh_bindings::MeshBindings::default();
+        for gd in ctx
+            .resources
+            .graph_draws()
+            .iter()
+            .chain(ctx.resources.forward_graph_draws())
+        {
+            if gd.pbr_cull().is_none() {
+                continue; // Authored graphs can displace/clip; no stock approximation here.
+            }
+            let mesh = crate::mesh::MeshId(gd.mesh);
+            let gpu = ctx.resources.mesh(mesh);
+            let tess = (gd.lod == 0)
+                .then(|| ctx.resources.tess_state(mesh))
+                .flatten();
+            let pipeline = if gpu.skin_buffer.is_some() {
+                skinned_pipeline
+            } else {
+                opaque_pipeline
+            };
+            pass.set_pipeline(pipeline.for_draw(gd, false));
+            bindings.bind(&mut pass, gpu, tess);
+            let (geometry, _) = ctx.resources.geometry(0, 0);
+            pass.set_bind_group(
+                1,
+                geometry,
+                &[ctx.resources.camera_graph_offset(gd.byte_offset, false)],
+            );
+            ctx.resources.draw_camera_graph(&mut pass, gd, false);
+        }
+    }
 }

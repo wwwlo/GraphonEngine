@@ -1246,6 +1246,8 @@ impl FrameResources {
                 usage: BufferUsages::INDIRECT | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            frame_has_sided_pbr: false,
+            frame_disable_sided_pbr: false,
             frame_two_phase: false,
             frame_history_hiz_scheduled: false,
             forward_exact_depth_enabled: RuntimeKey::ForwardExactDepth.enabled(),
@@ -2047,7 +2049,11 @@ impl FrameResources {
         let mesh_forward_shader = shader(
             device,
             "mesh_forward.wgsl",
-            include_str!("../../../../shaders/mesh_forward.wgsl"),
+            concat!(
+                include_str!("../../../../shaders/mesh_forward.wgsl"),
+                "\n",
+                include_str!("../../../../shaders/pbr_capture.wgsl")
+            ),
         );
         let shadow_shader = shader(
             device,

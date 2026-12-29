@@ -64,6 +64,9 @@ pub struct CameraSnapshot {
 /// PBR-материал инстанса (фаза 1 — упрощённо, без карты).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialSnapshot {
+    /// Stock opaque raster culling. Shader graphs own their render state;
+    /// transparent stock materials retain their two-sided optical contract.
+    pub cull: crate::shader_graph::SgCull,
     pub albedo: Vec3,
     pub roughness: f32,
     pub metalness: f32,
@@ -142,6 +145,7 @@ pub struct MaterialSnapshot {
 impl Default for MaterialSnapshot {
     fn default() -> Self {
         MaterialSnapshot {
+            cull: crate::shader_graph::SgCull::Off,
             albedo: Vec3::ONE,
             roughness: 1.0,
             metalness: 0.0,
@@ -220,6 +224,16 @@ pub struct InstanceSnapshot {
     /// перебор по весу), 1 — Off (пробы выключены на объекте),
     /// 2+n — Simple (только слот n активного списка кадра).
     pub refl_probe: u8,
+}
+
+impl InstanceSnapshot {
+    /// Explicit depth/color/shadow routing, independent of model winding.
+    /// Even singular models remain grouped, with a conservative Off PSO.
+    pub(crate) fn uses_sided_pbr(&self) -> bool {
+        self.material.shader == 0
+            && self.material.cull != crate::shader_graph::SgCull::Off
+            && !self.transparent
+    }
 }
 
 /// Deferred-декаль: проецируется вдоль локальной Y на геометрию (пятно).
@@ -1803,6 +1817,16 @@ impl FoliageSnapshot {
             .ptr_eq(&Arc::downgrade(&instances.0))
             .then_some(())
             .and(self.procedural_scatter.as_deref())
+    }
+
+    pub(crate) fn scatter_revision(
+        &self,
+        instances: &InstanceSnapshots,
+    ) -> Option<std::sync::Weak<crate::procedural_scatter::ScatterScene>> {
+        self.source
+            .ptr_eq(&Arc::downgrade(&instances.0))
+            .then(|| self.procedural_scatter.as_ref().map(Arc::downgrade))
+            .flatten()
     }
 
     /// Only extraction-owned snapshots carry authoritative dirty metadata.

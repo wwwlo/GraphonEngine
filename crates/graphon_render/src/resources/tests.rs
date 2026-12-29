@@ -1450,6 +1450,7 @@ fn forward_pending_vis_scan() {
     fn draw(variant: usize) -> GraphDraw {
         GraphDraw {
             depth_faded: false,
+            probe_base: false,
             variant,
             mesh: 0,
             byte_offset: 0,
@@ -1529,6 +1530,7 @@ fn planar_pending_vis_scan() {
     fn draw(variant: usize) -> GraphDraw {
         GraphDraw {
             depth_faded: false,
+            probe_base: false,
             variant,
             mesh: 0,
             byte_offset: 0,

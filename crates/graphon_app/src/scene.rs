@@ -3488,6 +3488,7 @@ nodes:
                     sss_gain: 1.0,
                     ior: 1.5,
                     glass_depth: true,
+                    cull: Default::default(),
                     texture: None,
                     texture_normal: None,
                     texture_mr: None,
@@ -4198,6 +4199,7 @@ color_over_lifetime:
                     sss_gain: 1.0,
                     ior: 1.5,
                     glass_depth: true,
+                    cull: Default::default(),
                     texture: None,
                     texture_normal: None,
                     texture_mr: None,
@@ -4834,6 +4836,93 @@ mod ui_doc_tests {
         ] {
             assert!(!text.contains(key), "дефолт {key:?} не пишется:\n{text}");
         }
+    }
+
+    #[test]
+    fn pbr_cull_prefab_surface_patch_preserves_inherited_material_and_reverts() {
+        use graphon_render::shader_graph::SgCull;
+        let mut template = SceneData::demo();
+        let base = &mut template.objects[0];
+        base.material.cull = SgCull::Off;
+        base.material.albedo = [0.2, 0.4, 0.6];
+        base.surfaces = vec![SceneSurface {
+            index: 1,
+            name: "Custom slot".into(),
+            material: SceneMaterial {
+                roughness: 0.25,
+                ..base.material.clone()
+            },
+            params: BTreeMap::new(),
+        }];
+        let id = base.id;
+        let mut changed = template.clone();
+        let obj = &mut changed.objects[0];
+        // Explicit existing slot and a material inherited from the base mesh.
+        obj.surfaces[0].material.cull = SgCull::Front;
+        obj.surfaces.push(SceneSurface {
+            index: 0,
+            name: String::new(),
+            material: SceneMaterial {
+                cull: SgCull::Back,
+                ..obj.material.clone()
+            },
+            params: BTreeMap::new(),
+        });
+        let diffs = diff_object(&template.objects[0], obj);
+        assert!(diffs
+            .iter()
+            .any(|(path, _)| path == "material.surface_cull.0"));
+        assert!(diffs
+            .iter()
+            .any(|(path, _)| path == "material.surface_cull.1"));
+        let mut patches = Vec::new();
+        upsert_set_patches(&mut patches, id, diffs);
+        let wire = serde_yaml_ng::to_string(&patches).unwrap();
+        let patches: Vec<GesPatch> = serde_yaml_ng::from_str(&wire).unwrap();
+        let mut patched = template.clone();
+        patched.apply_patches(&patches, &AssetRegistry::empty());
+        let target = &patched.objects[0];
+        assert_eq!(target.material.cull, SgCull::Off);
+        let slot0 = target.surfaces.iter().find(|s| s.index == 0).unwrap();
+        let slot1 = target.surfaces.iter().find(|s| s.index == 1).unwrap();
+        assert_eq!(slot0.material.albedo, template.objects[0].material.albedo);
+        assert_eq!(slot0.material.cull, SgCull::Back);
+        assert_eq!(slot1.material.roughness, 0.25);
+        assert_eq!(slot1.material.cull, SgCull::Front);
+        // Incoming template edits do not get replaced by the cull patch.
+        let mut updated = template.clone();
+        updated.objects[0].material.albedo = [0.9, 0.8, 0.7];
+        updated.objects[0].surfaces[0].material.roughness = 0.75;
+        updated.apply_patches(&patches, &AssetRegistry::empty());
+        let target = &updated.objects[0];
+        assert_eq!(
+            target
+                .surfaces
+                .iter()
+                .find(|s| s.index == 0)
+                .unwrap()
+                .material
+                .albedo,
+            [0.9, 0.8, 0.7]
+        );
+        assert_eq!(
+            target
+                .surfaces
+                .iter()
+                .find(|s| s.index == 1)
+                .unwrap()
+                .material
+                .roughness,
+            0.75
+        );
+        // Removing the user edits removes both typed patches.
+        let mut patches = patches;
+        upsert_set_patches(
+            &mut patches,
+            id,
+            diff_object(&template.objects[0], &template.objects[0]),
+        );
+        assert!(patches.is_empty());
     }
 
     /// Prefab patch переносит footsteps-данные атомарно, включая снятие рига.

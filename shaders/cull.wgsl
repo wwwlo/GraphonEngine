@@ -483,6 +483,34 @@ fn cs_cull_late(@builtin(global_invocation_id) gid: vec3u) {
     );
 }
 
+// Called by the shipping early and final camera compaction passes.
+// max dot(n,eye) < min dot(n,p) proves all geometric front planes face away.
+// Compare in object space: the min plane is not a distance to the bounding center.
+fn range_cone_hidden(token: u32, h: f32, model: mat4x4f, normal: mat4x4f,
+                     camera: vec3f, ortho: bool) -> bool {
+    let axis_id = token & 7u;
+    if ((token & 0xffff0000u) != 0xc0ad0000u || axis_id > 5u) { return false; }
+    let a = model[0].xyz; let b = model[1].xyz; let c = model[2].xyz;
+    let scales = vec3f(length(a), length(b), length(c));
+    let lo = min(scales.x, min(scales.y, scales.z));
+    let hi = max(scales.x, max(scales.y, scales.z));
+    // Positive, approximately uniform, nonsingular rigid transforms only.
+    if (!(lo > 0.0001 && hi < 10000.0 && hi < 1.001 * lo &&
+          dot(cross(a,b),c) > 0.999 * scales.x * scales.y * scales.z)) { return false; }
+    let world = select(camera - model[3].xyz, camera, ortho);
+    let eye = vec3f(dot(normal[0].xyz,world), dot(normal[1].xyz,world), dot(normal[2].xyz,world));
+    var axis = vec3f(0.0);
+    axis[axis_id >> 1u] = select(1.0, -1.0, (axis_id & 1u) != 0u);
+    let cos_theta = f32((token >> 3u) & 4095u) / 4095.0;
+    let parallel = dot(axis, eye);
+    let upper = max(parallel, parallel*cos_theta) +
+        length(eye - parallel*axis)*sqrt(max(0.0,1.0-cos_theta*cos_theta));
+    let plane = select(h, 0.0, ortho);
+    let uncertainty = (1.0 + length(eye) + abs(plane))*1e-5 +
+        select((length(camera) + length(model[3].xyz)) / lo * 1e-6, 0.0, ortho);
+    return upper + uncertainty < plane;
+}
+
  // One invocation per material bucket. Stable compaction preserves the
  // order of transparent instances. Only camera lists are written.
 fn compact_graph(slot: u32, final_pass: bool) {
@@ -497,6 +525,16 @@ fn compact_graph(slot: u32, final_pass: bool) {
     let required_lod = packed >> 24u;
     let dest = atomicLoad(&cull[at + 7u]);
     let late_dest = atomicLoad(&cull[late_at + 7u]);
+    // Late words 5..6 are padding for indexed indirect. Early count/source are untouched.
+    let cone_token = atomicLoad(&cull[late_at + 5u]);
+    var cone_plane = 0.0;
+    var cone_camera = vec3f(0.0);
+    var cone_ortho = false;
+    if (cone_token != 0u) {
+        cone_plane = bitcast<f32>(atomicLoad(&cull[late_at + 6u]));
+        cone_ortho = abs((frame.view_proj * frame.inv_view[2]).w) < 1e-6;
+        cone_camera = select(frame.inv_view[3].xyz, frame.inv_view[2].xyz, cone_ortho);
+    }
     var count = 0u;
     var late_count = 0u;
     for (var j = 0u; j < n; j += 1u) {
@@ -506,6 +544,10 @@ fn compact_graph(slot: u32, final_pass: bool) {
         }
         let state = atomicLoad(&cull[phase + PHASE_HEADER + 2u * cap + i]);
         if (state == EARLY_VISIBLE || (final_pass && state == LATE_VISIBLE)) {
+            if (cone_token != 0u && range_cone_hidden(cone_token, cone_plane,
+                instances[i].model, instances[i].normal_mat, cone_camera, cone_ortho)) {
+                continue;
+            }
             atomicStore(&cull[dest + count], i);
             count += 1u;
         }

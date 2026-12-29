@@ -1023,6 +1023,11 @@ pub(crate) fn material_body_ui(
     {
         dirty |= crate::editor::inspector::drag_f32_dec(ui, "IOR", &mut mat.ior, 0.01);
     }
+    dirty |= crate::editor::inspector::pbr_cull_row_ui(
+        ui,
+        !mat.transparent && !has_shader,
+        &mut mat.cull,
+    );
     dirty |= crate::editor::inspector::alpha_clip_rows_ui(ui, &mut mat.alpha_cutoff);
     dirty |= crate::editor::inspector::render_path_rows_ui(
         ui,

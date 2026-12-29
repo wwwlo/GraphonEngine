@@ -11,10 +11,10 @@ use wgpu::{BindGroup, Buffer, BufferDescriptor, BufferUsages, Device};
 
 pub(crate) struct Batches {
     ids: Buffer,
-    sources: Vec<(u32, Arc<Vec<u32>>)>,
+    sources: Vec<(u32, usize, Arc<Vec<u32>>)>,
     backing: [Buffer; 3],
     pub group: BindGroup,
-    pub draws: Vec<(MeshId, Range<u32>)>,
+    pub draws: Vec<(MeshId, usize, Range<u32>)>,
 }
 
 pub(super) fn prepare(
@@ -40,25 +40,29 @@ pub(super) fn prepare(
     ];
     let same = r.probe_base.as_ref().is_some_and(|b| {
         b.backing == backing
-            && candidates().map(|(k, ids)| (k.mesh, Arc::as_ptr(ids))).eq(b
-                .sources
-                .iter()
-                .map(|(mesh, ids)| (*mesh, Arc::as_ptr(ids))))
+            && candidates()
+                .map(|(k, ids)| (k.mesh, k.variant, Arc::as_ptr(ids)))
+                .eq(b
+                    .sources
+                    .iter()
+                    .map(|(mesh, variant, ids)| (*mesh, *variant, Arc::as_ptr(ids))))
     });
     if same {
         return;
     }
-    let sources: Vec<_> = candidates().map(|(k, ids)| (k.mesh, ids.clone())).collect();
+    let sources: Vec<_> = candidates()
+        .map(|(k, ids)| (k.mesh, k.variant, ids.clone()))
+        .collect();
     if sources.is_empty() {
         r.probe_base = None;
         return;
     }
     let mut packed = Vec::new();
     let mut draws = Vec::with_capacity(sources.len());
-    for (mesh, members) in &sources {
+    for (mesh, variant, members) in &sources {
         let start = packed.len() as u32;
         packed.extend_from_slice(members);
-        draws.push((MeshId(*mesh), start..packed.len() as u32));
+        draws.push((MeshId(*mesh), *variant, start..packed.len() as u32));
     }
     let size = r.instances_buffer.size() / INSTANCE_RECORD_SIZE * 4;
     let ids = r

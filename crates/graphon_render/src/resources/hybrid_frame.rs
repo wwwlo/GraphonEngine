@@ -1,6 +1,6 @@
 //! Selection and lifetime of the main camera's GPU per-pixel transparency state.
 use super::hybrid_kbuffer::{HybridDraw, HybridKBuffer, DEFAULT_BUDGET, K, MAX_K};
-use super::{FrameResources, GraphDraw, DEFAULT_PIPELINE_VARIANT};
+use super::{FrameResources, GraphDraw};
 use crate::snapshot::TransparencyMode;
 use std::collections::BTreeMap;
 use wgpu::*;
@@ -110,7 +110,7 @@ impl FrameResources {
         let mut total = 0u64;
         for d in &self.glass_graph_draws {
             let id = crate::mesh::MeshId(d.mesh);
-            let material = if d.variant == DEFAULT_PIPELINE_VARIANT {
+            let material = if d.pbr_cull().is_some() {
                 self.hybrid_default.as_ref()
             } else {
                 self.surface_variants
@@ -181,7 +181,7 @@ impl FrameResources {
         }
         // Never reinterpret raw WGSL or substitute a different material.
         let supported = self.glass_graph_draws.iter().all(|gd| {
-            if gd.variant == DEFAULT_PIPELINE_VARIANT {
+            if gd.pbr_cull().is_some() {
                 self.hybrid_default.is_some()
             } else {
                 self.surface_variants
@@ -527,6 +527,7 @@ mod primitive_key_tests {
     fn draw(slot: u32, lod: u8, triangles: u32) -> GraphDraw {
         GraphDraw {
             depth_faded: false,
+            probe_base: false,
             variant: 0,
             mesh: 7,
             byte_offset: slot,

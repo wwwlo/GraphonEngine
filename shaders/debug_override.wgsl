@@ -100,7 +100,7 @@ struct OverrideOut {
 fn fs_override(in: OverrideVertex, @builtin(front_facing) ff: bool) -> OverrideOut {
     let mode = i32(frame.params.y + 0.5);
     var color = vec3f(0.0);
-    let geom_n = select(-in.normal, in.normal, ff);
+    let geom_n = select(-in.normal, in.normal, select(ff, PBR_SURVIVING_FACE == 1u, PBR_SURVIVING_FACE != 0u));
     if (mode == 27) {
         // normal_world: мировые нормали (0.5n + 0.5).
         color = normalize(in.normal) * 0.5 + vec3f(0.5);
@@ -228,3 +228,6 @@ fn fs_override(in: OverrideVertex, @builtin(front_facing) ff: bool) -> OverrideO
 fn fs_overdraw(in: OverrideVertex) -> @location(0) vec4f {
     return vec4f(1.0 / 32.0, 0.0, 0.0, 0.0);
 }
+
+// Default uses the original two-sided normal; one-sided stock PSOs know the surviving face.
+override PBR_SURVIVING_FACE: u32 = 0u;

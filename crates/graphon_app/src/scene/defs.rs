@@ -591,6 +591,8 @@ pub struct SceneMaterial {
     pub sss_gain: f32,
     pub ior: f32,
     pub glass_depth: bool,
+    /// Raster face selection for stock PBR. Shader Graph uses its own render state.
+    pub cull: graphon_render::shader_graph::SgCull,
     /// Ключ альбедо-текстуры в библиотеке ("assets/textures/x.png");
     /// None — без текстуры.
     pub texture: Option<String>,
@@ -648,6 +650,7 @@ impl Default for SceneMaterial {
             sss_gain: 1.0,
             ior: 1.5,
             glass_depth: true,
+            cull: Default::default(),
             texture: None,
             texture_normal: None,
             texture_mr: None,
@@ -2850,6 +2853,9 @@ pub struct GesMaterial {
     pub ior: f32,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub glass_depth: bool,
+    /// Raster face selection for stock PBR. Shader Graph uses its own render state.
+    #[serde(default, skip_serializing_if = "crate::graphon_material::is_cull_off")]
+    pub cull: graphon_render::shader_graph::SgCull,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<GesRef>,
     /// Карты материала (44b): нормали / металл-шероховатость (G=rough,
@@ -3669,6 +3675,7 @@ impl Default for GesMaterial {
             sss_gain: 1.0,
             ior: 1.5,
             glass_depth: true,
+            cull: Default::default(),
             texture: None,
             texture_normal: None,
             texture_mr: None,

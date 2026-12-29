@@ -22,6 +22,7 @@ fn camera_lod_changes_invalidate_only_affected_instance_records() {
         bounds_inflate: 0.0,
         tess_stage2: false,
         camera_rejected: false,
+        disable_sided_pbr: false,
     };
     let cached = [
         record(0, false),
@@ -75,6 +76,45 @@ mod pt_scene_tests {
     use crate::debug_view::DebugView;
     use crate::snapshot::{CameraSnapshot, InstanceSnapshot, MaterialSnapshot, RenderSnapshot};
     use glam::{Mat4, Vec3};
+
+    #[test]
+    fn stock_pbr_capacity_fallback_restores_canonical_routes_then_recovers() {
+        use crate::resources::{PbrSlotPopulationCache, ShadowCasterCountsCache, MAX_GRAPH_DRAWS};
+        let mut scene = snap_with_cube(Mat4::IDENTITY);
+        scene.instances[0].material.cull = crate::shader_graph::SgCull::Back;
+        scene.instances[0].sectioned = false;
+        scene.instances[0].section = u32::MAX;
+        let mut budget = crate::stage::pbr_budget::SidedBudget::default();
+        budget.update(&scene);
+        assert!(budget.has_sided && !budget.disabled);
+        let mut glass = scene.instances[0].clone();
+        glass.transparent = true;
+        glass.cast_shadows = false;
+        for id in 0..MAX_GRAPH_DRAWS {
+            glass.object_id = 100 + id as u64;
+            scene.instances.push(glass.clone());
+        }
+        budget.update(&scene);
+        assert!(budget.disabled);
+        let mesh_count = scene.meshes.len();
+        let section_base = (0..=mesh_count as u32).collect::<Vec<_>>();
+        let mut pbr = PbrSlotPopulationCache::default();
+        let mut shadow = ShadowCasterCountsCache::default();
+        for fallback in [false, true] {
+            pbr.disable_sided_pbr = fallback;
+            shadow.disable_sided_pbr = fallback;
+            pbr.update(&scene.instances, mesh_count, None);
+            let stock = scene.instances[0].mesh.0 as usize;
+            assert_eq!(pbr.counts()[stock], u32::from(fallback));
+            assert_eq!(
+                shadow.update(&scene.instances, &section_base, None)[stock],
+                u32::from(fallback)
+            );
+        }
+        scene.instances.truncate(1);
+        budget.update(&scene);
+        assert!(budget.has_sided && !budget.disabled);
+    }
 
     fn snap_with_cube(model: Mat4) -> RenderSnapshot {
         snap_with(
@@ -2149,6 +2189,24 @@ mod tests_41c {
             write_instance_record(&i, &library, 0, false, false, 0.0, false, &mut record);
             record
         };
+        for cull in [
+            crate::shader_graph::SgCull::Back,
+            crate::shader_graph::SgCull::Front,
+        ] {
+            for sectioned in [false, true] {
+                let mut i = inst(0, sectioned);
+                i.material.cull = cull;
+                let mut record = build(i.clone());
+                assert_eq!((read_params2_z(&record), read_params5_w(&record)), (1., 1.));
+                crate::stage::use_legacy_pbr_routing(&i, &mut record);
+                assert_eq!(
+                    (read_params2_z(&record), read_params5_w(&record)),
+                    (u32::from(sectioned) as f32, 0.)
+                );
+                let template = crate::procedural_scatter::pack_object_template(&i, &library);
+                assert_eq!(template.as_slice(), record);
+            }
+        }
         assert_eq!(read_params2_z(&build(inst(0, false))), 0.0);
         assert_eq!(read_params2_z(&build(inst(7, false))), 1.0);
         assert_eq!(read_params2_z(&build(inst(0, true))), 1.0);
@@ -2395,6 +2453,7 @@ mod tests_41c {
                 bounds_inflate: (i % 3) as f32 * 0.1,
                 tess_stage2: i % 6 == 0,
                 camera_rejected: false,
+                disable_sided_pbr: false,
             })
             .collect();
         let record_floats = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;

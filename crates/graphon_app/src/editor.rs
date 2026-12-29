@@ -2593,6 +2593,7 @@ mod tests {
                 sss_gain: 1.0,
                 ior: 1.5,
                 glass_depth: true,
+                cull: Default::default(),
                 texture: None,
                 texture_normal: None,
                 texture_mr: None,
@@ -3436,6 +3437,30 @@ mod tests {
         session.undo(&mut world);
         let x = decompose_trs(world.instances[0].instance.transform).0;
         assert!((x.x - x0.x).abs() < 1e-4, "undo вернул исходное");
+    }
+
+    #[test]
+    fn pbr_cull_multiselect_does_not_copy_anchor_face_culling() {
+        use graphon_render::shader_graph::SgCull;
+        let mut world = World::from_scene(&SceneData::demo());
+        world.instances[0].instance.material.cull = SgCull::Back;
+        world.instances[1].instance.material.cull = SgCull::Off;
+        let slots = [EntitySlot::Object(0), EntitySlot::Object(1)];
+        let mut material = world.instances[0].instance.material;
+        material.roughness = 0.25;
+        let common = MultiCommon {
+            material: Some(material),
+            ..Default::default()
+        };
+        let edits = multi_edits_of(&world, &slots, &MultiTransform::default(), &common);
+        assert_eq!(edits.len(), 2);
+        for ((_, _, after), mode) in edits.iter().zip([SgCull::Back, SgCull::Off]) {
+            let EntityValue::Object(o) = after else {
+                panic!("expected mesh");
+            };
+            assert_eq!(o.instance.material.cull, mode);
+            assert_eq!(o.instance.material.roughness, 0.25);
+        }
     }
 
     /// Общие поля однотипного мультиселекта (PM5): материал пишется во все

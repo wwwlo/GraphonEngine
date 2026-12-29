@@ -1337,12 +1337,49 @@ pub(crate) fn glass_depth_row_ui(ui: &mut egui::Ui, transparent: bool, enabled: 
         .changed()
 }
 
+/// Stock opaque raster passes only. SG and MaterialPass own independent render states;
+/// transparent stock materials still need both sides of their refracting surface.
+pub(crate) fn pbr_cull_row_ui(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    cull: &mut graphon_render::shader_graph::SgCull,
+) -> bool {
+    if !enabled {
+        return false;
+    }
+    use graphon_render::shader_graph::SgCull::{Back, Front, Off};
+    let label = |c| match c {
+        Off => "Выключено",
+        Back => "Задние",
+        Front => "Передние",
+    };
+    let before = *cull;
+    ui.horizontal(|ui| {
+        ui.label("Отсечение граней").on_hover_text(
+            "Задние: для закрытых мешей. Выключено: обе стороны, в том числе у листвы и ткани.",
+        );
+        egui::ComboBox::from_id_salt("pbr_face_cull")
+            .selected_text(label(*cull))
+            .show_ui(ui, |ui| {
+                for mode in [Off, Back, Front] {
+                    ui.selectable_value(cull, mode, label(mode));
+                }
+            });
+    });
+    before != *cull
+}
+
 pub(crate) fn gmat_surface_options_ui(
     ui: &mut egui::Ui,
     m: &mut crate::graphon_material::GraphonMaterial,
 ) -> bool {
     let mut dirty = surface_type_row_ui(ui, &mut m.transparent);
     dirty |= glass_depth_row_ui(ui, m.transparent, &mut m.glass_depth);
+    let has_shader = m
+        .shader
+        .as_ref()
+        .is_some_and(|s| s.uid != 0 || !s.path.is_empty());
+    dirty |= pbr_cull_row_ui(ui, !m.transparent && !has_shader, &mut m.cull);
     dirty |= alpha_clip_rows_ui(ui, &mut m.alpha_cutoff);
     dirty |= render_path_rows_ui(
         ui,

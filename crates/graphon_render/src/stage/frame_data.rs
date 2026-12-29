@@ -1709,6 +1709,7 @@ pub(crate) struct InstanceRecordInput {
     /// Main-camera-only conservative grass/scatter rejection; this must
     /// never affect shadow, reflection, GI or physics visibility.
     pub camera_rejected: bool,
+    pub disable_sided_pbr: bool,
 }
 
 /// Camera-dependent LOD transitions are the only reason to rewrite an
@@ -1762,6 +1763,9 @@ pub(crate) fn write_instance_records(
         // Object.params5.x is >0 for moving instances. Reserve -1 for
         // main-camera cluster rejection without expanding the 336B ABI.
         // Shadow and offscreen passes never consult this flag.
+        if input.disable_sided_pbr {
+            use_legacy_pbr_routing(instance, record);
+        }
         if input.camera_rejected {
             const PARAMS5_X: usize = 3 * 16 + 7 * 4;
             record[PARAMS5_X] = -1.0;
@@ -1832,12 +1836,24 @@ pub(crate) fn write_instance_records_incremental(
             input.tess_stage2,
             record,
         );
+        if input.disable_sided_pbr {
+            use_legacy_pbr_routing(instance, record);
+        }
         if input.camera_rejected {
             const PARAMS5_X: usize = 3 * 16 + 7 * 4;
             record[PARAMS5_X] = -1.0;
         }
     }
     repacked
+}
+
+/// A capacity fallback (or a GPU-generated tile) has no dedicated stock draw slot.
+/// Restore its original canonical camera and shadow classification, keeping SG intact.
+pub(crate) fn use_legacy_pbr_routing(instance: &InstanceSnapshot, record: &mut [f32]) {
+    if instance.uses_sided_pbr() {
+        record[58] = u32::from(instance.sectioned || !instance.material.base_pass) as f32;
+        record[79] = 0.0;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1904,7 +1920,11 @@ pub(crate) fn write_instance_record(
     push!(&[
         instance.material.transmission * instance.material.sss_gain,
         instance.material.ior,
-        if instance.material.shader != 0 || instance.sectioned || !instance.material.base_pass {
+        if instance.material.shader != 0
+            || instance.sectioned
+            || instance.uses_sided_pbr()
+            || !instance.material.base_pass
+        {
             1.0
         } else {
             0.0
@@ -1974,7 +1994,7 @@ pub(crate) fn write_instance_record(
         } else {
             0.0
         },
-        if instance.material.shader != 0 {
+        if instance.material.shader != 0 || instance.uses_sided_pbr() {
             1.0
         } else {
             0.0

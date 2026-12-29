@@ -232,7 +232,10 @@ pub(crate) fn multi_edits_of(
         };
         match (&mut after, common) {
             (EntityValue::Object(a), c) if matches!(slot, EntitySlot::Object(_)) => {
-                if let Some(m) = c.material {
+                if let Some(mut m) = c.material {
+                    // Legacy multiselect edits the root material, not actual slots.
+                    // Never propagate face-culling state from the anchor implicitly.
+                    m.cull = a.instance.material.cull;
                     a.instance.material = m;
                 }
                 if let Some(tr) = c.transparent {

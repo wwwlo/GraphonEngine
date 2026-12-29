@@ -1116,6 +1116,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             sss_gain: mat.sss_gain,
             ior: mat.ior,
             glass_depth: mat.glass_depth,
+            cull: mat.cull,
             texture_layer,
             texture_normal_layer,
             texture_mr_layer,
@@ -1551,45 +1552,44 @@ impl World {
                         } else {
                             None
                         };
-                        let (page, missing, key, storage_rows) = if let Some(layout) =
-                            storage_layout
-                        {
-                            let (rows, missing, key) = match layout
-                                .pack_values_with_texture_identities(
+                        let (page, missing, key, storage_rows) =
+                            if let Some(layout) = storage_layout {
+                                let (rows, missing, key) = match layout
+                                    .pack_values_with_texture_identities(
+                                        &baked,
+                                        &dynamic,
+                                        &mut resolve,
+                                        &mut identity,
+                                    ) {
+                                    Ok(packed) => packed,
+                                    Err(error) => {
+                                        log::error!(
+                                            "Shader Graph {uid} GPU parameter packing: {error}"
+                                        );
+                                        continue;
+                                    }
+                                };
+                                // The RT interpreter and other legacy consumers still read
+                                // SG8. Preserve its pre-merge truncated page verbatim even
+                                // while carrying the complete opt-in storage block.
+                                let (page, _, _) =
+                                graphon_render::shader_graph::params_page_with_texture_identities(
                                     &baked,
-                                    &dynamic,
                                     &mut resolve,
+                                    &dynamic,
                                     &mut identity,
-                                ) {
-                                Ok(packed) => packed,
-                                Err(error) => {
-                                    log::error!(
-                                        "Shader Graph {uid} GPU parameter packing: {error}"
-                                    );
-                                    continue;
-                                }
+                                );
+                                (page, missing, key, Some(std::sync::Arc::from(rows)))
+                            } else {
+                                let (page, missing, key) =
+                                graphon_render::shader_graph::params_page_with_texture_identities(
+                                    &baked,
+                                    &mut resolve,
+                                    &dynamic,
+                                    &mut identity,
+                                );
+                                (page, missing, key, None)
                             };
-                            // The RT interpreter and other legacy consumers still read
-                            // SG8. Preserve its pre-merge truncated page verbatim even
-                            // while carrying the complete opt-in storage block.
-                            let (page, _, _) =
-                                graphon_render::shader_graph::params_page_with_texture_identities(
-                                    &baked,
-                                    &mut resolve,
-                                    &dynamic,
-                                    &mut identity,
-                                );
-                            (page, missing, key, Some(std::sync::Arc::from(rows)))
-                        } else {
-                            let (page, missing, key) =
-                                graphon_render::shader_graph::params_page_with_texture_identities(
-                                    &baked,
-                                    &mut resolve,
-                                    &dynamic,
-                                    &mut identity,
-                                );
-                            (page, missing, key, None)
-                        };
                         cache.insert((uid, oh), (key, page, statics_key, storage_rows.clone()));
                         (page, missing, key, storage_rows)
                     }
@@ -2442,7 +2442,10 @@ mod sg16_tests {
                 &BTreeMap::new(),
                 &mut |_, _, _| None,
             );
-            assert_eq!(first[0].params_page, page, "RT and raster share the SG8 page");
+            assert_eq!(
+                first[0].params_page, page,
+                "RT and raster share the SG8 page"
+            );
             let second = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
             assert_eq!(first[0].params_key, second[0].params_key);
 
@@ -2468,7 +2471,10 @@ mod sg16_tests {
                 let changed_block = changed[0].params_storage_rows.as_ref().unwrap();
                 assert_eq!(changed_block.len(), count);
                 assert_eq!(changed_block[last][0], 123.25);
-                assert_eq!(changed[0].params_page, page, "row beyond SG8 must not alter SG8");
+                assert_eq!(
+                    changed[0].params_page, page,
+                    "row beyond SG8 must not alter SG8"
+                );
             }
             assert_ne!(changed[0].params_key, first[0].params_key);
         }
@@ -2533,7 +2539,8 @@ mod sg16_tests {
                     .pop()
                     .unwrap();
                 let at = texture_slot * 4;
-                let uv_at = (graphon_render::shader_graph::SG_TEX_TRANSFORM_BASE + texture_slot) * 4;
+                let uv_at =
+                    (graphon_render::shader_graph::SG_TEX_TRANSFORM_BASE + texture_slot) * 4;
                 let row: [f32; 4] = frame.params_page[at..at + 4].try_into().unwrap();
                 let uv: [f32; 4] = frame.params_page[uv_at..uv_at + 4].try_into().unwrap();
                 if size > MAX_SG_PARAMS {

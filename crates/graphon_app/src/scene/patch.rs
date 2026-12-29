@@ -86,6 +86,32 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Valu
     if tm.ior != cm.ior {
         d.push(("material.ior".to_string(), v_f32(cm.ior)));
     }
+    if tm.cull != cm.cull {
+        d.push((
+            "material.cull".to_owned(),
+            serde_yaml_ng::to_value(cm.cull).expect("serializable face cull enum"),
+        ));
+    }
+    // Inline surface materials are independent of the mesh's base material.
+    // Patch just this field; do not capture texture/SG/asset values inherited
+    // from the prefab, or hide future updates to its other material fields.
+    for surface in &c.surfaces {
+        let old = t
+            .surfaces
+            .iter()
+            .find(|s| s.index == surface.index)
+            .map_or(tm, |s| &s.material);
+        if surface.material.material.is_none()
+            && surface.material.shader.is_none()
+            && old.cull != surface.material.cull
+        {
+            d.push((
+                format!("material.surface_cull.{}", surface.index),
+                serde_yaml_ng::to_value(surface.material.cull)
+                    .expect("serializable face cull enum"),
+            ));
+        }
+    }
     if tm.glass_depth != cm.glass_depth {
         d.push(("material.glass_depth".to_string(), v_bool(cm.glass_depth)));
     }

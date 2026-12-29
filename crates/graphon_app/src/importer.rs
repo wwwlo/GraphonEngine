@@ -1282,43 +1282,86 @@ mod tests {
         });
     }
 
-    /// Дефолтный примитив (серый + шахматка): связан с лениво созданным
-    /// ассетом Default.gmat (Unity Default-Material / UE BasicShapeMaterial);
-    /// второй спавн — тот же ассет, мир прогрузил его по пути.
+    /// Новые круговые/закрытые примитивы получают отдельный односторонний
+    /// DefaultClosed.gmat; открытый plane сохраняет двусторонний Default.gmat.
+    /// Ассеты создаются лениво, повторный спавн переиспользует UID.
     #[test]
     fn primitive_spawn_links_default_material() {
+        use graphon_render::shader_graph::SgCull;
         // Свой тег песочницы: тег «spawn» занят соседним тестом — TempAssets
         // при создании вытирает общий корень (гонка параллельных тестов).
         let t = TempAssets::new("spawn_def", "spawnable.gltf", HIER_GLT.as_bytes());
         with_cwd(&t.0, || {
             let mut world = crate::world::World::new();
             let mut session = crate::editor::test_session();
+            let closed = "assets/materials/DefaultClosed.gmat";
+            let open = "assets/materials/Default.gmat";
+            let read = |path| {
+                let body = std::fs::read_to_string(path).unwrap();
+                crate::graphon_material::GraphonMaterial::from_gmat_str(&body).unwrap()
+            };
+            assert!(!Path::new(closed).exists() && !Path::new(open).exists());
+
             session.spawn_mesh_at(&mut world, (100.0, 100.0), (200, 200), "cube");
             assert_eq!(world.instances.len(), 1, "добавлен один объект");
             let inst = world.instances.last().unwrap();
             let uid = inst.instance.material_asset;
-            assert_ne!(uid, 0, "объектный слот связан с Default.gmat");
+            assert_ne!(uid, 0, "объектный слот связан с DefaultClosed.gmat");
             let sm = &inst.instance.surface_mats[&0];
             assert_eq!(sm.material_asset, uid, "поверхность 0 на том же ассете");
             assert!(
                 sm.material.checker,
                 "inline-фолбэк помечен шахматкой (метка untextured)"
             );
+            assert_eq!(sm.material.cull, SgCull::Back);
             assert!(
-                Path::new("assets/materials/Default.gmat").is_file(),
+                Path::new(closed).is_file(),
                 ".gmat создан лениво при спавне"
             );
+            assert!(!Path::new(open).exists(), "открытый дефолт пока не нужен");
+            assert_eq!(read(closed).cull, SgCull::Back);
             assert_eq!(
-                world.material_asset_uid_of("assets/materials/Default.gmat"),
+                world.material_asset_uid_of(closed),
                 Some(uid),
                 "мир прогрузил ассет (инспектор покажет имя)"
             );
-            session.spawn_mesh_at(&mut world, (100.0, 100.0), (200, 200), "sphere");
             assert_eq!(
-                world.instances.last().unwrap().instance.material_asset,
-                uid,
-                "второй спавн — тот же ассет"
+                world.resolve_material_asset(uid).unwrap().cull,
+                SgCull::Back
             );
+            let initial_closed_bytes = std::fs::read(closed).unwrap();
+
+            session.spawn_mesh_at(&mut world, (100.0, 100.0), (200, 200), "sphere");
+            assert_eq!(world.instances.len(), 2);
+            let sphere = &world.instances.last().unwrap().instance;
+            assert_eq!(
+                sphere.material_asset, uid,
+                "второй закрытый спавн — тот же ассет"
+            );
+            assert_eq!(sphere.surface_mats[&0].material_asset, uid);
+            assert_eq!(sphere.surface_mats[&0].material.cull, SgCull::Back);
+
+            session.spawn_mesh_at(&mut world, (100.0, 100.0), (200, 200), "plane");
+            assert_eq!(world.instances.len(), 3);
+            let plane = &world.instances.last().unwrap().instance;
+            let open_uid = plane.material_asset;
+            assert_ne!(open_uid, 0);
+            assert_ne!(
+                open_uid, uid,
+                "открытый меш получает отдельный двусторонний ассет"
+            );
+            assert_eq!(plane.surface_mats[&0].material_asset, open_uid);
+            assert_eq!(plane.surface_mats[&0].material.cull, SgCull::Off);
+            assert!(plane.surface_mats[&0].material.checker);
+            assert!(Path::new(open).is_file());
+            assert_eq!(world.material_asset_uid_of(open), Some(open_uid));
+            assert_eq!(read(open).cull, SgCull::Off);
+            assert_eq!(
+                world.resolve_material_asset(open_uid).unwrap().cull,
+                SgCull::Off
+            );
+            assert_eq!(std::fs::read(closed).unwrap(), initial_closed_bytes);
+            assert_eq!(world.material_asset_uid_of(closed), Some(uid));
         });
     }
 

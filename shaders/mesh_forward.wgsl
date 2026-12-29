@@ -184,7 +184,7 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
     let object = instances[in.obj];
     // Двусторонность — как в mesh.wgsl (UE Two Sided Foliage): бэкфейс
     // разворачивает нормаль к зрителю.
-    let geom_n = select(-in.normal, in.normal, ff);
+    let geom_n = select(-in.normal, in.normal, select(ff, PBR_SURVIVING_FACE == 1u, PBR_SURVIVING_FACE != 0u));
     let sg_frame = surface_tangent_frame(geom_n, in.normal, in.tangent, in.world, in.uv);
     // Материал — дефолтное тело mesh.wgsl (%SG_BEGIN%/%SG_END% оставлены
     // маркерами для forward-класса шейдер-графов). Отличия эпилога: shading
@@ -298,3 +298,6 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
     result += deferred_ambient_lighting(in.world, n, v, sg_albedo, metal, rough, f0, ao);
     return vec4f(result, 1.0);
 }
+
+// Default uses the original two-sided normal; one-sided stock PSOs know the surviving face.
+override PBR_SURVIVING_FACE: u32 = 0u;

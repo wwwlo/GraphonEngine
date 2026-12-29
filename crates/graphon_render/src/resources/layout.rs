@@ -426,7 +426,11 @@ pub(crate) fn shadow_caster_counts(
 ) -> Vec<u32> {
     let mut counts = vec![0u32; section_base.last().copied().unwrap_or(0) as usize];
     for inst in instances {
-        if !inst.cast_shadows || !inst.material.base_pass || inst.material.shader != 0 {
+        if !inst.cast_shadows
+            || !inst.material.base_pass
+            || inst.material.shader != 0
+            || inst.uses_sided_pbr()
+        {
             continue;
         }
         let mesh = inst.mesh.0 as usize;
@@ -456,6 +460,7 @@ pub(crate) fn shadow_caster_counts(
 /// conservative full rebuild rather than risking out-of-bounds GPU writes.
 #[derive(Default)]
 pub(crate) struct ShadowCasterCountsCache {
+    pub(crate) disable_sided_pbr: bool,
     revision: u64,
     section_base: Vec<u32>,
     object_ids: Vec<u64>,
@@ -464,8 +469,16 @@ pub(crate) struct ShadowCasterCountsCache {
 }
 
 impl ShadowCasterCountsCache {
-    fn slot(instance: &crate::snapshot::InstanceSnapshot, section_base: &[u32]) -> Option<usize> {
-        if !instance.cast_shadows || !instance.material.base_pass || instance.material.shader != 0 {
+    fn slot(
+        &self,
+        instance: &crate::snapshot::InstanceSnapshot,
+        section_base: &[u32],
+    ) -> Option<usize> {
+        if !instance.cast_shadows
+            || !instance.material.base_pass
+            || instance.material.shader != 0
+            || (!self.disable_sided_pbr && instance.uses_sided_pbr())
+        {
             return None;
         }
         let mesh = instance.mesh.0 as usize;
@@ -493,7 +506,7 @@ impl ShadowCasterCountsCache {
         self.object_ids.reserve(instances.len());
         self.object_slots.reserve(instances.len());
         for instance in instances {
-            let slot = Self::slot(instance, section_base);
+            let slot = self.slot(instance, section_base);
             if let Some(slot) = slot {
                 self.counts[slot] = self.counts[slot]
                     .checked_add(1)
@@ -545,7 +558,7 @@ impl ShadowCasterCountsCache {
                 continue;
             }
             let old = self.object_slots[index];
-            let new = Self::slot(instance, section_base);
+            let new = self.slot(instance, section_base);
             if old != new {
                 if let Some(slot) = old {
                     self.counts[slot] = self.counts[slot]
@@ -572,6 +585,7 @@ impl ShadowCasterCountsCache {
 /// extraction supplies a consecutive instance change journal.
 #[derive(Default)]
 pub(crate) struct PbrSlotPopulationCache {
+    pub(crate) disable_sided_pbr: bool,
     revision: u64,
     mesh_count: usize,
     ids: Vec<u64>,
@@ -582,15 +596,21 @@ pub(crate) struct PbrSlotPopulationCache {
 }
 
 impl PbrSlotPopulationCache {
-    fn canonical(instance: &crate::snapshot::InstanceSnapshot) -> bool {
+    fn canonical(&self, instance: &crate::snapshot::InstanceSnapshot) -> bool {
         instance.material.shader == 0
+            && (self.disable_sided_pbr || !instance.uses_sided_pbr())
             && !instance.sectioned
             && !instance.transparent
             && instance.material.base_pass
     }
 
-    fn slot(instance: &crate::snapshot::InstanceSnapshot, mesh_count: usize) -> Option<usize> {
+    fn slot(
+        &self,
+        instance: &crate::snapshot::InstanceSnapshot,
+        mesh_count: usize,
+    ) -> Option<usize> {
         if instance.material.shader != 0
+            || (!self.disable_sided_pbr && instance.uses_sided_pbr())
             || instance.sectioned
             || !instance.material.base_pass
             || instance.mesh.0 as usize >= mesh_count
@@ -621,8 +641,8 @@ impl PbrSlotPopulationCache {
         self.counts.resize(mesh_count.saturating_mul(3), 0);
         self.noncanonical = 0;
         for instance in instances {
-            let slot = Self::slot(instance, mesh_count);
-            let canonical = Self::canonical(instance);
+            let slot = self.slot(instance, mesh_count);
+            let canonical = self.canonical(instance);
             if let Some(slot) = slot {
                 self.counts[slot] = self.counts[slot]
                     .checked_add(1)
@@ -673,7 +693,7 @@ impl PbrSlotPopulationCache {
                 continue;
             }
             let old = self.slots[index];
-            let new = Self::slot(instance, mesh_count);
+            let new = self.slot(instance, mesh_count);
             if old != new {
                 if let Some(slot) = old {
                     self.counts[slot] = self.counts[slot]
@@ -686,7 +706,7 @@ impl PbrSlotPopulationCache {
                         .expect("canonical PBR list capacity overflow");
                 }
             }
-            let canonical = Self::canonical(instance);
+            let canonical = self.canonical(instance);
             if canonical != self.canonical[index] {
                 if canonical {
                     self.noncanonical -= 1;

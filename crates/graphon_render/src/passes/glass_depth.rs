@@ -47,7 +47,7 @@ pub fn run(ctx: &mut FrameContext) {
             continue;
         }
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
-        let default_material = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
+        let default_material = gd.pbr_cull().is_some();
         let variant = (!default_material).then(|| ctx.resources.surface_variant(gd.variant));
         let pipeline = match variant {
             Some(v) => v

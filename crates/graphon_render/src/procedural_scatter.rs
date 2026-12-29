@@ -1315,6 +1315,8 @@ pub fn pack_object_template(
 ) -> ScatterTemplate {
     let mut record = [0.0f32; (SCATTER_RECORD_BYTES / 4) as usize];
     crate::stage::write_instance_record(instance, meshes, 0, false, false, 0.0, false, &mut record);
+    // GPU-only scatter is kept double-sided; it has no authored Object membership.
+    crate::stage::use_legacy_pbr_routing(instance, &mut record);
     record
 }
 

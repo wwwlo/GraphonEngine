@@ -525,6 +525,9 @@ pub struct GraphonMaterial {
     pub ior: f32,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub glass_depth: bool,
+    /// Raster face selection for stock PBR. Shader Graph uses its own render state.
+    #[serde(default, skip_serializing_if = "crate::graphon_material::is_cull_off")]
+    pub cull: graphon_render::shader_graph::SgCull,
     /// Прозрачный материал (alpha blend → forward-ветка).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transparent: bool,
@@ -573,6 +576,10 @@ pub struct GraphonMaterial {
     /// Дополнительные проходы материала (порядок = порядок внутри phase).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub passes: Vec<GraphonMaterialPass>,
+}
+
+pub(crate) fn is_cull_off(value: &graphon_render::shader_graph::SgCull) -> bool {
+    *value == graphon_render::shader_graph::SgCull::Off
 }
 
 fn default_white3() -> [f32; 3] {
@@ -632,6 +639,7 @@ impl Default for GraphonMaterial {
             sss_gain: 1.0,
             ior: 1.5,
             glass_depth: true,
+            cull: Default::default(),
             transparent: false,
             alpha_cutoff: 0.0,
             forward: false,
@@ -805,6 +813,33 @@ impl DecalMaterial {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pbr_cull_roundtrips_material_and_inline_legacy_defaults() {
+        use crate::scene::GesMaterial;
+        use graphon_render::shader_graph::SgCull;
+        let mut asset = GraphonMaterial::from_gmat_str("version: 1").unwrap();
+        let mut inline: GesMaterial = serde_yaml_ng::from_str("{}").unwrap();
+        assert_eq!((asset.cull, inline.cull), (SgCull::Off, SgCull::Off));
+        assert!(!asset.to_gmat_string().unwrap().contains("cull:"));
+        assert!(!serde_yaml_ng::to_string(&inline).unwrap().contains("cull:"));
+        for mode in [SgCull::Back, SgCull::Front] {
+            asset.cull = mode;
+            inline.cull = mode;
+            assert_eq!(
+                GraphonMaterial::from_gmat_str(&asset.to_gmat_string().unwrap())
+                    .unwrap()
+                    .cull,
+                mode
+            );
+            assert_eq!(
+                serde_yaml_ng::from_str::<GesMaterial>(&serde_yaml_ng::to_string(&inline).unwrap())
+                    .unwrap()
+                    .cull,
+                mode
+            );
+        }
+    }
+
     #[test]
     fn glass_depth_material_roundtrip() {
         let mut material = super::GraphonMaterial::default();

@@ -285,7 +285,7 @@ fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
     // бэкфейс разворачивает нормаль к зрителю и шейдится как лицевая
     // (UE Two Sided Foliage). Тангент не флипается — базис остаётся
     // ортогональным, битангент пересчитывается через cross.
-    let geom_n = select(-in.normal, in.normal, ff);
+    let geom_n = select(-in.normal, in.normal, select(ff, PBR_SURVIVING_FACE == 1u, PBR_SURVIVING_FACE != 0u));
     let sg_frame = surface_tangent_frame(geom_n, in.normal, in.tangent, in.world, in.uv);
     // Шейдер-граф (этап SG1): кодогенератор shader_graph.rs заменяет блок
     // между маркерами %SG_BEGIN%/%SG_END% сгенерированным телом графа,
@@ -433,3 +433,6 @@ fn fs_prepass(in: VsOutGBuffer) {
     }
     alpha_cut(object, alpha, in.world);
 }
+
+// Default uses the original two-sided normal; one-sided stock PSOs know the surviving face.
+override PBR_SURVIVING_FACE: u32 = 0u;
