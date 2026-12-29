@@ -621,6 +621,7 @@ impl SceneData {
             shadows: ShadowSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             atmosphere: Default::default(),
+            weather: Default::default(),
             time_of_day: Default::default(),
             probe_volumes: Vec::new(),
             reflection_probes: Vec::new(),

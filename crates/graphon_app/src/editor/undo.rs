@@ -122,6 +122,11 @@ pub(crate) enum Command {
         after: FogControls,
         gesture: Option<u64>,
     },
+    Weather {
+        owner: super::scenes::SceneHandle,
+        before: crate::world::weather::WeatherSettings,
+        after: crate::world::weather::WeatherSettings,
+    },
     TimeOfDay {
         owner: super::scenes::SceneHandle,
         before: Box<crate::world::time_of_day::TimeOfDaySettings>,
@@ -656,6 +661,7 @@ fn any_post_owner(cmd: &Command, test: &impl Fn(super::scenes::SceneHandle) -> b
         | Command::PostOrder { owner, .. }
         | Command::AdvancedPost { owner, .. }
         | Command::FogControls { owner, .. }
+        | Command::Weather { owner, .. }
         | Command::TimeOfDay { owner, .. } => test(*owner),
         Command::Batch { cmds } => cmds.iter().any(|c| any_post_owner(c, test)),
         _ => false,
@@ -1298,6 +1304,9 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ..
         } => {
             (if undo { before } else { after }).apply(world);
+        }
+        Command::Weather { before, after, .. } => {
+            world.set_weather_settings(if undo { before } else { after })
         }
         Command::TimeOfDay {
             ref before,
@@ -2261,6 +2270,18 @@ impl EditorSession {
             ||Command::FogControls{owner,before:before.clone(),after:after.clone(),gesture},
         );
     }
+    pub(crate) fn push_weather(
+        &mut self,
+        before: crate::world::weather::WeatherSettings,
+        after: crate::world::weather::WeatherSettings,
+    ) {
+        self.push(Command::Weather {
+            owner: self.active_scene(),
+            before,
+            after,
+        });
+    }
+
     pub(crate) fn push_time_of_day(
         &mut self,
         before: crate::world::time_of_day::TimeOfDaySettings,
@@ -3758,6 +3779,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         DecalDelete { .. } => "Удаление декали".into(),
         Batch { cmds } => format!("Пачка правок ({} команд)", cmds.len()),
         FogControls { .. } => "Настройки тумана".into(),
+        Weather { .. } => "Динамическая погода".into(),
         TimeOfDay { .. } => "Время суток и астрономия".into(),
         SkyMode { .. } => "Источник неба".into(),
         CloudThicknessMap { .. } => "Карта толщины облаков".into(),

@@ -184,6 +184,7 @@ mod time_of_day_clock_world;
 pub(crate) mod ui;
 mod vehicle_resources;
 mod view_filter;
+pub mod weather;
 
 pub(crate) use assets::*;
 pub(crate) use camera::*;
@@ -1956,6 +1957,10 @@ pub struct World {
     pub scene_version: u64,
     pub lights: Vec<PointLight>,
     pub time_of_day: time_of_day::TimeOfDaySettings,
+    pub weather: crate::world::weather::WeatherSettings,
+    pub weather_runtime: weather::WeatherRuntime,
+    pub weather_preview: bool,
+    weather_roof: weather::RoofCache,
     pub time_state: time_of_day::clock::TimeState,
     pub time_overrides: time_of_day::SunOverrides,
     pub sky_time_cache: time_of_day::CelestialCache,
@@ -4588,6 +4593,9 @@ pub struct PlayBg {
 #[derive(Clone)]
 pub struct WorldSnapshot {
     pub time_of_day: time_of_day::TimeOfDaySettings,
+    pub weather: crate::world::weather::WeatherSettings,
+    pub weather_runtime: weather::WeatherRuntime,
+    pub weather_preview: bool,
     pub time_state: time_of_day::clock::TimeState,
     pub sky_mode: SkyMode,
     pub(crate) scene_scatter: Vec<WorldScatterField>,

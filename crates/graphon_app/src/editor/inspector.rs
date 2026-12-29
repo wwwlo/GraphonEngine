@@ -242,6 +242,7 @@ mod script_section;
 mod shader_rows_cache;
 mod surface_rows_cache;
 mod time_of_day_ui;
+mod weather_ui;
 pub(crate) use shader_rows_cache::ShaderRowsCache;
 pub(crate) use surface_rows_cache::SurfaceRowsCache;
 mod spline;

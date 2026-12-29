@@ -654,6 +654,9 @@ impl World {
             self.alife_frame(dt);
         }
         self.tick_time_of_day(dt);
+        if self.playing || self.weather_preview {
+            self.weather_runtime.advance(dt);
+        }
         self.play_bg_before_physics(dt);
         // Ragdoll: снимок аним-поз костей кадра для переноса импульса при
         // будущей активации (скорость кости = (now − prev)/dt; снимок
@@ -2316,6 +2319,8 @@ impl World {
             return;
         }
         self.playing = true;
+        self.weather_runtime = self.weather.runtime();
+        self.weather_preview = false;
         self.time_state = self.time_of_day.clock.initial_state();
         self.time_overrides = Default::default();
         self.deformable_load_error = None;
@@ -2687,6 +2692,8 @@ impl World {
         self.play_scene_path = None;
         self.alife_region_ui.clear();
         self.playing = false;
+        self.weather_runtime = self.weather.runtime();
+        self.weather_preview = false;
         self.reset_time_of_day_preview();
         self.time_overrides = Default::default();
         self.deformable_play = None;
@@ -5439,6 +5446,9 @@ impl World {
             animators: self.animators.clone(),
             fog_volume_nodes: self.fog_volume_nodes.clone(),
             reflection_probe_nodes: self.reflection_probe_nodes.clone(),
+            weather: self.weather,
+            weather_runtime: self.weather_runtime,
+            weather_preview: self.weather_preview,
             time_of_day: self.time_of_day.clone(),
             time_state: self.time_state.clone(),
             sun: self.sun,
@@ -5487,6 +5497,9 @@ impl World {
         // Свет/окружение/пост/туман секвенция пишет как свойства кадра —
         // снимок возвращает авторские значения (возврат exposure/post и пр.).
         self.time_of_day = s.time_of_day;
+        self.weather = s.weather;
+        self.weather_runtime = s.weather_runtime;
+        self.weather_preview = s.weather_preview;
         self.time_state = s.time_state;
         self.time_state.invalidate_history();
         self.time_overrides = Default::default();

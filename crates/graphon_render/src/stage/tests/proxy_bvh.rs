@@ -1065,19 +1065,6 @@ fn gpu_queries_source(
     options: ProxyBvhOptions,
     source: &str,
 ) -> Vec<[f32; 24]> {
-    let storage = |label, values: Vec<f32>| {
-        let bytes: Vec<_> = values.into_iter().flat_map(f32::to_ne_bytes).collect();
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(label),
-            contents: &bytes,
-            usage: BufferUsages::STORAGE,
-        })
-    };
-    let proxies = storage("packed mixed proxies", arena);
-    let rays = storage(
-        "mixed proxy rays",
-        query_rays.iter().flatten().copied().collect(),
-    );
     let source = crate::resources::try_resolve_imports(source)
         .unwrap()
         .replace(
@@ -1096,9 +1083,44 @@ fn gpu_queries_source(
             "const PROXY_VECTOR_BOX: bool = true;",
             "const PROXY_VECTOR_BOX: bool = false;",
         );
+    gpu_queries_compiled(
+        device,
+        queue,
+        arena,
+        query_rays,
+        &options.specialize(&source),
+        (1, 9),
+        3,
+    )
+}
+
+/// Submit the production shader functions, not a CPU emulation. The Hybrid and
+/// legacy imports publish their arena at different group/binding coordinates.
+fn gpu_queries_compiled(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    arena: Vec<f32>,
+    query_rays: &[[f32; 8]],
+    source: &str,
+    (arena_group, arena_binding): (u32, u32),
+    audit_page: u32,
+) -> Vec<[f32; 24]> {
+    let storage = |label, values: Vec<f32>| {
+        let bytes: Vec<_> = values.into_iter().flat_map(f32::to_ne_bytes).collect();
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: &bytes,
+            usage: BufferUsages::STORAGE,
+        })
+    };
+    let proxies = storage("packed mixed proxies", arena);
+    let rays = storage(
+        "mixed proxy rays",
+        query_rays.iter().flatten().copied().collect(),
+    );
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("production mixed proxy queries"),
-        source: wgpu::ShaderSource::Wgsl(options.specialize(&source).into_owned().into()),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("mixed proxy conformance"),
@@ -1106,7 +1128,7 @@ fn gpu_queries_source(
         module: &module,
         entry_point: Some("check_proxies"),
         compilation_options: wgpu::PipelineCompilationOptions {
-            constants: &[("PT_AUDIT_PAGE", 3.0)],
+            constants: &[("PT_AUDIT_PAGE", f64::from(audit_page))],
             ..Default::default()
         },
         cache: None,
@@ -1129,17 +1151,21 @@ fn gpu_queries_source(
         "proxy query readback",
         BufferUsages::COPY_DST | BufferUsages::MAP_READ,
     );
-    let empty = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[],
-    });
+    let empty: Vec<_> = (0..arena_group)
+        .map(|g| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(g),
+                entries: &[],
+            })
+        })
+        .collect();
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
-        layout: &pipeline.get_bind_group_layout(1),
+        layout: &pipeline.get_bind_group_layout(arena_group),
         entries: &[
             wgpu::BindGroupEntry {
-                binding: 9,
+                binding: arena_binding,
                 resource: proxies.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
@@ -1156,8 +1182,10 @@ fn gpu_queries_source(
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &empty, &[]);
-        pass.set_bind_group(1, &group, &[]);
+        for (i, empty) in empty.iter().enumerate() {
+            pass.set_bind_group(i as u32, empty, &[]);
+        }
+        pass.set_bind_group(arena_group, &group, &[]);
         pass.dispatch_workgroups(query_rays.len() as u32, 1, 1);
     }
     encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, size);
@@ -1181,6 +1209,7 @@ fn gpu_queries_source(
 }
 
 mod hybrid;
+mod segment_masks;
 
 mod geometry_cache;
 mod ssrtgi;

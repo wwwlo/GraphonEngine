@@ -2541,7 +2541,7 @@ pub(super) fn pack_proxy_range(
     } else if options == bvh::ProxyBvhOptions::default() {
         bvh::build(&aabbs)
     } else {
-        bvh::build_proxy(&aabbs, options)
+        bvh::build_proxy_with_sphere_prefix(&aabbs, options, spheres.len())
     };
     let bvh_ms = start.elapsed().as_secs_f32() * 1000.0;
     let mut v = Vec::with_capacity(

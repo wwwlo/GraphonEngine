@@ -77,6 +77,9 @@ pub struct CloudSettings {
     pub thickness_map_scale_m: f32,
     pub scale_m: f32,
     pub wind_mps: [f32; 2],
+    /// Integrated world-space displacement supplied by manual weather.
+    #[serde(skip)]
+    pub weather_offset: Option<[f32; 2]>,
     pub seed: u32,
     pub profile: CloudProfile,
 }
@@ -97,6 +100,7 @@ impl Default for CloudSettings {
             thickness_map_scale_m: DEFAULT_THICKNESS_SCALE_M,
             scale_m: 4200.,
             wind_mps: [12., 4.],
+            weather_offset: None,
             seed: 0,
             profile: CloudProfile::default(),
         }
@@ -284,17 +288,18 @@ impl AtmosphereSnapshot {
             CloudMode::Volumetric => 3.,
             CloudMode::Off => 0.,
         };
+        let shift = if moving && frozen.is_none() {
+            c.weather_offset
+                .unwrap_or_else(|| c.wind_mps.map(|v| t * v))
+        } else {
+            c.wind_mps.map(|v| t * v)
+        };
         let clouds = if c.mode == CloudMode::Off || c.coverage == 0. || c.density == 0. {
             [[0.; 4]; 2]
         } else {
             [
                 [c.coverage, c.density, c.base_m, c.thickness_m],
-                [
-                    eye.x - t * c.wind_mps[0],
-                    eye.z - t * c.wind_mps[1],
-                    c.scale_m,
-                    kind,
-                ],
+                [eye.x - shift[0], eye.z - shift[1], c.scale_m, kind],
             ]
         };
         let profile = c.profile.spec();
@@ -336,8 +341,8 @@ impl AtmosphereSnapshot {
             ],
             [
                 self.sea_level_m,
-                t * c.wind_mps[0],
-                t * c.wind_mps[1],
+                shift[0],
+                shift[1],
                 if crate::passes::cloud_thickness::identity(s).is_some() {
                     c.thickness_map_scale_m
                 } else {

@@ -191,6 +191,7 @@ impl World {
                 trim: s.trim,
             });
         }
+        self.rain_audio(&mut frame);
         frame
     }
 
@@ -696,8 +697,10 @@ impl World {
         let (post, mut local_post) = self.resolve_spatial_post_frame(&active_volumes);
         let mut post_entries = self.post_frame_entries(rendered_camera);
         self.append_volume_post_graphs(&active_volumes, &mut post_entries, &mut local_post);
-        let sky_source = self.sky_source();
-        let daylight = self.resolved_daylight();
+        let mut sky_source = self.sky_source();
+        let mut daylight = self.resolved_daylight();
+        let mut fog = self.fog.clone();
+        self.weather_extract(&mut sky_source, &mut daylight, &mut fog);
         // Стек compute-графов (SG15): страницы — сразу за пост-цепочкой.
         let compute_entries = self.sg_frame_entries(self.compute_graph_uids.iter().map(|uid| {
             (
@@ -1407,6 +1410,7 @@ impl World {
                         }
                     }
                 }
+                self.rain_particles(&mut frame, position, view);
                 frame
             },
             decals: {
@@ -1592,7 +1596,7 @@ impl World {
                 .filter(|v| self.visible_in_editor(v.id))
                 .filter_map(FogVolumeNode::medium_snapshot)
                 .collect(),
-            fog: self.fog.clone(),
+            fog,
             cloud_thickness_map: self.cloud_thickness_snapshot(),
             fog_noise: self.fog_noise.as_ref().map(|n| {
                 graphon_render::snapshot::FogNoiseSnapshot {

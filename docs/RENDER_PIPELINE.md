@@ -1255,3 +1255,7 @@ Sorted fallback. При активном ZWrite цвет и motion replay пиш
 с одинаковым state/порядком, а оптические пробы и AO/SSR/GI читают
 только неизменный opaque depth. См. [WATER_P0](WATER_P0.md) и
 [RENDER_GRAPH](RENDER_GRAPH.md).
+
+## Дождь
+
+Капли проходят в общем ParticleFrame с сортировкой по глубине и мягким пересечением с геометрией. Для дождя используется premultiplied-композиция в particles_distortion после облаков и до стекла. Порядок стадий не меняется. [Weather](WEATHER.md)

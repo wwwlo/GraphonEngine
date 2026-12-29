@@ -50,6 +50,8 @@ pub struct RuntimeSave {
     pub alife: Option<super::alife::AlifeSave>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_of_day: Option<super::time_of_day::clock::TimeState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<super::weather::WeatherRuntime>,
     #[serde(default)]
     pub play_time_s: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -398,6 +400,9 @@ impl SaveFile {
                 || !camera.pitch.is_finite()
                 || !camera.roll.is_finite()
         });
+        if runtime.weather.is_some_and(|w| !w.valid()) {
+            return Err("Некорректная погода в сейве".into());
+        }
         if runtime
             .time_of_day
             .as_ref()
@@ -681,6 +686,9 @@ impl World {
             ges,
             runtime: RuntimeSave {
                 alife: self.alife_capture()?,
+                weather: (self.playing
+                    && (self.weather_runtime.active() || self.weather.manual.is_some()))
+                .then_some(self.weather_runtime),
                 time_of_day: self.playing.then(|| self.time_state.clone()),
                 play_time_s: self.play_time_s,
                 play_cam: Some(self.play_cam.into()),
@@ -921,6 +929,12 @@ impl World {
         }
         world.paused = self.paused;
         world.apply_render_prefs(&self.render_prefs());
+        if was_playing {
+            // The save replaces the simulation, but Stop returns to this editor view.
+            world.apply_editor_camera_prefs(&self.editor_camera_prefs());
+            world.editor_cam_near = self.editor_cam_near;
+            world.editor_cam_far = self.editor_cam_far;
+        }
         world.reload_surface_audio();
         let prepared_alife = if let Some(alife) = &save.runtime.alife {
             if alife.suspended_physics.values().any(|state| {
@@ -989,6 +1003,10 @@ impl World {
         world.apply_save_ui(save);
         // start_play ставит время/камеру по умолчанию — кладём сейв-поверх.
         if was_playing {
+            world.weather_runtime = save
+                .runtime
+                .weather
+                .unwrap_or_else(|| world.weather.runtime());
             if let Some(clock) = &save.runtime.time_of_day {
                 world.time_state = clock.clone();
                 world.time_state.invalidate_history();

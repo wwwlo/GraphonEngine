@@ -386,9 +386,12 @@ fn try_expand_imports(
                 out.push_str(include_str!("../../../shaders/triangle_query_proxy.wgsl"));
                 out.push('\n');
             } else if *module_name == "proxies.wgsl" {
-                let options = hybrid
-                    .map(|s| s.bvh)
-                    .unwrap_or_else(crate::bvh::ProxyBvhOptions::runtime);
+                // Legacy shaders may share a certificate-bearing arena with hot Hybrid GI,
+                // but always use the entry-only proxy policy. Keep their WGSL independent
+                // of the masks switch; preserve the other BVH layout flags for traversal.
+                let options = hybrid.map(|s| s.bvh).unwrap_or_else(|| {
+                    crate::bvh::ProxyBvhOptions::runtime().without_segment_masks()
+                });
                 let source = options.specialize(module_src);
                 try_expand_imports(&source, out, seen, triangles, terrain, hybrid)?;
             } else if *module_name == "proxy_trace_policy.wgsl" && hybrid.is_some() {

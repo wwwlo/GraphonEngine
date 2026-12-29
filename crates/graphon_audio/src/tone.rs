@@ -56,6 +56,15 @@ pub fn procedural_library() -> AudioLibrary {
     let mut lib = AudioLibrary::default();
     lib.push("procedural:ping".into(), ping(660.0, 0.6, 12.0), RATE, 1);
     lib.push("procedural:hum".into(), hum(110.0, 110), RATE, 1);
+    let mut rain = noise(2., 0.);
+    let mut low = 0.;
+    let mut high = 0.;
+    for sample in &mut rain {
+        low += (*sample - low) * 0.035;
+        high += (*sample - high) * 0.42;
+        *sample = high - low;
+    }
+    lib.push("procedural:rain".into(), rain, RATE, 1);
     lib.push("procedural:noise".into(), noise(0.3, 12.0), RATE, 1);
     lib
 }

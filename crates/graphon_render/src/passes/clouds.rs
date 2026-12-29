@@ -83,6 +83,10 @@ pub(crate) fn make_trace_uniform(
     } else {
         0.0
     };
+    let travel = c
+        .weather_offset
+        .filter(|_| c.mode != CloudMode::Static)
+        .unwrap_or_else(|| c.wind_mps.map(|v| wind_t * v));
     let (base, thickness, limit) = a.volume();
     let inputs = a.parameters(s);
     let aurora = inputs[8][3] == 2.;
@@ -94,8 +98,8 @@ pub(crate) fn make_trace_uniform(
             [
                 c.scale_m,
                 (c.seed & 0x00FF_FFFF) as f32,
-                wind_t * c.wind_mps[0],
-                wind_t * c.wind_mps[1],
+                travel[0],
+                travel[1],
             ]
         },
         params2: [a.sea_level_m, limit, cam.near, cam.far],

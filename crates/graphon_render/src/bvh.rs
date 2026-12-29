@@ -11,6 +11,8 @@
 /// Максимум примитивов в листе.
 pub const LEAF_SIZE: usize = 4;
 
+mod segment_groups;
+
 /// AABB в мировых координатах.
 use graphon_runtime_config::Key as RuntimeKey;
 
@@ -41,6 +43,9 @@ pub struct ProxyBvhOptions {
     pub(crate) sah: bool,
     pub(crate) threaded: bool,
     pub(crate) vector_box: bool,
+    pub(crate) segment_masks: bool,
+    /// Zero/4 retains the original four-lane leaf certificates.
+    pub(crate) segment_group: u8,
 }
 
 impl ProxyBvhOptions {
@@ -52,6 +57,12 @@ impl ProxyBvhOptions {
                 sah: RuntimeKey::ProxySah.enabled(),
                 threaded: RuntimeKey::ProxyThreaded.enabled(),
                 vector_box: RuntimeKey::ProxyVectorBox.enabled(),
+                segment_masks: RuntimeKey::ProxySegmentMasks.enabled(),
+                segment_group: match RuntimeKey::ProxySegmentGroup.text().as_ref() {
+                    "16" => 16,
+                    "32" => 32,
+                    _ => 0,
+                },
             };
             assert!(
                 !options.threaded || !options.near_first,
@@ -59,6 +70,27 @@ impl ProxyBvhOptions {
             );
             options
         })
+    }
+
+    /// Legacy shaders can share a packed arena with Hybrid. They must retain
+    /// their original floating-point intersection semantics, not its mask.
+    pub(crate) fn without_segment_masks(self) -> Self {
+        Self {
+            segment_masks: false,
+            ..self
+        }
+    }
+
+    fn grouped_width(self) -> Option<usize> {
+        (self.segment_masks
+            && !self.sah
+            && !self.threaded
+            && matches!(self.segment_group, 16 | 32))
+        .then_some(usize::from(self.segment_group))
+    }
+
+    fn leaf_masks(self) -> bool {
+        self.segment_masks && !self.sah && !matches!(self.segment_group, 16 | 32)
     }
 
     pub(crate) fn specialize(self, source: &str) -> std::borrow::Cow<'_, str> {
@@ -86,6 +118,18 @@ impl ProxyBvhOptions {
             source = Cow::Owned(source.replace(
                 "const PROXY_VECTOR_BOX: bool = false;",
                 "const PROXY_VECTOR_BOX: bool = true;",
+            ));
+        }
+        if self.leaf_masks() || self.grouped_width().is_some() {
+            source = Cow::Owned(source.replace(
+                "const PROXY_SEGMENT_MASKS: bool = false;",
+                "const PROXY_SEGMENT_MASKS: bool = true;",
+            ));
+        }
+        if self.grouped_width().is_some() {
+            source = Cow::Owned(source.replace(
+                "const PROXY_SEGMENT_GROUPS: bool = false;",
+                "const PROXY_SEGMENT_GROUPS: bool = true;",
             ));
         }
         source
@@ -117,6 +161,21 @@ pub fn build(aabbs: &[Aabb]) -> FlatBvh {
 }
 
 pub(crate) fn build_proxy(aabbs: &[Aabb], options: ProxyBvhOptions) -> FlatBvh {
+    build_proxy_inner(aabbs, options, 0)
+}
+
+/// Only the scene packer/repacker may certify the analytic-sphere AABB
+/// prefix: each bound was calculated from the exact GPU (center, radius).
+pub(crate) fn build_proxy_with_sphere_prefix(
+    aabbs: &[Aabb],
+    options: ProxyBvhOptions,
+    sphere_count: usize,
+) -> FlatBvh {
+    debug_assert!(sphere_count <= aabbs.len());
+    build_proxy_inner(aabbs, options, sphere_count)
+}
+
+fn build_proxy_inner(aabbs: &[Aabb], options: ProxyBvhOptions, sphere_count: usize) -> FlatBvh {
     let mut tree = FlatBvh {
         nodes: Vec::new(),
         stats: ProxyBvhStats::default(),
@@ -153,6 +212,9 @@ pub(crate) fn build_proxy(aabbs: &[Aabb], options: ProxyBvhOptions) -> FlatBvh {
         options,
     };
     builder.node(&mut order, 0);
+    if let Some(width) = options.grouped_width() {
+        segment_groups::append(&mut tree.nodes, aabbs, width, sphere_count);
+    }
     if options.threaded {
         assert!(
             tree.node_count() <= 1 << 24,
@@ -195,6 +257,36 @@ fn median_order(order: &mut [u32], centroids: &[[f32; 3]]) {
     median_order(right, centroids);
 }
 
+/// Inclusive 4-bit endpoints per axis relative to this leaf. A negative numeric
+/// integer (not a bitcast) makes old zero padding and nonnegative SAH ranks
+/// unambiguously fail open. Every integer through 2^24 is exact in f32.
+fn segment_certificate(leaf: Aabb, primitive: Aabb) -> f32 {
+    let mut bits = 0u32;
+    for axis in 0..3 {
+        let [a, b, lo, hi] = [
+            leaf.min[axis],
+            leaf.max[axis],
+            primitive.min[axis],
+            primitive.max[axis],
+        ]
+        .map(f64::from);
+        if ![a, b, lo, hi].iter().all(|v| v.is_finite()) || !(a <= lo && lo <= hi && hi <= b) {
+            return 0.0;
+        }
+        let (low, high) = if b > a {
+            // Round outward even when the ratio is one f64 ulp from a bin edge.
+            let scale = 15.0 / (b - a);
+            let low = (((lo - a) * scale - 1e-10).floor().clamp(0.0, 15.0)) as u32;
+            let high = (((hi - a) * scale + 1e-10).ceil().clamp(0.0, 15.0)) as u32;
+            (low, high)
+        } else {
+            (0, 15)
+        };
+        bits |= (low | high << 4) << (axis * 8);
+    }
+    -((bits + 1) as f32)
+}
+
 struct Builder<'a> {
     tree: &'a mut FlatBvh,
     aabbs: &'a [Aabb],
@@ -224,6 +316,8 @@ impl Builder<'_> {
                 ids[lane] = id as f32;
                 if self.options.sah {
                     ranks[lane] = self.median_ranks[id as usize] as f32;
+                } else if self.options.leaf_masks() && order.len() > 1 {
+                    ranks[lane] = segment_certificate(bounds, self.aabbs[id as usize]);
                 }
             }
             lo[3] = -1.0;
@@ -355,6 +449,110 @@ fn entry(b: &Aabb, ro: [f32; 3], inv: [f32; 3]) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segment_leaf_preserves_layout_and_encloses_each_primitive() {
+        let opts = ProxyBvhOptions {
+            segment_masks: true,
+            ..Default::default()
+        };
+        let mut rng = Lcg(0x99a87c);
+        let mut boxes = Vec::new();
+        for _ in 0..257 {
+            let origin = [
+                rng.unit() * 4000. - 2000.,
+                rng.unit() * 15. - 7.,
+                rng.unit() * 10. - 5.,
+            ];
+            let extent = [rng.unit() * 2., rng.unit() * 0.1, rng.unit()];
+            boxes.push(Aabb {
+                min: origin,
+                max: std::array::from_fn(|i| origin[i] + extent[i]),
+            });
+        }
+        let ordinary = build(&boxes);
+        let masked = build_proxy(&boxes, opts);
+        assert_eq!(ordinary.nodes.len(), masked.nodes.len());
+        let mut at = 0;
+        let mut tested = 0;
+        while at < ordinary.nodes.len() {
+            let a = masked.nodes[at];
+            let b = masked.nodes[at + 1];
+            assert_eq!(ordinary.nodes[at..at + 2], masked.nodes[at..at + 2]);
+            if a[3] >= 0. {
+                at += 2;
+                continue;
+            }
+            let ids = masked.nodes[at + 2];
+            assert_eq!(ids, ordinary.nodes[at + 2]);
+            for lane in 0..b[3] as usize {
+                if b[3] == 1. {
+                    continue;
+                }
+                let src = boxes[ids[lane] as usize];
+                let packed = masked.nodes[at + 3][lane];
+                assert!(
+                    (-16_777_216.0..=-1.0).contains(&packed),
+                    "proof missing: {packed}"
+                );
+                let code = (-packed) as u32 - 1;
+                for axis in 0..3 {
+                    let lo = (code >> (8 * axis)) & 15;
+                    let hi = (code >> (8 * axis + 4)) & 15;
+                    let from = f64::from(a[axis]);
+                    let extent = f64::from(b[axis]) - from;
+                    // Independent cross-multiplied oracle checks inclusive endpoints.
+                    assert!(from * 15. + extent * f64::from(lo) <= f64::from(src.min[axis]) * 15.);
+                    assert!(from * 15. + extent * f64::from(hi) >= f64::from(src.max[axis]) * 15.);
+                }
+                tested += 1;
+            }
+            at += 4;
+        }
+        assert!(tested >= 250);
+        let sah = ProxyBvhOptions {
+            sah: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            build_proxy(&boxes, sah).nodes,
+            build_proxy(
+                &boxes,
+                ProxyBvhOptions {
+                    segment_masks: true,
+                    ..sah
+                }
+            )
+            .nodes
+        );
+    }
+
+    #[test]
+    fn segment_certificate_rejects_bad_bounds_and_handles_flat_axes() {
+        let leaf = Aabb {
+            min: [-1.0, -0.0, 7.0],
+            max: [1.0, 0.0, 7.0],
+        };
+        let encoded = segment_certificate(leaf, Aabb::point([0.0, 0.0, 7.0]));
+        let bits = (-encoded) as u32 - 1;
+        assert_eq!(bits, 0xf0f087);
+        for bad in [
+            Aabb::point([1.5, 0.0, 7.0]),
+            Aabb::point([f32::NAN, 0.0, 7.0]),
+            Aabb::point([0.0, f32::INFINITY, 7.0]),
+            Aabb {
+                min: [0.5, 0.0, 7.0],
+                max: [-0.5, 0.0, 7.0],
+            },
+        ] {
+            assert_eq!(segment_certificate(leaf, bad), 0.0);
+        }
+        let masked = ProxyBvhOptions {
+            segment_masks: true,
+            ..Default::default()
+        };
+        assert_eq!(build_proxy(&[leaf], masked).nodes, build(&[leaf]).nodes);
+    }
 
     #[test]
     fn proxy_axis_hint_preserves_child_id_at_float_boundary() {

@@ -2,7 +2,8 @@
 //! sky_atmosphere_smoke --time-of-day OUT_DIR CASE
 //! Frozen image cases: manual, curve, dawn, sunrise, noon, sunset, night,
 //! horizon-before, horizon-after, midnight-before, midnight-after.
-//! Timing cases: perf-manual, perf-astronomy, perf-night-off, perf-night-on.
+//! Timing cases: perf-manual, perf-astronomy, perf-night-off, perf-night-on, perf-weather.
+//! Weather: weather-{0,25,50,75,100}, weather-play (save/load at 15 s, then Stop).
 //! The fixed bookmark/prefs originate from the published camera-7 reference; the
 //! scene and shaders come from the selected project, never from that old reference.
 use super::read;
@@ -75,6 +76,17 @@ struct Metadata<'a> {
 }
 
 fn make_world(case: &str, reference: &Reference) -> World {
+    let rain = case
+        .strip_prefix("weather-")
+        .map(|v| v.parse::<u32>().expect("weather percentage"));
+    let perf_rain = case == "perf-weather";
+    let case = if rain.is_some() {
+        "manual"
+    } else if perf_rain {
+        "perf-manual"
+    } else {
+        case
+    };
     let registry = AssetRegistry::scan_read_only(Path::new(ASSETS_ROOT));
     let mut scene = SceneData::load("assets/scenes/test_terrain.ges", &registry).expect("terrain");
     let (hour, minute) = match case {
@@ -157,6 +169,10 @@ fn make_world(case: &str, reference: &Reference) -> World {
         }
     }
     let mut w = World::from_scene_in(&scene, &registry);
+    if rain.is_some() || perf_rain {
+        assert!(w.transition_weather(graphon_app::world::weather::Profile::Rain, 30.));
+        w.weather_runtime.advance(rain.unwrap_or(100) as f32 * 0.3);
+    }
     w.apply_editor_camera_prefs(&reference.bookmark);
     w.apply_render_prefs(&reference.render);
     w.editor_cam_near = reference.near_m;
@@ -206,6 +222,43 @@ fn device(timing: bool) -> (wgpu::Device, wgpu::Queue, wgpu::AdapterInfo) {
     (d, q, info)
 }
 
+fn weather_play(world: &mut World, out: &Path) {
+    use graphon_app::world::{weather::Profile, SaveFile};
+    let before = world.snapshot();
+    let weather = world.weather_runtime;
+    world.start_play();
+    assert!(world.transition_weather(Profile::Rain, 30.));
+    for _ in 0..150 {
+        world.update(0.1);
+    }
+    let mid = world.weather_runtime;
+    assert!((mid.remaining() - 15.).abs() < 0.001);
+    let save = world
+        .capture_save("Rain at 15 seconds")
+        .unwrap()
+        .to_yaml()
+        .unwrap();
+    fs::write(out.join("mid.gesave"), &save).unwrap();
+    assert!(world.transition_weather(Profile::Clear, 0.));
+    world
+        .apply_save(&SaveFile::from_yaml(&save).unwrap())
+        .unwrap();
+    assert_eq!(world.weather_runtime, mid);
+    for _ in 0..150 {
+        world.update(0.1);
+    }
+    assert_eq!(world.weather_runtime.sample().rain, 0.7);
+    assert!(world
+        .audio_frame()
+        .emitters
+        .iter()
+        .any(|e| e.buffer == "procedural:rain"));
+    world.stop_play();
+    world.restore(before);
+    assert_eq!(world.weather_runtime, weather);
+    println!("weather-play verified save, restore, rain, audio emitter and Stop");
+}
+
 pub(super) fn run() {
     let a: Vec<_> = std::env::args().skip(2).collect();
     assert_eq!(a.len(), 2, "OUT_DIR CASE");
@@ -221,7 +274,17 @@ pub(super) fn run() {
     .unwrap();
     let [w, h] = reference.size_px;
     let timing = case.starts_with("perf-");
-    let mut world = make_world(case, &reference);
+    let mut world = make_world(
+        if case == "weather-play" {
+            "manual"
+        } else {
+            case
+        },
+        &reference,
+    );
+    if case == "weather-play" {
+        weather_play(&mut world, out);
+    }
     let (d, q, info) = device(timing);
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let target = d.create_texture(&wgpu::TextureDescriptor {

@@ -69,6 +69,7 @@ pub struct SceneData {
     pub deformables: BTreeMap<u64, crate::deformable_assets::SceneDeformableComponents>,
     pub lights: Vec<SceneLight>,
     pub time_of_day: crate::world::time_of_day::TimeOfDaySettings,
+    pub weather: crate::world::weather::WeatherSettings,
     pub sun: SceneSun,
     pub ambient: SceneAmbient,
     pub decals: Vec<SceneDecal>,
@@ -931,6 +932,11 @@ pub struct GesSettings {
         skip_serializing_if = "crate::world::time_of_day::TimeOfDaySettings::is_default"
     )]
     pub time_of_day: crate::world::time_of_day::TimeOfDaySettings,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::world::weather::WeatherSettings::is_default"
+    )]
+    pub weather: crate::world::weather::WeatherSettings,
     pub sun: SceneSun,
     pub ambient: SceneAmbient,
     #[serde(default)]

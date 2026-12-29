@@ -162,3 +162,79 @@ fn forward_fill_matched_depth_is_opt_in_at_launch() {
     assert_eq!(launch.current(key).source, Source::Environment);
     assert_eq!(launch.current(key).value, Value::Bool(false));
 }
+
+#[test]
+fn proxy_segment_masks_are_independent_from_triangle_masks_and_require_restart() {
+    let key = Key::ALL
+        .iter()
+        .copied()
+        .find(|key| key.spec().env == "GRAPHON_PROXY_SEGMENT_MASKS")
+        .expect("Proxy segment masks should be available in editor settings");
+    assert_eq!(key.spec().category, Category::Ray);
+    assert_eq!(key.spec().apply, Apply::Restart);
+    assert_eq!(key.spec().default, Value::Bool(false));
+
+    let mut prefs = Overrides::default();
+    let running = state(&prefs, &[("GRAPHON_RT_SEGMENT_MASKS", "1")]);
+    assert_eq!(running.current(key).value, Value::Bool(false));
+    prefs.set(key, Value::Bool(true)).unwrap();
+    assert!(running.is_pending(key, &prefs));
+    assert!(!running.apply_live(key, &prefs));
+    let restarted = state(&prefs, &[]);
+    assert_eq!(restarted.current(key).value, Value::Bool(true));
+    assert_eq!(
+        restarted.current(Key::RtSegmentMasks).value,
+        Value::Bool(false)
+    );
+    let launch = state(&prefs, &[("GRAPHON_PROXY_SEGMENT_MASKS", "0")]);
+    assert_eq!(launch.current(key).source, Source::Environment);
+    assert_eq!(launch.current(key).value, Value::Bool(false));
+}
+
+#[test]
+fn proxy_segment_group_persists_without_enabling_masks_and_only_applies_at_launch() {
+    let key = Key::ProxySegmentGroup;
+    let group = |size| Value::Text(Cow::Borrowed(size));
+    let env = key.spec().env;
+    assert_eq!(env, "GRAPHON_PROXY_SEGMENT_GROUP");
+    assert_eq!(key.spec().category, Category::Ray);
+    assert_eq!(key.spec().apply, Apply::Restart);
+    let mut prefs = Overrides::default();
+    let running = state(&prefs, &[]);
+    assert_eq!(running.current(key).value, group("4"));
+
+    for size in ["16", "32"] {
+        prefs.set(key, group(size)).unwrap();
+        assert!(running.is_pending(key, &prefs));
+        assert!(!running.apply_live(key, &prefs));
+        assert_eq!(running.current(key).value, group("4"));
+
+        let saved = serde_yaml_ng::to_string(&prefs).unwrap();
+        let restored = serde_yaml_ng::from_str(&saved).unwrap();
+        let restarted = state(&restored, &[]);
+        assert_eq!(restarted.current(key).source, Source::Saved);
+        assert_eq!(restarted.current(key).value, group(size));
+        assert_eq!(
+            restarted.current(Key::ProxySegmentMasks).value,
+            Value::Bool(false)
+        );
+        assert_eq!(
+            restarted.current(Key::RtSegmentMasks).value,
+            Value::Bool(false)
+        );
+    }
+
+    assert!(prefs.set(key, group("8")).is_err());
+    let invalid = state(&prefs, &[(env, "8")]);
+    assert!(invalid.invalid_environment(key));
+    assert_eq!(invalid.current(key).value, group("32"));
+    let launch = state(&prefs, &[(env, "16"), ("GRAPHON_PROXY_SEGMENT_MASKS", "1")]);
+    assert_eq!(launch.current(key).source, Source::Environment);
+    assert_eq!(launch.current(key).value, group("16"));
+    assert_eq!(
+        launch.current(Key::ProxySegmentMasks).value,
+        Value::Bool(true)
+    );
+    prefs.set(key, group("4")).unwrap();
+    assert!(prefs.get(key).is_none());
+}

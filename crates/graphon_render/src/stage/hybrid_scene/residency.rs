@@ -207,7 +207,11 @@ impl Shadow {
             // Canonical median/SAH ordering defines coincident-hit ties. Rebuilding
             // this small derived tier preserves that contract even for a teleport;
             // blindly refitting the old topology can select a different material.
-            let tree = bvh::build_proxy(&self.bounds, ProxyBvhOptions::runtime());
+            let tree = bvh::build_proxy_with_sphere_prefix(
+                &self.bounds,
+                ProxyBvhOptions::runtime(),
+                self.sphere_count,
+            );
             let words = tree.nodes.as_flattened();
             if words.len() != self.field_start - self.tree_start {
                 return None;

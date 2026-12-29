@@ -1135,6 +1135,7 @@ impl SceneData {
                 shadows: self.shadows,
                 sky_mode: self.sky_mode,
                 atmosphere: self.atmosphere,
+                weather: self.weather,
                 time_of_day: self.time_of_day.clone(),
                 cloud_thickness_map: self.cloud_thickness_map.clone().map(|mut asset| {
                     if let Some(reg) = assets {
@@ -1265,6 +1266,7 @@ impl SceneData {
             shadows: doc.settings.shadows.validated(),
             sky_mode: doc.settings.sky_mode,
             atmosphere: doc.settings.atmosphere.validated(),
+            weather: doc.settings.weather,
             time_of_day: doc.settings.time_of_day,
             cloud_thickness_map: doc.settings.cloud_thickness_map.clone().map(|mut asset| {
                 asset.refresh_asset_identity(assets);
@@ -3070,6 +3072,7 @@ impl SceneData {
             shadows: ShadowSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             atmosphere: Default::default(),
+            weather: Default::default(),
             time_of_day: Default::default(),
             cloud_thickness_map: None,
             sky_env_rel: None,

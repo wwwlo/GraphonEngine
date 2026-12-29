@@ -1,5 +1,5 @@
 //! Direct P0.4 renderer query acceptance. No editor or saved scene modifications.
-//! Usage: hybrid_trace_bench <scene.ges> <settings-copy> <fresh-out> [smoke|full|recovery]
+//! Usage: hybrid_trace_bench <scene.ges> <settings-copy> <fresh-out> [smoke|full|recovery|segment]
 #[path = "hybrid_trace_bench/gpu.rs"]
 mod gpu;
 #[path = "hybrid_trace_bench/rays.rs"]
@@ -293,10 +293,139 @@ fn move_eye(s: &mut RenderSnapshot, eye: Vec3, view: Mat4, vp: Mat4, delta: Vec3
     s.camera.inv_view = s.camera.view.inverse();
     s.camera.inv_view_proj = s.camera.view_proj.inverse();
 }
+// Inspect the uploaded, variable-stride BVH itself (not CPU configuration).
+// Group tables live after the last actual node. They must never be treated as
+// leaves, and every range referencing a table must fit that table exactly.
+#[derive(Debug, Default)]
+struct SegmentLayout {
+    legacy_lanes: usize,
+    grouped_lanes: usize,
+    total_lanes: usize,
+    groups: usize,
+    trusted_groups: usize,
+    reserved_groups: usize,
+    group_table_bytes: usize,
+    max_group: usize,
+}
+fn segment_layout(arena: &[u8]) -> SegmentLayout {
+    const LEAF_GROUP_TAG: f32 = 70219.0;
+    const TABLE_TAG: f32 = 70220.0;
+    const TRUSTED_TAG: f32 = 70221.0;
+    const FOOTER_TAG: f32 = 70222.0;
+    const TABLE_ROWS: usize = 28;
+    let get = |row: usize, lane: usize| {
+        let start = 16 * row + 4 * lane;
+        f32::from_le_bytes(arena[start..start + 4].try_into().unwrap())
+    };
+    let uint = |v: f32| {
+        assert!(v.is_finite() && v >= 0.0 && v == v.trunc());
+        v as usize
+    };
+    let table_tag = |row| {
+        let tag = get(row, 3);
+        tag == TABLE_TAG || tag == TRUSTED_TAG
+    };
+    let base = 1 + uint(get(0, 0)) + 4 * uint(get(0, 1));
+    let end = base + 2 * uint(get(0, 2));
+    assert!(end <= uint(get(0, 3)) && end <= arena.len() / 16);
+    let mut result = SegmentLayout::default();
+    let mut references = std::collections::BTreeMap::<usize, (usize, u32, u32)>::new();
+    // Walk by links, not magic scanning: reserved invalid group slots may have
+    // zero tags. The matched benchmark explicitly uses non-threaded BVH.
+    let mut stack = vec![base];
+    let mut spans = std::collections::BTreeMap::new();
+    while let Some(row) = stack.pop() {
+        assert!(row + 2 <= end);
+        let leaf = get(row, 3) < 0.0;
+        assert!(spans.insert(row, if leaf { 4 } else { 2 }).is_none());
+        if leaf {
+            let count = uint(get(row + 1, 3));
+            assert!((1..=4).contains(&count) && row + 4 <= end);
+            result.total_lanes += count;
+            if get(row + 3, 3) == LEAF_GROUP_TAG {
+                let table = base + 2 * uint(-get(row + 3, 0) - 1.0);
+                assert!(table + TABLE_ROWS <= end && table_tag(table));
+                let shift = uint(get(row + 3, 1));
+                let code = uint(get(row + 3, 2));
+                let group_count = code % 64;
+                let ordinal = code / 64;
+                assert!((1..=32).contains(&group_count) && ordinal < 8);
+                assert_eq!(group_count, uint(get(table + 1, 3)));
+                assert!(shift + count <= group_count);
+                let root = base + 2 * uint(get(table + 26, 0));
+                let exclusive = base + 2 * uint(get(table + 26, 1));
+                assert_eq!(get(table + 26, 3), FOOTER_TAG);
+                assert!(root <= row && row + 4 <= exclusive && exclusive <= table);
+                let word = uint(get(table + 27, ordinal >> 1));
+                assert!(word < 1 << 24);
+                let entry = (word >> (12 * (ordinal & 1))) & 4095;
+                assert_eq!((entry & 31), (row - root) / 2);
+                assert_eq!((entry >> 5) & 31, shift);
+                assert_eq!(1 + (entry >> 10), count);
+                let leaf_mask = ((1u32 << count) - 1) << shift;
+                let entry = references.entry(table).or_insert((group_count, 0, 0));
+                assert_eq!(entry.0, group_count);
+                assert_eq!(entry.1 & leaf_mask, 0);
+                entry.1 |= leaf_mask;
+                assert_eq!(entry.2 & (1u32 << ordinal), 0);
+                entry.2 |= 1u32 << ordinal;
+                result.grouped_lanes += count;
+                result.max_group = result.max_group.max(group_count);
+            } else {
+                result.legacy_lanes += (0..count).filter(|&lane| get(row + 3, lane) < 0.0).count();
+            }
+        } else {
+            let left = base + 2 * uint(get(row, 3).floor());
+            let right = base + 2 * uint(get(row + 1, 3));
+            assert!(left > row && right > left);
+            stack.push(right);
+            stack.push(left);
+        }
+    }
+    let mut row = base;
+    for (start, width) in spans {
+        assert_eq!(row, start);
+        row += width;
+    }
+    result.group_table_bytes = (end - row) * 16;
+    while row < end {
+        assert!(row + TABLE_ROWS <= end);
+        if !table_tag(row) {
+            assert_eq!(get(row, 3), 0.0, "unexpected group header");
+            assert!(!references.contains_key(&row));
+            result.reserved_groups += 1;
+        } else {
+            let (count, covered, ordinals) = references.remove(&row).expect("orphaned group table");
+            let expected = if count == 32 {
+                u32::MAX
+            } else {
+                (1u32 << count) - 1
+            };
+            assert_eq!(covered, expected, "incomplete uploaded group");
+            assert_eq!(count, uint(get(row + 26, 2)));
+            assert_eq!(ordinals, (1u32 << ordinals.count_ones()) - 1);
+            for axis in 0..3 {
+                let lo = get(row, axis);
+                let hi = get(row + 1, axis);
+                assert!(lo.is_finite() && hi.is_finite() && lo <= hi);
+            }
+            result.groups += 1;
+            if get(row, 3) == TRUSTED_TAG {
+                result.trusted_groups += 1;
+            }
+        }
+        row += TABLE_ROWS;
+    }
+    assert!(references.is_empty());
+    assert_eq!(row, end);
+    result
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     assert!((3..=4).contains(&a.len()));
     let full = a.get(3).is_some_and(|s| s == "full");
+    let segment = a.get(3).is_some_and(|s| s == "segment");
     let recovery = a.get(3).is_some_and(|s| s == "recovery");
     let path = &a[0];
     let out = PathBuf::from(&a[2]);
@@ -402,11 +531,30 @@ fn main() {
         begin.elapsed().as_millis()
     );
     let bound = r.hybrid_trace_scene().unwrap();
-    fs::write(
-        out.join("exact-arena.bin"),
-        gpu::read_prefix(&d, &q, bound.proxies(), bound.proxies().size()),
-    )
-    .unwrap();
+    let arena = gpu::read_prefix(&d, &q, bound.proxies(), bound.proxies().size());
+    if segment {
+        let enabled = Key::ProxySegmentMasks.enabled();
+        let width: usize = Key::ProxySegmentGroup.text().parse().expect("group width");
+        let uploaded = segment_layout(&arena);
+        let marked = uploaded.legacy_lanes + uploaded.grouped_lanes;
+        let total = uploaded.total_lanes;
+        println!("segment-v1 enabled={enabled} uploaded_marked={marked} total_lanes={total}");
+        assert_eq!(marked > 0, enabled, "requires eligible median-BVH lanes");
+        let verified_width = if !enabled {
+            assert_eq!(uploaded.groups, 0);
+            0
+        } else if width == 4 {
+            assert_eq!(uploaded.groups, 0);
+            width
+        } else {
+            assert!(uploaded.groups > 0 && uploaded.grouped_lanes > 0);
+            assert!(uploaded.max_group <= width && uploaded.max_group > width / 2);
+            assert_eq!(uploaded.legacy_lanes, 0);
+            width
+        };
+        println!("segment-v2 verified_width={verified_width} {uploaded:?}");
+    }
+    fs::write(out.join("exact-arena.bin"), arena).unwrap();
     fs::write(
         out.join("objects.bin"),
         gpu::read_prefix(&d, &q, bound.objects(), bound.objects().size()),
@@ -481,8 +629,19 @@ fn main() {
         "warm",
         &batch,
         &mut perf,
-        if full { 256 } else { 32 },
+        if segment {
+            512
+        } else if full {
+            256
+        } else {
+            32
+        },
     );
+    if segment {
+        // Extended dispatch samples above are free of instrumented counter writes.
+        // Cold, absent and warm still have raw per-ray 96-byte records for parity.
+        return;
+    }
     if full {
         // Counter-free ABBA isolated from the following coverage capture.
         // Compare caps on the exact same fully resident terrain, ray batch and source revision.

@@ -7,14 +7,27 @@ use super::*;
 /// World в Unigine): один якорь «Мир» в «Иерархии» вместо двух окон.
 pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     // The world always has ID 0. Keep its header compact above the sky controls.
-    ui.horizontal_wrapped(|ui| {
+    let weather_id = ui.make_persistent_id("world_weather");
+    let mut show_weather = ui.data(|d| d.get_temp::<bool>(weather_id)).unwrap_or(false);
+    ui.horizontal(|ui| {
         ui.label("Тип");
         ui.label("Мир");
         ui.separator();
         ui.label("ID");
         ui.monospace("0");
+        if ui
+            .toggle_value(&mut show_weather, "Погода")
+            .on_hover_text("Динамическая погода")
+            .changed()
+        {
+            ui.data_mut(|d| d.insert_temp(weather_id, show_weather));
+        }
     });
-    ui.add_space(4.0);
+    if show_weather {
+        ui.indent(weather_id, |ui| {
+            super::weather_ui::weather_ui(ui, world, session)
+        });
+    }
     // Солнце: undo со слиянием цепочки ползунков (этап 8).
     section_ui(ui, "world_sun", "Освещение", |ui| {
         let sun_before = world.sun;

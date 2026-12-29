@@ -57,6 +57,7 @@ struct ParticleVsOut {
     @location(8) clip_now: vec4f,
     @location(9) prev_clip: vec4f,
     @location(10) world: vec3f,
+    @location(11) @interpolate(flat) rain: u32,
 };
 
 fn vs_particles_impl(in: VsIn, ii: u32, distortion_pass: bool) -> ParticleVsOut {
@@ -67,6 +68,7 @@ fn vs_particles_impl(in: VsIn, ii: u32, distortion_pass: bool) -> ParticleVsOut 
     out.clip_now = out.pos;
     out.prev_clip = out.pos;
     out.world = vec3f(0.0);
+    out.rain = select(0u, 1u, p.misc.y < 0.0);
     out.uv = vec2f(0.0);
     out.color = vec4f(0.0);
     out.tangent = vec3f(1.0, 0.0, 0.0);
@@ -97,16 +99,21 @@ fn vs_particles_impl(in: VsIn, ii: u32, distortion_pass: bool) -> ParticleVsOut 
     var xdir = right;
     var size_x = p.pos_size.w;
     let speed = length(p.misc.zw);
-    if (p.misc.y > 0.0 && speed > 1e-5) {
+    // Negative stretch selects rain ribbons with a perpendicular width axis.
+    var ydir = up;
+    if (p.misc.y != 0.0 && speed > 1e-5) {
         let vw = vec4f(p.misc.z, p.misc.w, 0.0, 0.0);
         let vworld = (frame.inv_view * vw).xyz;
         let len = length(vworld);
         if (len > 1e-6) {
             xdir = vworld / len;
-            size_x *= 1.0 + p.misc.y * speed;
+            size_x *= 1.0 + abs(p.misc.y) * speed;
+            if (p.misc.y < 0.0) {
+                ydir = normalize(cross(frame.inv_view[2].xyz, xdir));
+            }
         }
     }
-    let world = p.pos_size.xyz + xdir * (c.x * size_x) + up * (c.y * p.pos_size.w);
+    let world = p.pos_size.xyz + xdir * (c.x * size_x) + ydir * (c.y * p.pos_size.w);
     let normal = normalize(frame.inv_view[2].xyz);
     let tangent = normalize(xdir - normal * dot(xdir, normal));
 
@@ -463,5 +470,15 @@ fn fs_particles_distortion(in: ParticleVsOut) -> @location(0) vec4f {
     let coverage = soft_coverage(in.pos, in.color.a * mask, system.layers.y) * shade.coverage;
     let sample_uv = clamp(shade.screen_uv + shade.distortion, vec2f(0.0), vec2f(1.0));
     let distorted = textureSampleLevel(scene_color, material_sampler, sample_uv, 0.0).rgb;
+    // Rain ribbons share this premultiplied post-fog pass so a dense cloud
+    // layer cannot replace precipitation on pixels without opaque depth.
+    if (in.rain != 0u) {
+        let d = textureLoad(g_depth, vec2i(in.pos.xy), 0);
+        let fade = clamp((linear_depth(d) - linear_depth(in.pos.z)) / max(system.layers.y, 0.001), 0.0, 1.0);
+        let edge = (in.uv - vec2f(0.5)) * 2.0;
+        let shape = max(0.0, 1.0 - edge.y * edge.y) * (1.0 - smoothstep(0.3, 1.0, abs(edge.x)));
+        let alpha = in.color.a * shape * fade;
+        return vec4f(in.color.rgb * alpha, alpha);
+    }
     return vec4f(distorted * coverage, coverage);
 }

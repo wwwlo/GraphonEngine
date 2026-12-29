@@ -34,6 +34,44 @@ fn click_label(
 }
 
 #[test]
+fn weather_inspector_preview_and_layout() {
+    for dock in [true, false] {
+        let ctx = egui::Context::default();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        session.details.docked = dock;
+        session.select_world();
+        if !dock {
+            session.capture_float_rect(
+                crate::editor::WIN_DETAILS,
+                egui::Rect::from_min_size(egui::pos2(20., 20.), egui::vec2(300., 1240.)),
+            );
+        }
+        for _ in 0..4 {
+            run_details(&ctx, &mut world, &mut session, dock, vec![]);
+        }
+        click_label(&ctx, &mut world, &mut session, dock, "Погода");
+        for _ in 0..20 {
+            run_details(&ctx, &mut world, &mut session, dock, vec![]);
+        }
+        let texts = run_details(&ctx, &mut world, &mut session, dock, vec![]);
+        for label in [
+            "Погода при запуске",
+            "Предпросмотр погоды",
+            "Дождь",
+            "Сброс погоды",
+        ] {
+            assert_fully_visible(&texts, label, dock);
+        }
+        click_label(&ctx, &mut world, &mut session, dock, "Дождь");
+        assert!(world.weather_preview && world.weather.is_default());
+        click_label(&ctx, &mut world, &mut session, dock, "Сброс погоды");
+        assert!(!world.weather_runtime.active());
+    }
+}
+
+#[test]
 fn time_of_day_inspector_modes_preview_undo_and_layout() {
     for dock in [true, false] {
         for scale in [1.0, 2.0] {

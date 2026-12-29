@@ -117,6 +117,7 @@ impl SceneData {
             shadows: ShadowSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             atmosphere: Default::default(),
+            weather: Default::default(),
             time_of_day: Default::default(),
             cloud_thickness_map: None,
             sky_env_rel: None,

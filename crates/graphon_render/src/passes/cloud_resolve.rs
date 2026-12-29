@@ -15,10 +15,26 @@ struct History {
 }
 impl History {
     fn accepts(self, old: Self) -> bool {
+        let mut air = self.air;
+        let c = &mut air.clouds;
+        let base = old.air.clouds;
+        // Reproject small continuous weather steps, reject cuts and profile edits.
+        if c.weather_offset.is_some()
+            && base.weather_offset.is_some()
+            && (c.coverage - base.coverage).abs() < 0.02
+            && (c.density - base.density).abs() < 0.02
+            && (0..2).all(|i| (c.wind_mps[i] - base.wind_mps[i]).abs() < 0.5)
+            && air.aurora.mode != crate::atmosphere::AuroraMode::Volumetric
+        {
+            c.coverage = base.coverage;
+            c.density = base.density;
+            c.wind_mps = base.wind_mps;
+            c.weather_offset = base.weather_offset;
+        }
         self.scene == old.scene
             && self.thickness == old.thickness
             && self.dims == old.dims
-            && self.air == old.air
+            && air == old.air
             && self.eye.distance(old.eye) < 100.
             && self.forward.dot(old.forward) > 0.85
             && self.proj.abs_diff_eq(old.proj, 0.001)
@@ -143,11 +159,20 @@ impl Resolve {
         } else {
             cur.air.clouds.wind_mps
         };
+        let mut motion = wind.map(|v| v * dt);
+        if valid && u.aspect_ortho[2] <= 0. {
+            if let (Some(a), Some(b)) = (
+                cur.air.clouds.weather_offset,
+                prev.air.clouds.weather_offset,
+            ) {
+                motion = [a[0] - b[0], a[1] - b[1]];
+            }
+        }
         let data = Uniform {
             cam: u.camera_pos,
             clip: [cam.near, cam.far, u.aspect_ortho[0], u.aspect_ortho[1]],
             config: [u32::from(valid) as f32, 0.84, 0.12, 35.],
-            shift: [wind[0] * dt, 0., wind[1] * dt, u.jitter[3]],
+            shift: [motion[0], 0., motion[1], u.jitter[3]],
             prev: prev.eye.extend(u.steps[2] as f32).to_array(),
             dims: u.dims,
             vp: prev.vp.to_cols_array_2d(),

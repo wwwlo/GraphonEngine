@@ -769,6 +769,10 @@ impl World {
             },
             // Солнце и приглушённый заполняющий свет — часть сцены
             // (баланс и комментарии — в scene.rs::demo).
+            weather: scene.weather,
+            weather_runtime: scene.weather.runtime(),
+            weather_preview: false,
+            weather_roof: Default::default(),
             time_of_day: scene.time_of_day.clone(),
             time_state: scene.time_of_day.clock.initial_state(),
             time_overrides: Default::default(),

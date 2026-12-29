@@ -1163,6 +1163,7 @@ impl SceneData {
             // и uid графа восстанавливаются при открытии (world/load.rs).
             sky_mode: world.sky_mode(),
             atmosphere: world.atmosphere,
+            weather: world.weather,
             time_of_day: world.time_of_day.clone(),
             cloud_thickness_map: world.cloud_thickness.selected.clone(),
             sky_env_rel: world.sky_hdri_path().map(str::to_owned),
@@ -1388,6 +1389,7 @@ pub(crate) fn content_scene(
         shadows: ShadowSettings::default(),
         sky_mode: crate::world::SkyMode::default(),
         atmosphere: Default::default(),
+        weather: Default::default(),
         time_of_day: Default::default(),
         cloud_thickness_map: None,
         sky_env_rel: None,

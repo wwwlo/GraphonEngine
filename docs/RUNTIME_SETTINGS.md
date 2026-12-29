@@ -115,6 +115,8 @@
 | `GRAPHON_PROXY_BVH_SAH` | bool (0/1) | выкл. | перезапуск | render/bvh.rs | Альтернатива median. Время подготовки CPU и качество дерева могут меняться. |
 | `GRAPHON_PROXY_BVH_THREADED` | bool (0/1) | выкл. | перезапуск | render/bvh.rs | Экспериментальный стеклесс-обход слева направо. По умолчанию выключен; несовместим с near-first. |
 | `GRAPHON_PROXY_BVH_VECTOR_BOX` | bool (0/1) | выкл. | перезапуск | render/bvh.rs | Меняет пересечение ограничивающих боксов; не меняет формат Proxy BVH. |
+| `GRAPHON_PROXY_SEGMENT_MASKS` | bool (0/1) | выкл. | перезапуск | render/bvh.rs | В Hybrid Trace маска для конечного отрезка луча исключает заведомо недостижимые прокси в листьях Proxy BVH. Оставшиеся кандидаты проверяются точно. При SAH, в прежнем режиме Proxy и при недоступной маске используется штатный обход. Настройка Software Triangles независима. |
+| `GRAPHON_PROXY_SEGMENT_GROUP` | выбор: 4, 16, 32 | 4 | перезапуск | render/bvh.rs | Число прокси на маску. 4 сохраняет прежний режим; 16 и 32 выбирают групповую маску. Действует только при включённом `GRAPHON_PROXY_SEGMENT_MASKS`; не активирует маски Proxy или Software Triangles. |
 | `GRAPHON_TRIANGLE_GI` | bool (0/1) | авто | штатная панель | render/raytracing.rs | Панель GraphonEngine → Сглаживание и денойз → Бэкенд лучей. Env: 0 — Proxy, 1 — Software Triangles. |
 
 ### Свет и эффекты
