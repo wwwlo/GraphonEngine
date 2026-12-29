@@ -33,7 +33,10 @@ fn custom_lighting_port_and_shading_model() {
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
+    assert!(src.contains(&format!(
+        "let sg_shading_model = sg_params.data[{c0}].x;",
+        c0 = SG_CONST_BASE
+    )));
 }
 
 /// SG12a: ноды света читают Frame-uniform (те же значения, что
@@ -136,7 +139,10 @@ fn shadow_atten_node_validates() {
     assert!(src.contains("select(normal, sg_csm_surface_plane, on_surface)"));
     assert!(src.contains("csm_visibility(sg_shadow_atlas, world, plane, vec2f(0.0))"));
     assert!(src.contains("return mix(1.0, vis, strength);"));
-    assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
+    assert!(src.contains(&format!(
+        "let sg_shading_model = sg_params.data[{c0}].x;",
+        c0 = SG_CONST_BASE
+    )));
 }
 
 /// В ShadowCaster ShadowAtten не читает depth-target: нейтральный stub
@@ -215,7 +221,10 @@ fn spot_atten_and_point_light_extra_outputs() {
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("spot_factor(point_lights[u32(max(sg_params.data[32].x, 0.0))]"));
+    assert!(src.contains(&format!(
+        "spot_factor(point_lights[u32(max(sg_params.data[{c0}].x, 0.0))]",
+        c0 = SG_CONST_BASE
+    )));
     assert!(src.contains(".dir_kind.xyz"));
     assert!(src.contains(".dir_kind.w"));
     assert!(src.contains(".cone.xy"));
@@ -384,8 +393,7 @@ fn point_shadow_atten_node_validates() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("@group(1) @binding(24) var sg_point_atlas: texture_depth_2d"));
-    assert!(src.contains(
-        "sg_point_shadow(in.world, in.normal, point_lights[u32(max(sg_params.data[32].x, 0.0))], material_sampler)"
+    assert!(src.contains(&format!("sg_point_shadow(in.world, in.normal, point_lights[u32(max(sg_params.data[{c0}].x, 0.0))], material_sampler)", c0 = SG_CONST_BASE)
     ));
     // Без ноды — ни атласа, ни хелпера (пер-графовый инжект).
     let empty = fragment_source(MESH_WGSL, Some(&ShaderGraph::new_surface("пустой"))).unwrap();

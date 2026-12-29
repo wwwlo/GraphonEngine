@@ -334,6 +334,10 @@ impl SssDiffusion {
 }
 
 #[cfg(test)]
+#[path = "sss_relief_gpu_test.rs"]
+mod relief_gpu_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::shader_graph::{ShaderGraph, SG_PARAMS_PAGE_FLOATS};

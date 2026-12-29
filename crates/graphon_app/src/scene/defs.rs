@@ -1368,10 +1368,12 @@ impl SceneFogSettings {
                 retired.push(name);
             }
         }
-        if self.heightmap.is_some()
-            || self.heightmap_offset != [0.0; 2]
-            || self.heightmap_size != default_fog_hm_size()
-            || self.heightmap_height != default_fog_hm_height()
+        // Transform metadata may survive after the old heightmap was cleared.
+        // Warn only for an assigned resource, not its dormant settings.
+        if self
+            .heightmap
+            .as_deref()
+            .is_some_and(|path| !path.trim().is_empty())
         {
             retired.push("fog heightmap");
         }

@@ -729,6 +729,15 @@ fn guide_alpha_keep(alpha: f32, world: vec3f) -> bool {
     return frame_hashed_alpha_keep(alpha, world);
 }
 
+// Incident relief direction is independent of pixel position in an orthographic
+// camera. Testing the projection's homogeneous Z coefficient also handles the
+// jittered/oblique perspective matrices used for probes and planar reflections.
+fn sg_surface_to_eye(world: vec3f) -> vec3f {
+    let camera_z = frame.inv_view[2];
+    let ortho = abs((frame.view_proj * camera_z).w) < 1e-6;
+    return select(frame.camera_pos.xyz - world, camera_z.xyz, ortho);
+}
+
 // Shared coverage ramp for Forward SG fill, base and late resolve.
 fn forward_mesh_fade(depth_map: texture_depth_2d, fd: f32, frag_pos: vec4f) -> f32 {
     if (fd <= 0.0) {
@@ -887,6 +896,18 @@ fn pack_sss_profile(weight: f32, color: vec3f, radius: f32, thickness: f32, cust
         pack2x16float(hdr.rg),
         pack2x16float(vec2f(hdr.b, 1.0)),
     );
+}
+// The high half of .w was a presence marker: 0 = clear, 1 = legacy.
+// Only an actual directional relief shadow needs the new [2,3] tag.
+// Preserve the HDR blue bits in the low half, including for custom lighting.
+fn with_relief_visibility(profile: vec4u, visibility: f32) -> vec4u {
+    if (!(visibility < 1.0)) { return profile; }
+    let tag = pack2x16float(vec2f(0.0, 2.0 + saturate(visibility)));
+    return vec4u(profile.xyz, (profile.w & 0xffffu) | tag);
+}
+fn sss_profile_relief_visibility(profile: vec4u) -> f32 {
+    let tag = unpack2x16float(profile.w).y;
+    return select(1.0, tag - 2.0, tag >= 2.0 && tag <= 3.0);
 }
 fn unpack_sss_profile(data: vec4u, legacy_trans: f32) -> SssProfile {
     // All-zero clear / old handwritten shader: preserve the old profile.

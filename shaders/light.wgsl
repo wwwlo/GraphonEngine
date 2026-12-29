@@ -103,7 +103,8 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
                 }
                 return vec4f(shadow_debug_pos.xy, shadow_debug_pos.w * 0.25, 1.0);
             }
-            result += sun_lighting(n, l, v, f0, rough, albedo, metal, trans, world, view_dist, in.uv);
+            result += sun_lighting(n, l, v, f0, rough, albedo, metal, trans, world, view_dist, in.uv)
+                * sss_profile_relief_visibility(profile);
         }
 
         // Точечные света через кластеры (тени атласа граней + просвет).

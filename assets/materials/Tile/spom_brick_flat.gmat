@@ -1,0 +1,19 @@
+version: 2
+name: 'SPOM: кирпич без рельефа'
+shader:
+  uid: 620636142914643982
+  path: shader_graphs/spom_brick.gsg
+albedo:
+- 1.0
+- 1.0
+- 1.0
+roughness: 0.9
+metalness: 0.0
+ior: 1.5
+transparent: false
+params:
+  relief_thickness: 0.0
+  depth_offset_scale: 0.0
+  self_shadow_strength: 0.0
+  horizon_strength: 0.0
+  clip_uv_enabled: 0.0

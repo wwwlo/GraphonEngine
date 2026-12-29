@@ -366,16 +366,14 @@ fn screen_probe_raw_hit_distance_round_trip() {
     assert!(src.contains("let sg1_2 = glass_probe_hit(sg1_hit);"));
     assert!(src.contains("let sg1_3 = glass_probe_distance(sg1_hit, p_view);"));
     let back = crate::shader_graph_import::wgsl_to_graph(&src).unwrap();
-    assert!(
-        back.edges
-            .iter()
-            .any(|e| e.from_node == 1 && e.from_port == 2 && e.to_node == 2)
-    );
-    assert!(
-        back.edges
-            .iter()
-            .any(|e| e.from_node == 1 && e.from_port == 3 && e.to_node == 2)
-    );
+    assert!(back
+        .edges
+        .iter()
+        .any(|e| e.from_node == 1 && e.from_port == 2 && e.to_node == 2));
+    assert!(back
+        .edges
+        .iter()
+        .any(|e| e.from_node == 1 && e.from_port == 3 && e.to_node == 2));
 }
 
 /// DepthFade: эмиссия — smoothstep по разнице линейных глубин (сцена в
@@ -578,36 +576,72 @@ fn water_gsg_asset_codegen_validates() {
     assert!(src.contains("vs_nrm = vs_nrm + sg31_0;"));
 }
 
-/// The optional detail material has its own full SG8 page; it must not
-/// regress to sampling linear normal maps through the old RGBA atlas.
+/// All authored water controls are live properties within the SG8 page.
+/// Both textures must retain typed native sampling and per-material overrides.
 #[test]
 fn water_detail_asset_uses_typed_normals_and_front_only_foam() {
-    let mut g = ShaderGraph::from_gsg_str(include_str!(
+    let g = ShaderGraph::from_gsg_str(include_str!(
         "../../../../../assets/shader_graphs/water_detail.gsg"
     ))
     .unwrap();
     assert_eq!(g.kind, SgKind::Glass);
-    assert_eq!(g.params.len(), MAX_SG_PARAMS);
-    let mut paths = Vec::new();
-    let missing = super::super::params::bake_texture_refs(&mut g, &mut |path, role| {
-        assert_eq!(role, SgTextureObj::MaterialData);
-        paths.push(path.to_owned());
-        Some((6 + paths.len() as u32, Some(77)))
-    });
-    assert!(missing.is_empty());
-    assert_eq!(
-        paths,
-        ["textures/water_Normal.png", "textures/water_02_Normal.png"]
-    );
+    assert_eq!(g.params.len(), 27);
+    assert!(g.params.len() <= MAX_SG_PARAMS);
+    assert!(g.params.iter().all(|p| p.exposed && !p.is_static));
+    let slot = |name: &str| g.params.iter().position(|p| p.name == name).unwrap();
+    let pack = |overrides: &BTreeMap<String, SgParamValue>| {
+        params_page_with_texture_identities(
+            &g,
+            &mut |path| match path {
+                "textures/water_Normal.png" => Some((7, true)),
+                "textures/water_02_Normal.png" => Some((8, true)),
+                "textures/replaced.png" => Some((9, true)),
+                _ => None,
+            },
+            overrides,
+            &mut |id, data, array| (data && !array).then_some(77 + u64::from(id)),
+        )
+    };
+    let (page, missing, key) = pack(&BTreeMap::new());
+    assert!(missing.is_empty(), "{missing:?}");
+    for (name, expected) in [
+        ("wave_1_frequency", 0.8),
+        ("wave_1_speed", 1.2),
+        ("wave_1_amplitude", 0.06),
+        ("wave_2_frequency", 1.1),
+        ("wave_2_speed", 0.9),
+        ("wave_2_amplitude", 0.04),
+        ("detail_wave_frequency", 2.0),
+        ("detail_wave_speed", 1.5),
+        ("detail_wave_strength", 0.08),
+        ("normal_tiling", 0.1),
+        ("normal_mix", 0.5),
+        ("normal_strength", 0.22),
+        ("absorption_scale", 1.0),
+        ("shore_fade_distance", 0.5),
+        ("optical_max_distance", 30.72),
+        ("foam_width", 0.24),
+        ("foam_strength", 0.8),
+    ] {
+        let start = slot(name) * 4;
+        assert_eq!(page[start], expected);
+    }
     let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    for (node, id, uv) in [(202, 7, 200), (203, 8, 201)] {
+    for (node, id, uv, name) in [(202, 7, 200, "normal_map_1"), (203, 8, 201, "normal_map_2")] {
+        let row = slot(name);
+        let start = row * 4;
+        assert_eq!(page[start], id as f32);
+        assert_eq!(page[start + 1], 1.25);
+        assert_eq!(page[start + 2].to_bits(), 77 + id);
         let line = src
             .lines()
             .find(|line| line.contains(&format!("let sg{node}_0 =")))
             .unwrap();
         assert!(
-            line.contains(&format!("SgTexture2DRef({id}u, 1u, 77u, 0u)")),
+            line.contains(&format!(
+                "sg_resource_parameter(sg_params.data[{row}], false)"
+            )),
             "{line}"
         );
         assert!(
@@ -615,6 +649,27 @@ fn water_detail_asset_uses_typed_normals_and_front_only_foam() {
             "{line}"
         );
     }
+    let overrides = BTreeMap::from([
+        ("wave_1_frequency".into(), SgParamValue::Scalar(2.0)),
+        ("wave_1_speed".into(), SgParamValue::Scalar(3.0)),
+        ("wave_1_amplitude".into(), SgParamValue::Scalar(0.2)),
+        (
+            "normal_map_2".into(),
+            SgParamValue::Texture(SgTexture {
+                path: "textures/replaced.png".into(),
+                ..Default::default()
+            }),
+        ),
+    ]);
+    let (changed, missing, changed_key) = pack(&overrides);
+    assert!(missing.is_empty());
+    assert_ne!(key, changed_key);
+    assert_eq!(changed[slot("wave_1_frequency") * 4], 2.0);
+    assert_eq!(changed[slot("wave_1_speed") * 4], 3.0);
+    assert_eq!(changed[slot("wave_1_amplitude") * 4], 0.2);
+    let tex = slot("normal_map_2") * 4;
+    assert_eq!(changed[tex], 9.0);
+    assert_eq!(changed[tex + 2].to_bits(), 86);
     assert!(src.contains("glass_dielectric_fresnel(unit_rd, sg211_0, ior, exiting)"));
     assert!(src.contains("glass_refract(unit_rd, sg211_0, ior, exiting)"));
     assert!(src.contains("reflect(unit_rd, sg211_0)"));

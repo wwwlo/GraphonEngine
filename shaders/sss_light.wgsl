@@ -35,7 +35,8 @@ fn fs_sss_light(in: VsOut) -> SssLightOut {
     let g0 = textureLoad(g_albedo_ao, pix, 0);
     let g1 = textureLoad(g_normal_rough, pix, 0);
     let g2 = textureLoad(g_metal, pix, 0);
-    let profile = unpack_sss_profile(textureLoad(g_sss_profile, pix, 0), g2.a);
+    let packed_profile = textureLoad(g_sss_profile, pix, 0);
+    let profile = unpack_sss_profile(packed_profile, g2.a);
     // Custom Lighting has a separate linear HDR diffuse output. Emissive
     // and specular remain in the original local light buffer.
     if (g2.b * 2.0 >= 0.25) {
@@ -54,13 +55,15 @@ fn fs_sss_light(in: VsOut) -> SssLightOut {
     let f0 = mix(vec3f(0.04), albedo, metal);
     let trans = sss_transmission(g2.a, profile);
     let weight = profile.weight * (1.0 - metal);
+    let relief_visibility = sss_profile_relief_visibility(packed_profile);
     let ao = combine_ao(textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0.0).r, in.uv);
 
     // Non-SSS pixels use exactly the existing lighting implementation.
     if (weight <= 0.0) {
         var local = vec3f(0.0);
         if (frame.sun_dir.w > 0.0) {
-            local += sun_lighting(n, normalize(frame.sun_dir.xyz), v, f0, rough, albedo, metal, trans, world, view_dist, in.uv);
+            local += sun_lighting(n, normalize(frame.sun_dir.xyz), v, f0, rough, albedo, metal, trans, world, view_dist, in.uv)
+                * relief_visibility;
         }
         local += clustered_contact_points(in.uv, view_dist, world, n, v, f0, rough, albedo, metal, trans);
         local += deferred_ambient_lighting(world, n, v, albedo, metal, rough, f0, ao);
@@ -76,7 +79,8 @@ fn fs_sss_light(in: VsOut) -> SssLightOut {
         if (frame.debug_extra.z > 0.5) {
             visibility = mirror_sun_shadow(n, world, view_dist);
         }
-        let radiance = frame.sun_color.rgb * frame.sun_dir.w * mix(1.0, visibility, frame.shadows.x);
+        let radiance = frame.sun_color.rgb * frame.sun_dir.w * mix(1.0, visibility, frame.shadows.x)
+            * relief_visibility;
         let d = sss_direct_diffuse(n, l, v, f0, albedo, metal);
         diffuse += d * radiance;
         local += max(shade(n, l, v, f0, rough, albedo, metal) - d, vec3f(0.0)) * radiance;

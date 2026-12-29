@@ -370,7 +370,14 @@ fn texture_family_mip(
                                 // (assemble ставит его в SgParam.sampler);
                                 // clamp-флаг ноды — из имени сэмплера.
                                 if let Some(h) = hint {
-                                    im.param_samplers.insert(param_slot(slot).unwrap_or(0), h);
+                                    im.param_samplers.insert(
+                                        slot.parse().map_err(|_| SgImportError::Inconsistent {
+                                            reason: format!(
+                                                "invalid texture parameter slot {slot}"
+                                            ),
+                                        })?,
+                                        h,
+                                    );
                                 }
                                 let kind = SgNodeKind::ParamTexture {
                                     name: param_name(slot),

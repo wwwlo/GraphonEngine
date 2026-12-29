@@ -726,7 +726,7 @@ impl SgCmp {
 /// Максимум параметров на граф: страница uniform-буфера — первые
 /// MAX_SG_PARAMS строк, параметр занимает одну строку (позиция — в
 /// отсортированной по имени таблице).
-pub const MAX_SG_PARAMS: usize = 16;
+pub const MAX_SG_PARAMS: usize = 128;
 /// Лимит узлов-констант в uniform-странице (SG17a): строки сразу после
 /// трансформов текстур. Константы сверх лимита инлайнятся литералами (как до SG17a)
 /// и остаются структурными.
@@ -750,9 +750,10 @@ pub const SG_CONST_BASE: usize = MAX_SG_PARAMS + MAX_SG_TEX_TRANSFORMS;
 pub const MAX_GRADIENT_KEYS: usize = 4;
 /// Всего строк страницы: параметры + трансформы текстур + константы.
 pub const SG_PAGE_ROWS: usize = MAX_SG_PARAMS + MAX_SG_TEX_TRANSFORMS + MAX_SG_CONSTS;
-/// f32 на страницу ({SG_PAGE_ROWS} × vec4 = 1 КБ — выравнивание
-/// динамического offset'а uniform).
+/// Number of f32 per dynamic-uniform page, shared by every graph host.
 pub const SG_PARAMS_PAGE_FLOATS: usize = SG_PAGE_ROWS * 4;
+// WebGPU guarantees at least 16 KiB per uniform binding and 256-byte offset alignment.
+const _: () = assert!(SG_PAGE_ROWS * 16 <= 16 * 1024 && (SG_PAGE_ROWS * 16) % 256 == 0);
 
 /// Тип параметра — выводится из значения ([`SgParamValue::ty`]).
 /// Serialize/Deserialize (SG22e): тип хранится в узле NamedConst (тип
@@ -2034,6 +2035,8 @@ pub enum SgNodeKind {
     /// Смещение UV параллаксом: uv + viewTS.xy·height·scale (составляется
     /// с SampleTexture; полный POM — рецептом через Loop, SG25).
     ParallaxOffset,
+    /// Typed height-map relief for opaque Surface materials (fragment stage only).
+    Spom,
 
     // ── Экранная геометрия (SG26b): только фрагмент (in.pos/in.world) ──
     /// Экранные UV [0,1] (y-down): in.pos.xy × frame.viewport.zw —

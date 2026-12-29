@@ -1,7 +1,7 @@
 version: 2
 name: water
 shader:
-  path: shader_graphs/water.gsg
+  path: shader_graphs/water_detail.gsg
 albedo:
 - 0.8
 - 0.8
@@ -14,6 +14,12 @@ params:
   - 0.04
   - 0.0
   - 0.18
-  alpha: 0.9
+  absorption_scale: 0.7
   distort_mix: 0.5
   distort_strength: 0.01
+  wave_1_amplitude: 0.06
+  wave_1_frequency: 0.4
+  wave_1_speed: 1.2
+  wave_2_amplitude: 0.04
+  wave_2_frequency: 0.3
+  wave_2_speed: 0.9

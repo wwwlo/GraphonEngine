@@ -57,7 +57,10 @@ fn loop_node_folds_point_lights() {
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("var sg2_acc = sg_params.data[32].rgb;"));
+    assert!(src.contains(&format!(
+        "var sg2_acc = sg_params.data[{c0}].rgb;",
+        c0 = SG_CONST_BASE
+    )));
     assert!(src.contains("for (var sg2_i = 0u; sg2_i < u32(max(sg1_0, 0.0)); sg2_i++) {"));
     // Тело — внутри цикла: PointLightByIndex читает point_lights по
     // переменной цикла (u32(max(f32(sg2_i), 0.0)) — кламп отрицательных).
@@ -115,10 +118,18 @@ fn loop_min_fold_and_splat() {
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("var sg2_acc = sg_params.data[33].x;"));
-    assert!(src
-        .contains("for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[32].x, 0.0)); sg2_i++) {"));
-    assert!(src.contains("sg2_acc = min(sg2_acc, sg_params.data[34].x);"));
+    assert!(src.contains(&format!(
+        "var sg2_acc = sg_params.data[{c1}].x;",
+        c1 = SG_CONST_BASE + 1
+    )));
+    assert!(src.contains(&format!(
+        "for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[{c0}].x, 0.0)); sg2_i++) {{",
+        c0 = SG_CONST_BASE
+    )));
+    assert!(src.contains(&format!(
+        "sg2_acc = min(sg2_acc, sg_params.data[{c2}].x);",
+        c2 = SG_CONST_BASE + 2
+    )));
     assert!(src.contains("let sg_rough = sg2_0;"));
     assert!(src.contains("let sg_emissive = vec3f(sg2_0);"));
 }
@@ -1244,9 +1255,14 @@ fn loop_node_in_post_graph_codegen_validates() {
     let src = fragment_source(post, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Константы по возрастанию id: 8.0 — строка 16, чёрный — строка 17.
-    assert!(src.contains("var sg2_acc = sg_params.data[33].rgb;"));
-    assert!(src
-        .contains("for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[32].x, 0.0)); sg2_i++) {"));
+    assert!(src.contains(&format!(
+        "var sg2_acc = sg_params.data[{c1}].rgb;",
+        c1 = SG_CONST_BASE + 1
+    )));
+    assert!(src.contains(&format!(
+        "for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[{c0}].x, 0.0)); sg2_i++) {{",
+        c0 = SG_CONST_BASE
+    )));
     // Тело — внутри for-блока (let SceneColor ниже строки for).
     let for_pos = src.find("for (var sg2_i").unwrap();
     let body = "let sg4_0 = textureSampleLevel(scene_color, linear_sampler, in.uv, 0.0).rgb;";
@@ -1329,10 +1345,18 @@ fn loop_node_in_compute_graph_breakable_prev() {
     let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Константы по возрастанию id: 8.0 — 16, init_0 — 17, init_1 — 18, 4.0 — 19.
-    assert!(src.contains("var sg2_acc0 = sg_params.data[33].x;"));
-    assert!(src.contains("var sg2_acc1 = sg_params.data[34].x;"));
-    assert!(src
-        .contains("for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[32].x, 0.0)); sg2_i++) {"));
+    assert!(src.contains(&format!(
+        "var sg2_acc0 = sg_params.data[{c1}].x;",
+        c1 = SG_CONST_BASE + 1
+    )));
+    assert!(src.contains(&format!(
+        "var sg2_acc1 = sg_params.data[{c2}].x;",
+        c2 = SG_CONST_BASE + 2
+    )));
+    assert!(src.contains(&format!(
+        "for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[{c0}].x, 0.0)); sg2_i++) {{",
+        c0 = SG_CONST_BASE
+    )));
     // prev-let — только канала 1 (канал 0 prev не читает).
     assert!(src.contains("let sg2_prev1 = sg2_acc1;"));
     assert!(
@@ -1350,7 +1374,10 @@ fn loop_node_in_compute_graph_breakable_prev() {
     );
     assert!(src.contains("let sg5_0 = vec2f(gid.xy);"));
     assert!(src.contains("let sg7_0 = (1.0 - sg6_0);"));
-    assert!(src.contains("let sg9_0 = (sg2_prev1 < sg_params.data[35].x);"));
+    assert!(src.contains(&format!(
+        "let sg9_0 = (sg2_prev1 < sg_params.data[{c3}].x);",
+        c3 = SG_CONST_BASE + 3
+    )));
     // break — ДО свёртки.
     let brk = src.find("if (!(sg9_0)) { break; }").unwrap();
     let fold0 = src.find("sg2_acc0 = (sg2_acc0 + sg7_0);").unwrap();

@@ -313,10 +313,7 @@ pub struct Renderer {
     pub(crate) cached_instance_camera_visibility: Vec<u8>,
     pub(crate) cached_instance_meshes: std::sync::Weak<crate::mesh::MeshLibrary>,
     // CPU mirrors for incremental graph parameter and graph membership uploads.
-    pub(crate) graph_pages_cache: Vec<f32>,
-    pub(crate) graph_pages_scratch: Vec<f32>,
-    pub(crate) graph_pages_had_content: bool,
-    pub(crate) graph_pages_scratch_had_content: bool,
+    pub(super) graph_pages: super::renderer_encode::GraphPageMirror,
     pub(super) graph_sources: super::bucket_membership::ResidentBucketSources,
     /// Immutable shadow allocation populations; refreshed from extraction dirty events.
     pub(crate) shadow_caster_counts: resources::ShadowCasterCountsCache,
@@ -630,10 +627,7 @@ impl Renderer {
             cached_instance_gpu_eligibility: Vec::new(),
             cached_instance_camera_visibility: Vec::new(),
             cached_instance_meshes: std::sync::Weak::new(),
-            graph_pages_cache: Vec::new(),
-            graph_pages_scratch: Vec::new(),
-            graph_pages_had_content: false,
-            graph_pages_scratch_had_content: false,
+            graph_pages: Default::default(),
             graph_sources: Default::default(),
             shadow_caster_counts: Default::default(),
             pbr_slot_population: Default::default(),
@@ -945,7 +939,7 @@ impl Renderer {
         // Never allow CPU-predicted residency to survive an aborted frame.
         // The discarded upload encoder can contain the changed sky graph's
         // dynamic parameter page; do not skip that upload on retry.
-        self.graph_pages_cache.clear();
+        self.graph_pages.invalidate();
         self.resources.last_celestial = None;
         self.resources.sky_bake_hash = None;
         if let Some(shadow) = &mut self.resources.cloud_shadow {

@@ -93,7 +93,10 @@ fn repeat_pair_matches_its_lowered_wgsl() {
     let manual = fragment_source(MESH_WGSL, Some(&lowered)).expect("WGSL из Loop(Set)");
     assert_eq!(direct, manual);
     validate_wgsl(&direct).expect("naga принимает Repeat");
-    assert!(direct.contains("var sg10_acc1 = sg_params.data[34].x;"));
+    assert!(direct.contains(&format!(
+        "var sg10_acc1 = sg_params.data[{c2}].x;",
+        c2 = SG_CONST_BASE + 2
+    )));
     assert!(direct.contains("let sg10_prev0 = sg10_acc0;"));
     assert!(direct.contains("let sg10_out0 = sg10_acc0;"));
 }

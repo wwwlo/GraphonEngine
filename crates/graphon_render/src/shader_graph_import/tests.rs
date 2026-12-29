@@ -2059,3 +2059,54 @@ fn branch_inside_loop_roundtrip() {
     let back = fragment_source_export(tpl, &imported, &crate::shader_graph::NoFnSource).unwrap();
     assert_eq!(sorted_norm(&src), sorted_norm(&back));
 }
+
+#[test]
+fn spom_import_old_surface_preserves_neutral_optional_sockets() {
+    let graph = ShaderGraph::new_surface("legacy surface");
+    let (template, _) = shader_graph::template_for(graph.kind).unwrap();
+    let source = fragment_source_export(template, &graph, &shader_graph::NoFnSource).unwrap();
+    assert!(!source.starts_with(shader_graph::SG_EXPORT_HEADER));
+    let imported = wgsl_to_graph(&source).unwrap();
+    let out = imported.nodes.iter().find(|n| matches!(n.kind, SgNodeKind::SurfaceOutput)).unwrap();
+    assert_eq!(out.kind.inputs().len(), 16);
+    assert!(!out.defaults.keys().any(|name| name.starts_with("relief_")));
+    assert!(!imported.edges.iter().any(|e| e.to_node == out.id && e.to_port >= 13));
+    assert_eq!(source, fragment_source_export(template, &imported, &shader_graph::NoFnSource).unwrap());
+}
+
+#[test]
+fn spom_tagged_export_reimports_relief_and_rejects_tampered_body() {
+    let mut graph = ShaderGraph::from_gsg_str(r#"version: 3
+kind: surface
+name: SPOM roundtrip
+nodes:
+  - {id: 1, kind: surface-output, pos: [0, 0]}
+  - {id: 2, kind: spom, pos: [0, 0], defaults: {height_channel: '3.0'}}
+  - {id: 3, kind: texture-asset-2d, path: textures/test_height.png, role: material-data, pos: [0, 0]}
+edges:
+  - {from_node: 3, from_port: 0, to_node: 2, to_port: 0}
+  - {from_node: 2, from_port: 2, to_node: 1, to_port: 13}
+  - {from_node: 2, from_port: 3, to_node: 1, to_port: 14}
+  - {from_node: 2, from_port: 4, to_node: 1, to_port: 15}
+"#).unwrap();
+    let (template, _) = shader_graph::template_for(graph.kind).unwrap();
+    let export = |g: &ShaderGraph| fragment_source_export(template, g, &shader_graph::NoFnSource).unwrap();
+    let source = export(&graph);
+    assert!(source.starts_with(shader_graph::SG_EXPORT_HEADER));
+    let imported = wgsl_to_graph(&source).unwrap();
+    assert_eq!(graph.edges, imported.edges);
+    assert_eq!(source, export(&imported));
+    let tampered = source.replace("let sg_relief_visibility = sg2_4;", "let sg_relief_visibility = 1.0;");
+    assert_ne!(source, tampered);
+    assert!(wgsl_to_graph(&tampered).is_err());
+
+    // Even non-SPOM graphs may wire a relief socket or edit its default.
+    graph.nodes.truncate(1);
+    graph.edges.clear();
+    graph.nodes[0].defaults.insert("relief_depth_offset".into(), "0.025".into());
+    let source = export(&graph);
+    assert!(source.starts_with(shader_graph::SG_EXPORT_HEADER));
+    let imported = wgsl_to_graph(&source).unwrap();
+    assert_eq!(imported.nodes[0].defaults, graph.nodes[0].defaults);
+    assert_eq!(source, export(&imported));
+}

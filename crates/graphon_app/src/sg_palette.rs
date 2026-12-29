@@ -27,6 +27,11 @@ pub(crate) fn retired_texture_creation_kind(panel_kind: SgKind, k: &SgNodeKind) 
         )
 }
 
+/// These hosts bind the native material Texture2D descriptor table.
+pub(crate) fn supports_texture_2d_property(host: SgKind) -> bool {
+    matches!(host, SgKind::Surface | SgKind::Glass | SgKind::MaterialPass)
+}
+
 pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
     if retired_texture_creation_kind(panel_kind, k) {
         return false;
@@ -40,6 +45,9 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
         )
     {
         return false;
+    }
+    if matches!(k, SgNodeKind::Spom) {
+        return matches!(panel_kind, SgKind::Surface | SgKind::Function);
     }
     if matches!(k, SgNodeKind::SampleTextureArray { .. }) {
         return matches!(
@@ -56,10 +64,7 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
         k,
         SgNodeKind::TextureAsset2D { .. } | SgNodeKind::TextureAssetParameter { .. }
     ) {
-        return matches!(
-            panel_kind,
-            SgKind::Surface | SgKind::Glass | SgKind::MaterialPass
-        );
+        return supports_texture_2d_property(panel_kind);
     }
     if matches!(
         k,
@@ -419,6 +424,10 @@ pub(crate) fn spawnable_categories(
 pub(crate) fn matches_node_search(kind: &SgNodeKind, search: &str) -> bool {
     if search.is_empty() || kind.title().to_lowercase().contains(search) {
         return true;
+    }
+    if matches!(kind, SgNodeKind::Spom) {
+        return ["parallax occlusion mapping", "silhouette parallax", "самозатенение", "параллакс"]
+            .iter().any(|alias| alias.contains(search));
     }
     matches!(kind, SgNodeKind::OneMinus)
         && (["one minus", "oneminus"]
@@ -816,6 +825,15 @@ mod tests {
             assert!(panel.model().nodes.iter().any(|n| matches!(&n.kind, SgNodeKind::TextureAssetParameter { name, .. } if name == "TerrainMap")));
         }
     }
+    #[test]
+    fn spom_search_is_restricted_to_surface_and_function_graphs() {
+        for kind in [SgKind::Surface, SgKind::Function, SgKind::Glass, SgKind::Post, SgKind::Volume, SgKind::Compute, SgKind::Free] {
+            let count = spawnable_categories(kind, &[], &[], &[], &[]).into_iter().flat_map(|(_, nodes)| nodes)
+                .filter(|node| matches!(node, SgNodeKind::Spom) && matches_node_search(node, "parallax")).count();
+            assert_eq!(count, usize::from(matches!(kind, SgKind::Surface | SgKind::Function)), "{kind:?}");
+        }
+    }
+
     #[test]
     fn one_minus_search_keeps_one_catalog_entry_per_graph_kind() {
         use SgKind::*;

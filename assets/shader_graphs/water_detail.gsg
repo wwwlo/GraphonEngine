@@ -7,701 +7,750 @@ params:
   - 0.04
   - 0.12
   - 0.18
+  desc: Цвет воды в глубине.
 - name: absorption
   default:
   - 0.35
   - 0.12
   - 0.06
+  desc: Коэффициенты поглощения RGB.
 - name: absorption_scale
   default: 1.0
+  desc: Масштаб поглощения.
 - name: alpha
   default: 1.0
+  desc: Общая непрозрачность.
+- name: detail_wave_frequency
+  default: 2.0
+  desc: Частота процедурной микроволны.
+- name: detail_wave_speed
+  default: 1.5
+  desc: Скорость фазы процедурной микроволны.
+- name: detail_wave_strength
+  default: 0.08
+  desc: Сила отклонения нормали процедурной микроволны.
 - name: distort_mix
   default: 0.5
+  desc: Доля экранного искажения.
 - name: distort_strength
   default: 0.05
+  desc: Сила преломления экранных UV.
 - name: foam_color
   default:
   - 0.9
   - 0.97
   - 1.0
+  desc: Цвет контактной пены.
 - name: foam_strength
   default: 0.8
+  desc: Интенсивность контактной пены (0–1).
 - name: foam_width
   default: 0.24
+  desc: Ширина контактной пены, м.
+- name: normal_map_1
+  default:
+    path: textures/water_Normal.png
+  desc: Первая карта нормалей (линейная Normal Map, OpenGL +Y).
+- name: normal_map_2
+  default:
+    path: textures/water_02_Normal.png
+  desc: Вторая карта нормалей (линейная Normal Map, OpenGL +Y).
 - name: normal_mix
   default: 0.5
+  desc: Смешивание двух карт нормалей (0–1).
 - name: normal_speed_1
   default:
   - 0.02
   - 0.0
+  desc: Скорость прокрутки первой карты, UV/с.
 - name: normal_speed_2
   default:
   - 0.0
   - 0.02
+  desc: Скорость прокрутки второй карты, UV/с.
 - name: normal_strength
   default: 0.22
+  desc: Сила нормалей.
 - name: normal_tiling
   default: 0.1
+  desc: Повторений карт на метр.
 - name: optical_max_distance
   default: 30.72
+  desc: Максимальная оптическая дистанция, м.
 - name: shore_fade_distance
   default: 0.5
+  desc: Дистанция затухания у берега, м.
+- name: wave_1_amplitude
+  default: 0.06
+  desc: Высота первой волны, м.
+- name: wave_1_frequency
+  default: 0.8
+  desc: Пространственная частота первой волны по X.
+- name: wave_1_speed
+  default: 1.2
+  desc: Скорость фазы первой волны.
+- name: wave_2_amplitude
+  default: 0.04
+  desc: Высота второй волны, м.
+- name: wave_2_frequency
+  default: 1.1
+  desc: Пространственная частота второй волны по Z.
+- name: wave_2_speed
+  default: 0.9
+  desc: Скорость фазы второй волны.
 nodes:
 - id: 1
   pos:
-  - -860.0
-  - 60.0
+  - -2639.5994
+  - 488.0357
   kind: time
 - id: 2
   pos:
-  - -860.0
-  - 220.0
+  - -2639.5994
+  - 565.0357
   kind: vertex-position
 - id: 3
   pos:
-  - -660.0
-  - 220.0
+  - -2385.5994
+  - 476.0357
   kind: split-vec3
 - id: 4
   pos:
-  - -860.0
-  - 380.0
-  kind: constant-scalar
-  value: 0.8
+  - -2639.5994
+  - 334.0357
+  kind: param-scalar
+  name: wave_1_frequency
 - id: 5
   pos:
-  - -860.0
-  - 500.0
-  kind: constant-scalar
-  value: 1.1
+  - -2385.5994
+  - 589.0357
+  kind: param-scalar
+  name: wave_2_frequency
 - id: 6
   pos:
-  - -860.0
-  - 620.0
-  kind: constant-scalar
-  value: 1.2
+  - -2385.5994
+  - 358.0357
+  kind: param-scalar
+  name: wave_1_speed
 - id: 7
   pos:
-  - -860.0
-  - 740.0
-  kind: constant-scalar
-  value: 0.9
+  - -2385.5994
+  - 667.0357
+  kind: param-scalar
+  name: wave_2_speed
 - id: 8
   pos:
-  - -660.0
-  - 380.0
-  kind: constant-scalar
-  value: 0.06
+  - -2639.5994
+  - 411.0357
+  kind: param-scalar
+  name: wave_1_amplitude
 - id: 9
   pos:
-  - -660.0
-  - 500.0
-  kind: constant-scalar
-  value: 0.04
+  - -2173.5994
+  - 548.0357
+  kind: param-scalar
+  name: wave_2_amplitude
 - id: 10
   pos:
-  - -460.0
-  - 220.0
+  - -2173.5994
+  - 452.0357
   kind: multiply
 - id: 11
   pos:
-  - -460.0
-  - 60.0
+  - -2173.5994
+  - 335.0357
   kind: multiply
 - id: 12
   pos:
-  - -260.0
-  - 140.0
+  - -1961.5994
+  - 405.0357
   kind: add
 - id: 13
   pos:
-  - -460.0
-  - 340.0
+  - -2173.5994
+  - 625.0357
   kind: multiply
 - id: 14
   pos:
-  - -460.0
-  - 460.0
+  - -2173.5994
+  - 720.0357
   kind: multiply
 - id: 15
   pos:
-  - -260.0
-  - 400.0
+  - -1961.5994
+  - 596.0357
   kind: add
 - id: 16
   pos:
-  - -60.0
-  - 100.0
+  - -1735.5994
+  - 631.0357
   kind: sin
 - id: 17
   pos:
-  - 140.0
-  - 100.0
+  - -1495.5994
+  - 695.0357
   kind: multiply
 - id: 18
   pos:
-  - -60.0
-  - 360.0
+  - -1735.5994
+  - 554.0357
   kind: sin
 - id: 19
   pos:
-  - 140.0
-  - 360.0
+  - -1495.5994
+  - 600.0357
   kind: multiply
 - id: 20
   pos:
-  - 340.0
-  - 220.0
+  - -1255.5994
+  - 548.0357
   kind: add
 - id: 21
   pos:
-  - -60.0
-  - 580.0
+  - -1735.5994
+  - 334.0357
   kind: cos
 - id: 22
   pos:
-  - -60.0
-  - 700.0
+  - -1735.5994
+  - 476.0357
   kind: cos
 - id: 23
   pos:
-  - -860.0
-  - 860.0
+  - -1961.5994
+  - 310.0357
   kind: multiply
 - id: 24
   pos:
-  - -860.0
-  - 980.0
+  - -1961.5994
+  - 500.0357
   kind: multiply
 - id: 25
   pos:
-  - 140.0
-  - 580.0
+  - -1495.5994
+  - 310.0357
   kind: multiply
 - id: 26
   pos:
-  - 140.0
-  - 700.0
+  - -1495.5994
+  - 505.0357
   kind: multiply
 - id: 27
   pos:
-  - -660.0
-  - 620.0
+  - -1495.5994
+  - 428.0357
   kind: constant-scalar
   value: 0.0
 - id: 28
   pos:
-  - 340.0
-  - 520.0
+  - -1255.5994
+  - 310.0357
   kind: subtract
 - id: 29
   pos:
-  - 340.0
-  - 640.0
+  - -1255.5994
+  - 452.0357
   kind: subtract
 - id: 30
   pos:
-  - 540.0
-  - 100.0
+  - -973.59937
+  - 446.0357
   kind: combine-vec3
 - id: 31
   pos:
-  - 540.0
-  - 360.0
+  - -973.59937
+  - 310.0357
   kind: combine-vec3
 - id: 32
   pos:
-  - 740.0
-  - 220.0
+  - -761.59937
+  - 310.0357
   kind: vertex-output
 - id: 40
   pos:
-  - -860.0
-  - 1100.0
+  - -1495.5994
+  - 1272.0356
   kind: time
 - id: 41
   pos:
-  - -860.0
-  - 1240.0
+  - -1735.5994
+  - 1037.0356
   kind: world-pos
 - id: 42
   pos:
-  - -660.0
-  - 1240.0
+  - -1495.5994
+  - 842.0357
   kind: split-vec3
 - id: 43
   pos:
-  - -860.0
-  - 1380.0
-  kind: constant-scalar
-  value: 2.0
+  - -2639.5994
+  - 818.0357
+  kind: param-scalar
+  name: detail_wave_frequency
 - id: 44
   pos:
-  - -860.0
-  - 1500.0
-  kind: constant-scalar
-  value: 1.5
+  - -1495.5994
+  - 1154.0356
+  kind: param-scalar
+  name: detail_wave_speed
 - id: 45
   pos:
-  - -460.0
-  - 1240.0
+  - -1255.5994
+  - 818.0357
   kind: multiply
 - id: 46
   pos:
-  - -460.0
-  - 1100.0
+  - -1255.5994
+  - 1154.0356
   kind: multiply
 - id: 47
   pos:
-  - -260.0
-  - 1170.0
+  - -973.59937
+  - 818.0357
   kind: add
 - id: 48
   pos:
-  - -460.0
-  - 1360.0
+  - -1255.5994
+  - 1036.0356
   kind: multiply
 - id: 49
   pos:
-  - -460.0
-  - 1480.0
+  - -1255.5994
+  - 1272.0356
   kind: multiply
 - id: 50
   pos:
-  - -260.0
-  - 1420.0
+  - -973.59937
+  - 1036.0356
   kind: subtract
 - id: 51
   pos:
-  - -60.0
-  - 1170.0
+  - -761.59937
+  - 818.0357
   kind: sin
 - id: 52
   pos:
-  - -60.0
-  - 1420.0
+  - -761.59937
+  - 1036.0356
   kind: sin
 - id: 53
   pos:
-  - -660.0
-  - 1520.0
-  kind: constant-scalar
-  value: 0.08
+  - -761.59937
+  - 918.0357
+  kind: param-scalar
+  name: detail_wave_strength
 - id: 54
   pos:
-  - 140.0
-  - 1170.0
+  - -535.59937
+  - 818.0357
   kind: multiply
 - id: 55
   pos:
-  - 140.0
-  - 1420.0
+  - -535.59937
+  - 1036.0356
   kind: multiply
 - id: 56
   pos:
-  - 103.175476
-  - 1297.488
+  - -535.59937
+  - 936.0357
   kind: constant-scalar
   value: 0.0
 - id: 57
   pos:
-  - 340.0
-  - 1290.0
+  - -309.59937
+  - 818.0357
   kind: combine-vec3
 - id: 58
   pos:
-  - 140.0
-  - 1560.0
+  - -309.59937
+  - 718.0357
   kind: normal
 - id: 59
   pos:
-  - 540.0
-  - 1290.0
+  - -83.599365
+  - 718.0357
   kind: add
 - id: 60
   pos:
-  - 685.44403
-  - 1300.9111
+  - 128.40063
+  - 718.0357
   kind: normalize
 - id: 64
   pos:
-  - 740.0
-  - 1560.0
+  - 1032.4006
+  - 1106.0356
   kind: glass-fresnel
 - id: 66
   pos:
-  - 805.6059
-  - 1169.9999
+  - 1032.4006
+  - 975.0357
   kind: screen-probe
   mode: refract
 - id: 67
   pos:
-  - 894.03723
-  - 1385.0682
+  - 1032.4006
+  - 672.0357
   kind: screen-probe
   mode: reflect
 - id: 69
   pos:
-  - 1140.0
-  - 1170.0
+  - 1498.4006
+  - 855.0357
   kind: lerp
 - id: 70
   pos:
-  - 1140.0
-  - 1360.0
+  - 2656.4006
+  - 625.0357
   kind: lerp
 - id: 72
   pos:
-  - 2200.0
-  - 1450.0
+  - 3320.4006
+  - 310.0357
   kind: glass-output
 - id: 73
   pos:
-  - 872.5454
-  - 964.8414
+  - 1286.4006
+  - 819.0357
   kind: param-vec3
   name: WATER_DEEP
 - id: 74
   pos:
-  - 1206.4801
-  - 996.08795
+  - 2444.4006
+  - 334.0357
   kind: param-scalar
   name: alpha
 - id: 75
   pos:
-  - 540.0
-  - 1960.0
+  - 1032.4006
+  - 595.0357
   kind: screen-position
 - id: 76
   pos:
-  - 340.0
-  - 1960.0
+  - 1032.4006
+  - 518.0357
   kind: swizzle
   mask: xy
 - id: 77
   pos:
-  - 740.0
-  - 1960.0
+  - 1286.4006
+  - 494.0357
   kind: multiply
 - id: 78
   pos:
-  - 940.0
-  - 1960.0
+  - 1498.4006
+  - 642.0357
   kind: add
 - id: 79
   pos:
-  - 1140.0
-  - 1960.0
+  - 1950.4006
+  - 785.0357
   kind: scene-color
 - id: 80
   pos:
-  - 740.0
-  - 2120.0
+  - 764.40063
+  - 494.0357
   kind: param-scalar
   name: distort_strength
 - id: 81
   pos:
-  - 1340.0
-  - 2120.0
+  - 2204.4006
+  - 787.0357
   kind: param-scalar
   name: distort_mix
 - id: 82
   pos:
-  - 1340.0
-  - 1900.0
+  - 2444.4006
+  - 609.0357
   kind: lerp
 - id: 83
   pos:
-  - 540.0
-  - 2320.0
+  - 1498.4006
+  - 547.0357
   kind: planar-reflection
 - id: 84
   pos:
-  - 900.0
-  - 2320.0
+  - 1950.4006
+  - 672.0357
   kind: lerp
 - id: 85
   pos:
-  - 700.0
-  - 1000.0
+  - 764.40063
+  - 571.0357
   kind: object-roughness
 - id: 86
   pos:
-  - 540.0
-  - 2500.0
+  - 1498.4006
+  - 470.0357
   kind: glass-entering
 - id: 87
   pos:
-  - 1030.0
-  - 2100.0
+  - 1738.4006
+  - 769.0357
   kind: depth-safe-screen-uv
 - id: 88
   pos:
-  - 1050.0
-  - 2500.0
+  - 764.40063
+  - 648.0357
   kind: param-vec3
   name: absorption
 - id: 89
   pos:
-  - 1050.0
-  - 2640.0
+  - 1032.4006
+  - 898.0357
   kind: param-scalar
   name: optical_max_distance
 - id: 90
   pos:
-  - 1330.0
-  - 1060.0
+  - 1286.4006
+  - 896.0357
   kind: glass-transmission
 - id: 91
   pos:
-  - 1330.0
-  - 2290.0
+  - 1950.4006
+  - 862.0357
   kind: glass-transmission
 - id: 92
   pos:
-  - 1540.0
-  - 2100.0
+  - 2204.4006
+  - 673.0357
   kind: lerp
 - id: 93
   pos:
-  - 800.0
-  - 2500.0
+  - 1738.4006
+  - 671.0357
   kind: multiply
 - id: 94
   pos:
-  - 1550.0
-  - 2600.0
+  - 2444.4006
+  - 434.0357
   kind: depth-fade
 - id: 95
   pos:
-  - 1300.0
-  - 2600.0
+  - 2204.4006
+  - 434.0357
   kind: param-scalar
   name: shore_fade_distance
 - id: 96
   pos:
-  - 1760.0
-  - 2500.0
+  - 2656.4006
+  - 334.0357
   kind: multiply
 - id: 97
   pos:
-  - 1970.0
-  - 2450.0
+  - 2882.4006
+  - 310.0357
   kind: lerp
 - id: 98
   pos:
-  - 1560.0
-  - 2800.0
+  - 2656.4006
+  - 452.0357
   kind: constant-scalar
   value: 1.0
 - id: 99
   pos:
-  - 1760.0
-  - 1500.0
+  - 1286.4006
+  - 590.0357
   kind: glass-camera-transmittance
 - id: 100
   pos:
-  - 1970.0
-  - 1450.0
+  - 2882.4006
+  - 547.0357
   kind: lerp
 - id: 102
   pos:
-  - 1330.0
-  - 1380.0
+  - 1286.4006
+  - 704.0357
   kind: glass-reflection-transmittance
 - id: 103
   pos:
-  - 1550.0
-  - 1380.0
+  - 1498.4006
+  - 738.0357
   kind: lerp
 - id: 190
   pos:
-  - -380.0
-  - -510.0
+  - -1495.5994
+  - 1503.0356
   kind: param-scalar
   name: normal_tiling
 - id: 191
   pos:
-  - -615.0
-  - -510.0
+  - -1495.5994
+  - 1349.0356
   kind: param-vec2
   name: normal_speed_1
 - id: 192
   pos:
-  - -850.0
-  - -510.0
+  - -1495.5994
+  - 1580.0356
   kind: param-vec2
   name: normal_speed_2
 - id: 193
   pos:
-  - -1085.0
-  - -510.0
+  - -761.59937
+  - 1280.0356
   kind: param-scalar
   name: normal_mix
 - id: 194
   pos:
-  - -1320.0
-  - -510.0
+  - -309.59937
+  - 931.0357
   kind: param-scalar
   name: normal_strength
 - id: 196
   pos:
-  - -1790.0
-  - -510.0
+  - -1495.5994
+  - 1426.0356
   kind: swizzle
   mask: xz
 - id: 197
   pos:
-  - -380.0
-  - -705.0
+  - -1255.5994
+  - 1462.0356
   kind: multiply
 - id: 198
   pos:
-  - -615.0
-  - -705.0
+  - -1255.5994
+  - 1367.0356
   kind: multiply
 - id: 199
   pos:
-  - -850.0
-  - -705.0
+  - -1255.5994
+  - 1557.0356
   kind: multiply
 - id: 200
   pos:
-  - -1085.0
-  - -705.0
+  - -973.59937
+  - 1131.0356
   kind: add
 - id: 201
   pos:
-  - -1320.0
-  - -705.0
+  - -973.59937
+  - 1303.0356
   kind: add
 - id: 202
   pos:
-  - -1555.0
-  - -705.0
+  - -761.59937
+  - 1113.0356
   kind: sample-texture
   ty: normal
 - id: 203
   pos:
-  - -1790.0
-  - -705.0
+  - -761.59937
+  - 1357.0356
   kind: sample-texture
   ty: normal
 - id: 204
   pos:
-  - -380.0
-  - -900.0
+  - -535.59937
+  - 1131.0356
   kind: lerp
 - id: 205
   pos:
-  - -615.0
-  - -900.0
+  - -309.59937
+  - 1008.0357
   kind: swizzle
   mask: xy
 - id: 206
   pos:
-  - -850.0
-  - -900.0
+  - -83.599365
+  - 813.0357
   kind: multiply
 - id: 207
   pos:
-  - -1085.0
-  - -900.0
+  - 128.40063
+  - 795.0357
   kind: split-vec2
 - id: 209
   pos:
-  - -1555.0
-  - -900.0
+  - 340.40063
+  - 742.0357
   kind: combine-vec3
 - id: 210
   pos:
-  - -1790.0
-  - -900.0
+  - 552.40063
+  - 718.0357
   kind: add
 - id: 211
   pos:
-  - -380.0
-  - -1095.0
+  - 764.40063
+  - 802.0357
   kind: normalize
 - id: 212
   pos:
-  - -615.0
-  - -1095.0
+  - 1738.4006
+  - 594.0357
   kind: param-scalar
   name: foam_width
 - id: 213
   pos:
-  - -850.0
-  - -1095.0
+  - 1950.4006
+  - 594.0357
   kind: depth-fade
 - id: 214
   pos:
-  - -1085.0
-  - -1095.0
+  - 2204.4006
+  - 512.0357
   kind: param-scalar
   name: foam_strength
 - id: 215
   pos:
-  - -1320.0
-  - -1095.0
+  - 2204.4006
+  - 594.0357
   kind: one-minus
 - id: 216
   pos:
-  - -1555.0
-  - -1095.0
+  - 2444.4006
+  - 512.0357
   kind: multiply
 - id: 217
   pos:
-  - -1790.0
-  - -1095.0
+  - 2882.4006
+  - 660.0357
   kind: param-vec3
   name: foam_color
 - id: 218
   pos:
-  - -380.0
-  - -1290.0
+  - 3108.4006
+  - 446.0357
   kind: lerp
 - id: 222
   pos:
-  - -1320.0
-  - -1290.0
+  - 3108.4006
+  - 310.0357
   kind: lerp
 - id: 234
   pos:
-  - -850.0
-  - -1680.0
+  - 2656.4006
+  - 529.0357
   kind: multiply
 - id: 240
   pos:
-  - -360.0
-  - 2650.0
+  - 764.40063
+  - 725.0357
   kind: param-scalar
   name: absorption_scale
 - id: 241
   pos:
-  - -130.0
-  - 2650.0
+  - 1032.4006
+  - 803.0357
   kind: multiply
 - id: 242
   pos:
-  - 850.0
-  - 3050.0
+  - 2882.4006
+  - 470.0357
   kind: saturate
 - id: 302
   pos:
-  - -1775.0
-  - -630.0
-  kind: texture-asset-2d
-  path: textures/water_Normal.png
-  role: material-data
+  - -973.59937
+  - 1226.0356
+  kind: texture-asset-parameter
+  name: normal_map_1
 - id: 303
   pos:
-  - -2010.0
-  - -630.0
-  kind: texture-asset-2d
-  path: textures/water_02_Normal.png
-  role: material-data
+  - -973.59937
+  - 1398.0356
+  kind: texture-asset-parameter
+  name: normal_map_2
 edges:
 - from_node: 2
   from_port: 0

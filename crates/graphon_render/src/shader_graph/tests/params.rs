@@ -316,8 +316,14 @@ fn buffered_consts_slots_codegen_and_structure_key() {
     );
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[32].x));"));
-    assert!(src.contains("pow(sg3_0, vec3f(sg_params.data[33].x))"));
+    assert!(src.contains(&format!(
+        "let sg3_0 = (sg1_0 * vec3f(sg_params.data[{c0}].x));",
+        c0 = SG_CONST_BASE
+    )));
+    assert!(src.contains(&format!(
+        "pow(sg3_0, vec3f(sg_params.data[{c1}].x))",
+        c1 = SG_CONST_BASE + 1
+    )));
     // Правка значения буферизованной константы — не структура.
     assert_eq!(g.structure_key(), mk(3.0).structure_key());
     // А страница и её ключ меняются.
@@ -375,10 +381,10 @@ fn consts_over_limit_fall_back_to_inline() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // n1 в странице (базовый слот SG_CONST_BASE), n17 — последняя, за
-    // лимитом → литерал; data[48] — за границей страницы (было бы без фолбэка).
-    assert!(src.contains("sg_params.data[32].x"));
+    // лимитом → литерал; data[SG_PAGE_ROWS] — за границей страницы (было бы без фолбэка).
+    assert!(src.contains(&format!("sg_params.data[{c0}].x", c0 = SG_CONST_BASE)));
     assert!(src.contains("17"));
-    assert!(!src.contains("sg_params.data[48]"));
+    assert!(!src.contains(&format!("sg_params.data[{SG_PAGE_ROWS}]")));
     // Смена за-лимитной константы остаётся структурной.
     let mut g2 = g.clone();
     for n in &mut g2.nodes {
@@ -430,14 +436,14 @@ fn const_only_graph_decl_and_export_inlines() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("var<uniform> sg_params"));
-    assert!(src.contains("sg_params.data[32].rgb"));
+    assert!(src.contains(&format!("sg_params.data[{c0}].rgb", c0 = SG_CONST_BASE)));
     let exported = fragment_source_export(MESH_WGSL, &g, &NoFnSource).unwrap();
     validate_wgsl(&exported).unwrap();
     assert!(
         exported.contains("vec3f(0.2, 0.4, 0.6)"),
         "экспорт инлайнит литерал: {exported}"
     );
-    assert!(!exported.contains("sg_params.data[32]"));
+    assert!(!exported.contains(&format!("sg_params.data[{c0}]", c0 = SG_CONST_BASE)));
 }
 
 /// SG8: узел-параметр без объявления в таблице и несовместимый тип —
@@ -504,7 +510,7 @@ fn param_validation_errors() {
 }
 
 /// GPU Storage codegen must accept layouts beyond the legacy uniform-page
-/// limit without changing the existing <=16-parameter production path.
+/// limit without changing the existing fixed-page production path.
 #[test]
 fn storage_codegen_compiles_17_64_and_256_dynamic_parameters() {
     for count in [17usize, 64, 256] {
@@ -1111,8 +1117,8 @@ fn sg28_sampler_hint_param_texture_uses_preset() {
     );
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("sg_resource_sample_grad(sg_resource_parameter(sg_params.data[0], false), sg_smp_point_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
-    assert!(!src.contains("textureSample(material_data_tex, sg_smp_point_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
+    assert!(src.contains(&format!("sg_resource_sample_grad(sg_resource_parameter(sg_params.data[0], false), sg_smp_point_clamp, (sg2_0 * sg_params.data[{uv0}].xy + sg_params.data[{uv0}].zw),", uv0 = SG_TEX_TRANSFORM_BASE)));
+    assert!(!src.contains(&format!("textureSample(material_data_tex, sg_smp_point_clamp, (sg2_0 * sg_params.data[{uv0}].xy + sg_params.data[{uv0}].zw),", uv0 = SG_TEX_TRANSFORM_BASE)));
     assert!(
         src.contains("@group(1) @binding(12) var sg_smp_point_clamp: sampler;"),
         "декларация задействованного пресета с биндингом g1b12"
@@ -1754,25 +1760,37 @@ fn sg22_static_int_bool_switch() {
     let src = fragment_source(MESH_WGSL, Some(&mk(1, false))).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(
-        src.contains("let sg2_0 = sg_params.data[32].x;"),
+        src.contains(&format!(
+            "let sg2_0 = sg_params.data[{c0}].x;",
+            c0 = SG_CONST_BASE
+        )),
         "Int: ≠0 → true-ветка"
     );
     assert!(
-        !src.contains("sg_params.data[33]"),
+        !src.contains(&format!("sg_params.data[{c1}]", c1 = SG_CONST_BASE + 1)),
         "мёртвая false-ветка Int не эмитится"
     );
     assert!(
-        src.contains("let sg3_0 = sg_params.data[35].x;"),
+        src.contains(&format!(
+            "let sg3_0 = sg_params.data[{c3}].x;",
+            c3 = SG_CONST_BASE + 3
+        )),
         "Bool: false → false-ветка"
     );
     assert!(
-        !src.contains("sg_params.data[34]"),
+        !src.contains(&format!("sg_params.data[{c2}]", c2 = SG_CONST_BASE + 2)),
         "мёртвая true-ветка Bool не эмитится"
     );
     // Инверсии.
     let src2 = fragment_source(MESH_WGSL, Some(&mk(0, true))).unwrap();
-    assert!(src2.contains("let sg2_0 = sg_params.data[33].x;"));
-    assert!(src2.contains("let sg3_0 = sg_params.data[34].x;"));
+    assert!(src2.contains(&format!(
+        "let sg2_0 = sg_params.data[{c1}].x;",
+        c1 = SG_CONST_BASE + 1
+    )));
+    assert!(src2.contains(&format!(
+        "let sg3_0 = sg_params.data[{c2}].x;",
+        c2 = SG_CONST_BASE + 2
+    )));
 }
 
 /// SG22a: нода ждёт свой тип параметра — несовпадение даёт BadParam.
@@ -2434,7 +2452,10 @@ fn sg42f_param_array_codegen_and_guards() {
     g.edges.push(e(3, 0, 1, 0));
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("sg_params.data[0 + min(max(i32(sg_params.data[32].x), 0), 4 - 1)].x"));
+    assert!(src.contains(&format!(
+        "sg_params.data[0 + min(max(i32(sg_params.data[{c0}].x), 0), 4 - 1)].x",
+        c0 = SG_CONST_BASE
+    )));
 
     // ParamScalar на массиве — ошибка варианта.
     let mut bad = ShaderGraph::new_surface("42f_bad");
@@ -2456,10 +2477,10 @@ fn sg42f_param_array_codegen_and_guards() {
     bad2.edges.push(e(2, 0, 1, 0));
     assert!(fragment_source(MESH_WGSL, Some(&bad2)).is_err());
 
-    // Переполнение страницы: массив 8 + 9 скаляров = 17 строк > 16.
+    // Переполнение страницы: 8 строк массива плюс скаляры превышают общий лимит на одну строку.
     let mut bad3 = ShaderGraph::new_surface("42f_bad3");
     bad3.params.push(sg42f_array_param("w", 8, &[0.0; 8]));
-    for i in 0..9 {
+    for i in 0..(MAX_SG_PARAMS + 1 - 8) {
         bad3.params.push(SgParam {
             name: format!("p{i}"),
             default: SgParamValue::Scalar(0.5),

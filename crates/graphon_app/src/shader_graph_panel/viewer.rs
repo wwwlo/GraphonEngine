@@ -209,6 +209,7 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::BakedTexture { .. }
         | SgNodeKind::SampleCubemap { .. }
         | SgNodeKind::BakedCubemap { .. }
+        | SgNodeKind::Spom
         | SgNodeKind::SampleNormal { .. }
         | SgNodeKind::NormalFromHeight { .. }
         | SgNodeKind::TriplanarTexture { .. }
@@ -1138,6 +1139,8 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     | SgNodeKind::TriplanarBaked { .. } => {
                         ["rgb", "a", "rgba", "r", "g", "b"][pin.id.output as usize % 6]
                     }
+                    SgNodeKind::Spom => ["uv", "depth", "ray_offset", "coverage", "visibility"]
+                        [pin.id.output.min(4)],
                     SgNodeKind::ScreenProbe { .. } => {
                         ["color", "uv", "hit", "distance"][pin.id.output.min(3)]
                     }

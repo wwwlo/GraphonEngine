@@ -1,6 +1,6 @@
-// Параметры и константы шейдер-графа (SG8/SG17a): страница uniform кадра; строки 0..16 — параметры (позиция в таблице params), 16..32 — трансформы UV текстурных параметров (по слоту параметра: tiling .xy, offset .zw), 32..48 — константы (позиция по возрастанию id ноды).
+// Параметры и константы шейдер-графа (SG8/SG17a): страница uniform кадра; строки 0..128 — параметры (позиция в таблице params), 128..256 — трансформы UV текстурных параметров (по слоту параметра: tiling .xy, offset .zw), 256..272 — константы (позиция по возрастанию id ноды).
 struct SgParams {
-    data: array<vec4f, 48>,
+    data: array<vec4f, 272>,
 }
 @group(1) @binding(3) var<uniform> sg_params: SgParams;
 
@@ -408,10 +408,10 @@ fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
     let sg11_0 = (frame.sun_color.rgb * frame.sun_dir.w);
     let sg12_0 = (vec3f(sg10_0) * sg11_0);
     let sg13_0 = frame.ambient_sky.rgb;
-    let sg15_0 = (sg13_0 * vec3f(sg_params.data[32].x));
+    let sg15_0 = (sg13_0 * vec3f(sg_params.data[256].x));
     let sg16_0 = (sg12_0 + sg15_0);
     let sg17_0 = frame.params.w;
-    var sg18_acc = sg_params.data[33].rgb;
+    var sg18_acc = sg_params.data[257].rgb;
     for (var sg18_i = 0u; sg18_i < u32(max(sg17_0, 0.0)); sg18_i++) {
         let sg20_0 = point_lights[u32(max(f32(sg18_i), 0.0))].pos_radius.xyz;
         let sg20_1 = point_lights[u32(max(f32(sg18_i), 0.0))].pos_radius.w;
@@ -441,7 +441,7 @@ fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
     let sg18_0 = sg18_acc;
     let sg33_0 = (sg16_0 + sg18_0);
     let sg34_0 = (sg4_0 * sg33_0);
-    let sg36_0 = (sg34_0 * vec3f(sg_params.data[34].x));
+    let sg36_0 = (sg34_0 * vec3f(sg_params.data[258].x));
     let sg42_0 = sg_params.data[1].x;
     let sg_albedo = sg4_0;
     let sg_rough = sg42_0;

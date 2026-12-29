@@ -3,93 +3,215 @@ use super::bucket_membership::{self, DrawBucket, EligibilitySchema, MembershipSc
 use super::*;
 use graphon_runtime_config::Key as RuntimeKey;
 
-// Compare complete GPU pages so uploads never split a slot or material page.
-// Bitwise comparison is required: shader parameters may contain encoded u32.
-fn dirty_graph_pages<T>(
-    previous: &[T],
-    current: &[T],
-    words_per_page: usize,
-    equal: impl Fn(&T, &T) -> bool,
-) -> Vec<std::ops::Range<usize>> {
-    assert!(words_per_page > 0);
-    if current.is_empty() {
-        return Vec::new();
-    }
-    if previous.len() != current.len() {
-        return vec![0..current.len()];
-    }
-    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
-    let mut changed_words = 0usize;
-    for (page, values) in current.chunks(words_per_page).enumerate() {
-        let start = page * words_per_page;
-        let old = &previous[start..start + values.len()];
-        if values.iter().zip(old).all(|(a, b)| equal(a, b)) {
-            continue;
+/// CPU mirror for the dynamic uniform buffer. Only complete pages referenced
+/// this frame can change. A page disappearing from the graph table is explicitly
+/// restored to zero; untouched, never-used slots match WebGPU's zero initialization.
+#[derive(Default)]
+pub(super) struct GraphPageMirror {
+    words: Vec<f32>,
+    touched: Vec<bool>,
+    previous_slots: Vec<usize>,
+    current_slots: Vec<usize>,
+    changed_slots: Vec<usize>,
+    must_republish: bool,
+}
+
+impl GraphPageMirror {
+    fn begin(&mut self, slots: usize, words_per_page: usize) {
+        debug_assert!(self.current_slots.is_empty());
+        debug_assert!(self.changed_slots.is_empty());
+        assert_ne!(words_per_page, 0);
+        // The layout is constant over a renderer's lifetime. Allocate only
+        // one CPU table; do not zero or inspect its contents on frame begin.
+        let words = slots * words_per_page;
+        if self.words.is_empty() {
+            self.words.resize(words, 0.0);
+            self.touched.resize(slots, false);
         }
-        changed_words += values.len();
-        if let Some(last) = ranges.last_mut() {
-            if last.end == start {
-                last.end += values.len();
-                continue;
+        assert_eq!(self.words.len(), words);
+        assert_eq!(self.touched.len(), slots);
+    }
+
+    fn write(&mut self, slot: usize, values: &[f32]) {
+        debug_assert_eq!(self.words.len(), self.touched.len() * values.len());
+        if !self.touched[slot] {
+            self.touched[slot] = true;
+            self.current_slots.push(slot);
+        }
+        let start = slot * values.len();
+        let dst = &mut self.words[start..start + values.len()];
+        // The generation words of a texture descriptor can be arbitrary f32
+        // payloads. Normal float equality loses NaNs and signed zero.
+        if f32_bytes(dst) != f32_bytes(values) {
+            dst.copy_from_slice(values);
+            self.changed_slots.push(slot);
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        // Queue writes for an aborted frame may or may not have executed.
+        // Republish the entire canonical mirror, including zero slots.
+        self.must_republish = true;
+    }
+
+    fn finish(&mut self, force_full: bool) -> Vec<std::ops::Range<usize>> {
+        let words_per_page = self.words.len() / self.touched.len();
+        for &slot in &self.previous_slots {
+            if !self.touched[slot] {
+                let start = slot * words_per_page;
+                let dst = &mut self.words[start..start + words_per_page];
+                if dst.iter().any(|v| v.to_bits() != 0) {
+                    dst.fill(0.0);
+                    self.changed_slots.push(slot);
+                }
             }
         }
-        ranges.push(start..start + values.len());
-    }
-    // Avoid hundreds of queue operations for heavily modified scenes.
-    if ranges.len() > 64 || changed_words * 2 >= current.len() {
-        vec![0..current.len()]
-    } else {
-        ranges
+        for &slot in &self.current_slots {
+            self.touched[slot] = false;
+        }
+        self.previous_slots.clear();
+        std::mem::swap(&mut self.previous_slots, &mut self.current_slots);
+
+        let republish = std::mem::take(&mut self.must_republish);
+        if force_full || republish {
+            self.changed_slots.clear();
+            return vec![0..self.words.len()];
+        }
+        self.changed_slots.sort_unstable();
+        self.changed_slots.dedup();
+        let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+        // Keep the previous dense-upload policy for heavily modified scenes.
+        if self.changed_slots.len() * 2 >= self.touched.len() {
+            self.changed_slots.clear();
+            return vec![0..self.words.len()];
+        }
+        for slot in self.changed_slots.drain(..) {
+            let start = slot * words_per_page;
+            if let Some(last) = ranges.last_mut() {
+                if last.end == start {
+                    last.end += words_per_page;
+                    continue;
+                }
+            }
+            ranges.push(start..start + words_per_page);
+        }
+        if ranges.len() > 64 {
+            vec![0..self.words.len()]
+        } else {
+            ranges
+        }
     }
 }
 
 #[cfg(test)]
 mod graph_dirty_page_tests {
-    use super::dirty_graph_pages;
+    use super::GraphPageMirror;
 
     #[test]
     fn unchanged_pages_with_nan_payloads_are_not_uploaded() {
-        let words = vec![f32::from_bits(0x7fc0_0001); 256];
-        assert!(
-            dirty_graph_pages(&words, &words, 16, |a, b| { a.to_bits() == b.to_bits() }).is_empty()
-        );
+        let mut mirror = GraphPageMirror::default();
+        let page = [f32::from_bits(0x7fc0_0001); 16];
+        mirror.begin(16, 16);
+        mirror.write(7, &page);
+        assert_eq!(mirror.finish(false), [112..128]);
+        mirror.begin(16, 16);
+        mirror.write(7, &page);
+        assert!(mirror.finish(false).is_empty());
     }
 
     #[test]
     fn changed_pages_are_coalesced_and_zeroed_slots_are_uploaded() {
-        let old = vec![0u32; 256];
-        let mut current = old.clone();
-        current[1] = 3;
-        current[16] = 9;
-        current[160] = 2;
-        assert_eq!(
-            dirty_graph_pages(&old, &current, 16, |a, b| a == b),
-            vec![0..32, 160..176],
-        );
-        current[160] = 0;
-        assert_eq!(
-            dirty_graph_pages(&old, &current, 16, |a, b| a == b),
-            vec![0..32],
-        );
-        assert_eq!(
-            dirty_graph_pages(&current, &old, 16, |a, b| a == b),
-            vec![0..32],
-        );
+        let mut mirror = GraphPageMirror::default();
+        mirror.begin(16, 16);
+        mirror.write(10, &[3.0; 16]);
+        mirror.write(1, &[2.0; 16]);
+        mirror.write(0, &[1.0; 16]);
+        assert_eq!(mirror.finish(false), [0..32, 160..176]);
+
+        mirror.begin(16, 16);
+        mirror.write(10, &[3.0; 16]);
+        assert_eq!(mirror.finish(false), [0..32]);
+        assert_eq!(&mirror.words[..32], &[0.0; 32]);
+        mirror.begin(16, 16);
+        assert_eq!(mirror.finish(false), [160..176]);
+        mirror.begin(16, 16);
+        assert!(mirror.finish(false).is_empty());
+        mirror.begin(16, 16);
+        mirror.write(1, &[2.0; 16]);
+        assert_eq!(mirror.finish(false), [16..32]);
     }
 
     #[test]
     fn bitwise_float_changes_are_detected() {
-        let old = vec![0.0f32; 256];
-        let mut new = old.clone();
-        new[18] = -0.0;
-        assert_eq!(
-            dirty_graph_pages(&old, &new, 16, |a, b| a.to_bits() == b.to_bits()),
-            vec![16..32],
-        );
-        assert_eq!(
-            dirty_graph_pages(&[], &new, 16, |a, b| a.to_bits() == b.to_bits()),
-            vec![0..256],
-        );
+        let mut mirror = GraphPageMirror::default();
+        let mut page = [0.0; 16];
+        page[2] = -0.0;
+        mirror.begin(16, 16);
+        mirror.write(1, &page);
+        assert_eq!(mirror.finish(false), [16..32]);
+        assert_eq!(mirror.words[18].to_bits(), (-0.0f32).to_bits());
+        mirror.begin(16, 16);
+        page[2] = f32::from_bits(0x7fc0_0001);
+        mirror.write(1, &page);
+        page[2] = f32::from_bits(0x7fc0_0002);
+        mirror.write(1, &page);
+        assert_eq!(mirror.finish(false), [16..32]);
+        assert_eq!(mirror.words[18].to_bits(), 0x7fc0_0002);
+        mirror.begin(16, 16);
+        mirror.write(1, &page);
+        assert!(mirror.finish(false).is_empty());
+    }
+
+    #[test]
+    fn published_ranges_reconstruct_dense_last_writer_wins_reference() {
+        const SLOTS: usize = 97;
+        const WORDS: usize = 8;
+        let mut mirror = GraphPageMirror::default();
+        let mut gpu = vec![0.0; SLOTS * WORDS];
+        for frame in 0..65 {
+            mirror.begin(SLOTS, WORDS);
+            let mut reference = vec![0.0; SLOTS * WORDS];
+            // Exercise a mix of sparse, highly changed, duplicate, and empty
+            // frames. NaN payloads must be preserved through every upload.
+            let count = [0, 1, 7, 47, 96][frame % 5];
+            for i in 0..count {
+                let slot = (frame * 31 + i * 19) % SLOTS;
+                let mut values = [frame as f32; WORDS];
+                values[2] = f32::from_bits(0x7fc0_0000 + i as u32);
+                if i % 3 == 0 {
+                    mirror.write(slot, &[0.0; WORDS]);
+                }
+                mirror.write(slot, &values);
+                reference[slot * WORDS..(slot + 1) * WORDS].copy_from_slice(&values);
+            }
+            if frame % 17 == 0 {
+                // Unknown partial submission before a retry.
+                gpu.fill(-0.0);
+                mirror.invalidate();
+            }
+            for range in mirror.finish(frame % 11 == 0) {
+                gpu[range.clone()].copy_from_slice(&mirror.words[range]);
+            }
+            assert_eq!(super::f32_bytes(&gpu), super::f32_bytes(&reference));
+        }
+    }
+
+    #[test]
+    fn forced_upload_and_abort_republish_even_when_empty() {
+        let mut mirror = GraphPageMirror::default();
+        mirror.begin(16, 16);
+        assert!(mirror.finish(false).is_empty());
+        mirror.begin(16, 16);
+        assert_eq!(mirror.finish(true), [0..256]);
+        mirror.begin(16, 16);
+        mirror.write(15, &[2.0; 16]);
+        assert_eq!(mirror.finish(false), [240..256]);
+        mirror.invalidate();
+        mirror.begin(16, 16);
+        assert_eq!(mirror.finish(false), [0..256]);
+        assert!(mirror.words.iter().all(|v| v.to_bits() == 0));
+        mirror.begin(16, 16);
+        assert!(mirror.finish(false).is_empty());
     }
 }
 
@@ -1450,12 +1572,11 @@ impl Renderer {
         // Profiling switch: restore unconditional graph uploads to compare
         // driver/synchronization cost against the incremental path.
         let graph_dirty_upload = RuntimeKey::GraphDirtyUpload.enabled();
-        let page_floats = crate::shader_graph::SG_PARAMS_PAGE_FLOATS;
-        let mut pages = std::mem::take(&mut self.graph_pages_scratch);
-        pages.resize(resources::SG_PARAMS_PAGES * page_floats, 0.0);
-        if !graph_dirty_upload || self.graph_pages_scratch_had_content {
-            pages.fill(0.0);
-        }
+        let mut pages = std::mem::take(&mut self.graph_pages);
+        pages.begin(
+            resources::SG_PARAMS_PAGES,
+            crate::shader_graph::SG_PARAMS_PAGE_FLOATS,
+        );
         let page_of_entry: HashMap<(u64, u64), (&[f32], bool)> = snapshot
             .surface_graphs
             .iter()
@@ -1738,8 +1859,7 @@ impl Renderer {
                         }
                     }
                     if let Some(src) = page_src {
-                        pages[slot * page_floats..slot * page_floats + page_floats]
-                            .copy_from_slice(src);
+                        pages.write(slot, src);
                     }
                     slot += 1;
                 }
@@ -1862,8 +1982,7 @@ impl Renderer {
                         glass_depth: true,
                     });
                     if let Some(values) = page {
-                        pages[slot * page_floats..slot * page_floats + page_floats]
-                            .copy_from_slice(values);
+                        pages.write(slot, values);
                     }
                     slot += 1;
                     local += count;
@@ -2085,8 +2204,7 @@ impl Renderer {
                         glass_depth: true,
                     });
                 if let Some(src) = page_src {
-                    pages[page * page_floats..page * page_floats + page_floats]
-                        .copy_from_slice(src);
+                    pages.write(page, src);
                 }
                 shadow_slot += 1;
             }
@@ -2195,8 +2313,7 @@ impl Renderer {
                         });
                     procedural_shadow_bounds.push(tile_sphere);
                     if let Some(values) = src {
-                        pages[page * page_floats..page * page_floats + page_floats]
-                            .copy_from_slice(values);
+                        pages.write(page, values);
                     }
                     shadow_slot += 1;
                     local += count;
@@ -2318,8 +2435,7 @@ impl Renderer {
                 }
                 if let Some(src) = page_src {
                     if page < resources::SG_PARAMS_PAGES {
-                        pages[page * page_floats..page * page_floats + page_floats]
-                            .copy_from_slice(src);
+                        pages.write(page, src);
                     }
                 }
                 mp_slot += 1;
@@ -2374,8 +2490,7 @@ impl Renderer {
                 });
             if let Some(src) = page_src {
                 if page < resources::SG_PARAMS_PAGES {
-                    pages[page * page_floats..page * page_floats + page_floats]
-                        .copy_from_slice(src);
+                    pages.write(page, src);
                 }
             }
             mp_slot += 1;
@@ -2506,7 +2621,7 @@ impl Renderer {
             };
             let p = resources::SG_PARTICLE_PARAM_BASE + d.system as usize;
             if p < resources::SG_PARAMS_PAGES {
-                pages[p * page_floats..(p + 1) * page_floats].copy_from_slice(src);
+                pages.write(p, src);
             }
         }
         for (i, g) in snapshot
@@ -2516,12 +2631,12 @@ impl Renderer {
             .take(resources::SG_POST_PARAM_PAGES)
         {
             let p = resources::MAX_GRAPH_DRAWS + i;
-            pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
+            pages.write(p, &g.params_page);
         }
         // Sky has its own page, after the post and compute regions.
         if let Some(g) = snapshot.sky_source.graph() {
             let p = resources::SG_SKY_PARAM_PAGE;
-            pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
+            pages.write(p, &g.params_page);
         }
         // Стек compute-графов (SG15): страницы сразу за пост-цепочкой.
         for (i, g) in snapshot
@@ -2531,42 +2646,18 @@ impl Renderer {
             .take(resources::MAX_SG_COMPUTE_STACK)
         {
             let p = resources::MAX_GRAPH_DRAWS + resources::SG_POST_PARAM_PAGES + i;
-            pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
+            pages.write(p, &g.params_page);
         }
-        let graph_pages_have_content = !self.resources.graph_draws.is_empty()
-            || !self.resources.glass_graph_draws.is_empty()
-            || !self.resources.planar_glass_draws.is_empty()
-            || !self.resources.forward_graph_draws.is_empty()
-            || !self.resources.shadow_graph_draws.is_empty()
-            || !self.resources.material_pass_draws.is_empty()
-            || !snapshot.post_graphs.is_empty()
-            || snapshot.sky_source.graph().is_some()
-            || !snapshot.compute_graphs.is_empty()
-            || !snapshot.particles.draws.is_empty();
-        // An empty page table has no consumers. Skip its multi-megabyte
-        // comparison while empty; zero previously populated pages only when
-        // a graph disappears, and invalidate them on reappearance.
-        if !graph_dirty_upload || graph_pages_have_content || self.graph_pages_had_content {
-            let previous_pages = if graph_dirty_upload {
-                self.graph_pages_cache.as_slice()
-            } else {
-                &[]
-            };
-            for range in dirty_graph_pages(previous_pages, &pages, page_floats, |a, b| {
-                a.to_bits() == b.to_bits()
-            }) {
-                uploads.write_buffer(
-                    self.resources.graph_params_buffer(),
-                    (range.start * std::mem::size_of::<f32>()) as u64,
-                    f32_bytes(&pages[range.clone()]),
-                );
-                self.last_prep_breakdown.graph_upload_bytes += (range.len() * 4) as u64;
-                self.last_prep_breakdown.graph_upload_ranges += 1;
-            }
+        for range in pages.finish(!graph_dirty_upload) {
+            uploads.write_buffer(
+                self.resources.graph_params_buffer(),
+                (range.start * std::mem::size_of::<f32>()) as u64,
+                f32_bytes(&pages.words[range.clone()]),
+            );
+            self.last_prep_breakdown.graph_upload_bytes += (range.len() * 4) as u64;
+            self.last_prep_breakdown.graph_upload_ranges += 1;
         }
-        self.graph_pages_scratch_had_content = self.graph_pages_had_content;
-        self.graph_pages_had_content = graph_pages_have_content;
-        self.graph_pages_scratch = std::mem::replace(&mut self.graph_pages_cache, pages);
+        self.graph_pages = pages;
 
         let graph_offset = resources::cull_graph_words_base(graph_layout.0, graph_layout.1) * 4;
         if !graph_dirty_upload {

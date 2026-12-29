@@ -2,7 +2,7 @@ use super::*;
 
 const MATERIAL_PASS_WGSL: &str = include_str!("../../../../../shaders/material_pass.wgsl");
 
-fn layout_one_color() -> crate::material_pass::MaterialPassLayout {
+pub(super) fn layout_one_color() -> crate::material_pass::MaterialPassLayout {
     crate::material_pass::MaterialPassLayout {
         samples: Default::default(),
         phase: crate::material_pass::PassPhase::PostLighting,

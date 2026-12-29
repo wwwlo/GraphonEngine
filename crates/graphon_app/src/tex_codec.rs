@@ -11,7 +11,7 @@ use std::path::Path;
 
 /// Версия контейнера (правка раскладки — bump: старые файлы перегенерируются
 /// по отпечатку конверсии в .meta).
-pub const GTEX_VERSION: u32 = 1;
+pub const GTEX_VERSION: u32 = 2;
 
 /// Пиксельный формат уровня `.gtex`. BC — блоки 4×4; Rgba8/16f — сырые ряды.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -34,6 +34,16 @@ pub enum GtexFormat {
 }
 
 impl GtexFormat {
+    /// Only BC3 alpha and BC4/5 were authored with the v1 private index ordering.
+    /// Keep other payloads byte-compatible, including existing font atlases.
+    pub(crate) fn container_version(self) -> u32 {
+        if matches!(self, Self::Bc3 | Self::Bc4 | Self::Bc5) {
+            GTEX_VERSION
+        } else {
+            1
+        }
+    }
+
     pub fn as_u32(self) -> u32 {
         match self {
             GtexFormat::Rgba8 => 0,
@@ -103,7 +113,7 @@ pub struct GtexImage {
 pub fn write_gtex(path: &Path, image: &GtexImage) -> Result<(), String> {
     let mut out = Vec::new();
     out.extend_from_slice(b"GTEX");
-    out.extend_from_slice(&GTEX_VERSION.to_le_bytes());
+    out.extend_from_slice(&image.format.container_version().to_le_bytes());
     out.extend_from_slice(&image.format.as_u32().to_le_bytes());
     let mut flags = 0u32;
     if image.srgb {
@@ -139,10 +149,10 @@ fn parse_gtex(bytes: &[u8]) -> Option<(GtexImage, usize)> {
     let u32_at = |off: usize| -> u32 {
         u32::from_le_bytes(bytes[off..off + 4].try_into().expect("заголовок"))
     };
-    if u32_at(4) != GTEX_VERSION {
+    let format = GtexFormat::from_u32(u32_at(8))?;
+    if u32_at(4) != format.container_version() {
         return None;
     }
-    let format = GtexFormat::from_u32(u32_at(8))?;
     let flags = u32_at(12);
     let (width, height, count) = (u32_at(16), u32_at(20), u32_at(24));
     if width == 0 || height == 0 || count == 0 || count > width.max(height).ilog2() + 1 {
@@ -312,11 +322,7 @@ pub fn closest_pot(v: u32) -> u32 {
     }
     let lo = 1u32 << (31 - (v - 1).leading_zeros());
     let hi = lo * 2;
-    if v - lo <= hi - v {
-        lo
-    } else {
-        hi
-    }
+    if v - lo <= hi - v { lo } else { hi }
 }
 
 /// sRGB ↔ линейное для значения [0, 1] (приближение 2.2 достаточно для
@@ -714,8 +720,8 @@ pub fn encode_bc1(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
                 }
             }
             let _ = has_alpha; // BC1 без альфы: прозрачность берёт пресет BC3
-                               // Inset bbox (stb-стиль): сдвиг концов внутрь повышает точность
-                               // 4-точечной палитры.
+            // Inset bbox (stb-стиль): сдвиг концов внутрь повышает точность
+            // 4-точечной палитры.
             let mut hi = [0u8; 3];
             let mut lo = [0u8; 3];
             for c in 0..3 {
@@ -767,79 +773,59 @@ pub fn encode_bc1(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// BC4: 8 байт — a0/a1 + 16 индексов по 3 бита. `channel` — 0 (R) или 3 (A).
-fn encode_bc4_channel(rgba: &[u8], w: u32, h: u32, channel: usize) -> Vec<u8> {
-    let (bx_count, by_count) = (w.div_ceil(4), h.div_ceil(4));
-    let mut out = Vec::with_capacity((bx_count * by_count * 8) as usize);
-    for by in 0..by_count {
-        for bx in 0..bx_count {
-            let mut px = [0u8; 16];
-            let (mut lo, mut hi) = (255u8, 0u8);
-            for i in 0..16 {
-                let (x, y) = ((i % 4) as u32, (i / 4) as u32);
-                let v = block_px(rgba, w, h, bx, by, x, y)[channel];
-                px[i] = v;
-                lo = lo.min(v);
-                hi = hi.max(v);
-            }
-            let (a0, a1) = (lo, hi);
-            let mut pal = [0u8; 8];
-            for k in 0..8 {
-                pal[k] = if k == 0 {
-                    a0
-                } else if k == 7 {
-                    a1
+/// BC4_UNORM channels; BC5 is an interleaved pair of independently encoded
+/// BC4 blocks (first R, then G). Edge texels are replicated on input only.
+fn encode_bc_channels<const N: usize>(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    channels: [usize; N],
+    high: bool,
+) -> Vec<u8> {
+    use rustbcx::rgbcx;
+    let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
+    let mut out = Vec::with_capacity(bw as usize * bh as usize * N * 8);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let pixels: [[u8; 4]; 16] =
+                std::array::from_fn(|i| block_px(rgba, w, h, bx, by, i as u32 % 4, i as u32 / 4));
+            for channel in channels {
+                let src = &pixels.as_flattened()[channel..];
+                let mut block = [0; 8];
+                if high {
+                    // Includes the fast min/max candidate; bounds offline import cost
+                    // to at most 18 endpoint pairs per channel, including six-value mode.
+                    rgbcx::encode_bc4_hq(&mut block, src, 4, 1, rgbcx::BC4_USE_ALL_MODES, None);
                 } else {
-                    (((8 - k) as u16 * a0 as u16 + (k - 1) as u16 * a1 as u16) / 7) as u8
-                };
-            }
-            // 48 бит индексов после a0/a1: бит 3*i.
-            let mut bits = [0u8; 6];
-            for (i, v) in px.iter().enumerate() {
-                let mut best = 0usize;
-                let mut best_d = u32::MAX;
-                for (k, cand) in pal.iter().enumerate() {
-                    let d = (*v as i32 - *cand as i32).unsigned_abs() as u32;
-                    if d < best_d {
-                        best_d = d;
-                        best = k;
-                    }
+                    rgbcx::encode_bc4(&mut block, src, 4);
                 }
-                let bit = 3 * i;
-                bits[bit / 8] |= ((best & 7) << (bit % 8)) as u8;
-                if bit % 8 > 5 {
-                    bits[bit / 8 + 1] |= (best >> (8 - bit % 8)) as u8;
-                }
+                out.extend_from_slice(&block);
             }
-            out.push(a0);
-            out.push(a1);
-            out.extend_from_slice(&bits);
         }
     }
     out
 }
 
-/// BC4 по красному каналу (AO/маска/parallax).
 pub fn encode_bc4(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
-    encode_bc4_channel(rgba, w, h, 0)
+    encode_bc_channels(rgba, w, h, [0], false)
 }
 
-/// BC5 = BC4(R) + BC4(G): нормали хранят XY, Z восстанавливается.
+pub fn encode_bc4_high(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    encode_bc_channels(rgba, w, h, [0], true)
+}
+
 pub fn encode_bc5(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let r = encode_bc4_channel(rgba, w, h, 0);
-    let g = encode_bc4_channel(rgba, w, h, 1);
-    let mut out = Vec::with_capacity(r.len() * 2);
-    for (a, b) in r.chunks_exact(8).zip(g.chunks_exact(8)) {
-        out.extend_from_slice(a);
-        out.extend_from_slice(b);
-    }
-    out
+    encode_bc_channels(rgba, w, h, [0, 1], false)
+}
+
+pub fn encode_bc5_high(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    encode_bc_channels(rgba, w, h, [0, 1], true)
 }
 
 /// BC3 (DXT5): BC1-цвет + BC4-альфа, 16 байт на блок.
 pub fn encode_bc3(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
     let color = encode_bc1(rgba, w, h);
-    let alpha = encode_bc4_channel(rgba, w, h, 3);
+    let alpha = encode_bc_channels(rgba, w, h, [3], false);
     let mut out = Vec::with_capacity(color.len() * 2);
     for (a, b) in alpha.chunks_exact(8).zip(color.chunks_exact(8)) {
         out.extend_from_slice(a);
@@ -848,33 +834,13 @@ pub fn encode_bc3(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-fn bc4_palette(a0: u8, a1: u8) -> [u8; 8] {
-    let mut pal = [0u8; 8];
-    for k in 0..8 {
-        pal[k] = if k == 0 {
-            a0
-        } else if k == 7 {
-            a1
-        } else {
-            (((8 - k) as u16 * a0 as u16 + (k - 1) as u16 * a1 as u16) / 7) as u8
-        };
-    }
-    pal
+/// Expand one already bounds-checked native BC4_UNORM (or BC3 alpha) block.
+fn bc4_values(block: &[u8]) -> [u8; 16] {
+    let mut values = [0; 16];
+    rustbcx::rgbcx::unpack_bc4(block.try_into().expect("8-byte BC4 block"), &mut values, 1);
+    values
 }
 
-/// Индекс 3-битного поля номер `i` из 6 байт после a0/a1.
-fn bc4_index(bits: &[u8], i: usize) -> usize {
-    let bit = 3 * i;
-    let lo = (bits[bit / 8] >> (bit % 8)) as usize;
-    let hi = if bit % 8 > 5 {
-        (bits[bit / 8 + 1] << (8 - bit % 8)) as usize
-    } else {
-        0
-    };
-    (lo | hi) & 7
-}
-
-/// Декод BC4-блочного буфера в RGBA8 (канал BC4 → RGB, альфа 255).
 pub fn decode_bc4(data: &[u8], w: u32, h: u32) -> Vec<u8> {
     decode_bc5_select(data, w, h, false)
 }
@@ -894,24 +860,18 @@ fn decode_bc5_select(data: &[u8], w: u32, h: u32, two_channels: bool) -> Vec<u8>
             if base + block > data.len() {
                 continue;
             }
-            let r_pal = bc4_palette(data[base], data[base + 1]);
-            let g_pal = if two_channels {
-                bc4_palette(data[base + 8], data[base + 9])
+            let red = bc4_values(&data[base..base + 8]);
+            let green = if two_channels {
+                bc4_values(&data[base + 8..base + 16])
             } else {
-                [255u8; 8]
+                red
             };
-            for y in 0..4 {
-                for x in 0..4 {
-                    let px = (bx * 4 + x).min(w - 1);
-                    let py = (by * 4 + y).min(h - 1);
+            for y in 0..(h - by * 4).min(4) {
+                for x in 0..(w - bx * 4).min(4) {
+                    let px = bx * 4 + x;
+                    let py = by * 4 + y;
                     let i = (y * 4 + x) as usize;
-                    let r = r_pal[bc4_index(&data[base + 2..base + 8], i)];
-                    // Одиночный канал (AO/маска) реплицируется в RGB.
-                    let g = if two_channels {
-                        g_pal[bc4_index(&data[base + 10..base + 16], i)]
-                    } else {
-                        r
-                    };
+                    let (r, g) = (red[i], green[i]);
                     // Нормаль: z = sqrt(1 − x² − y²), данные [0,1] → ±1.
                     let b = if two_channels {
                         let nx = r as f32 / 127.5 - 1.0;
@@ -962,11 +922,11 @@ fn decode_bc1_blocks(data: &[u8], w: u32, h: u32, stride: usize, offset: usize) 
             }
             pal[2][3] = 255;
             pal[3][3] = 255;
-            for y in 0..4 {
-                for x in 0..4 {
+            for y in 0..(h - by * 4).min(4) {
+                for x in 0..(w - bx * 4).min(4) {
                     let i = y * 4 + x;
-                    let px = (bx * 4 + x).min(w - 1);
-                    let py = (by * 4 + y).min(h - 1);
+                    let px = bx * 4 + x;
+                    let py = by * 4 + y;
                     let o = ((py * w + px) * 4) as usize;
                     out[o..o + 4].copy_from_slice(&pal[((indices >> (2 * i)) & 3) as usize]);
                 }
@@ -986,13 +946,13 @@ pub fn decode_bc3(data: &[u8], w: u32, h: u32) -> Vec<u8> {
             if base + 16 > data.len() {
                 continue;
             }
-            let pal = bc4_palette(data[base], data[base + 1]);
-            for y in 0..4 {
-                for x in 0..4 {
+            let alpha = bc4_values(&data[base..base + 8]);
+            for y in 0..(h - by * 4).min(4) {
+                for x in 0..(w - bx * 4).min(4) {
                     let i = (y * 4 + x) as usize;
-                    let px = (bx * 4 + x).min(w - 1);
-                    let py = (by * 4 + y).min(h - 1);
-                    let a = pal[bc4_index(&data[base + 2..base + 8], i)];
+                    let px = bx * 4 + x;
+                    let py = by * 4 + y;
+                    let a = alpha[i];
                     let o = ((py * w + px) * 4) as usize;
                     out[o + 3] = a;
                 }
@@ -1071,6 +1031,123 @@ pub fn f16_bits_from_f32(v: f32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Selectors 0,1,...,7,0,1,...,7 in little-endian wire order. Neither
+    // this fixture nor the expected values come from the engine encoder.
+    const ALL_SELECTORS: [u8; 6] = [0x88, 0xc6, 0xfa, 0x88, 0xc6, 0xfa];
+
+    #[test]
+    fn wire_bc4_bc5_bc3_decode_standard_endpoint_modes_and_crop_padding() {
+        let block = |a, b| {
+            let mut out = [0; 8];
+            out[..2].copy_from_slice(&[a, b]);
+            out[2..].copy_from_slice(&ALL_SELECTORS);
+            out
+        };
+        let red = block(180, 40);
+        let green = block(40, 180);
+        for (w, h) in [(4, 4), (3, 3), (1, 1), (2, 4), (4, 1)] {
+            let rgba = decode_bc5(&[red, green].concat(), w, h);
+            let gray = decode_bc4(&red, w, h);
+            let alpha = decode_bc3(&[green, [0; 8]].concat(), w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    let i = (4 * (y * w + x)) as usize;
+                    let sel = ((y * 4 + x) % 8) as usize;
+                    let r = [180, 40, 160, 140, 120, 100, 80, 60][sel];
+                    let g = [40, 180, 68, 96, 124, 152, 0, 255][sel];
+                    assert_eq!(rgba[i..i + 2], [r, g]);
+                    assert_eq!(gray[i..i + 4], [r, r, r, 255]);
+                    assert_eq!(alpha[i + 3], g);
+                }
+            }
+        }
+        let equal = decode_bc4(&block(128, 128), 4, 4);
+        assert_eq!((equal[6 * 4], equal[7 * 4]), (0, 255));
+    }
+
+    #[test]
+    fn wire_native_decoder_matches_input_for_bc4_bc5_and_bc3_alpha() {
+        let src: Vec<_> = (0..16)
+            .flat_map(|i| {
+                [
+                    90 + (i * 3 % 8) * 7,
+                    106 + (i * 5 % 8) * 7,
+                    255,
+                    68 + (i * 7 % 8) * 7,
+                ]
+            })
+            .collect();
+        let bc5 = encode_bc5(&src, 4, 4);
+        let bc4 = encode_bc4(&src, 4, 4);
+        let bc3 = encode_bc3(&src, 4, 4);
+        for (packed, channel) in [
+            (&bc4[..8], 0),
+            (&bc5[..8], 0),
+            (&bc5[8..], 1),
+            (&bc3[..8], 3),
+        ] {
+            let mut decoded = [0; 16];
+            rustbcx::rgbcx::unpack_bc4(packed.try_into().unwrap(), &mut decoded, 1);
+            for (i, value) in decoded.into_iter().enumerate() {
+                assert_eq!(value, src[i * 4 + channel], "channel {channel}, texel {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn wire_high_keeps_bc5_size_and_improves_channel_error() {
+        // Partial blocks with a gradient, isolated extremes and near-flat detail.
+        let (w, h) = (19, 13);
+        let src: Vec<_> = (0..w * h)
+            .flat_map(|i| {
+                [
+                    ((i * 11 + i / 7 * 3) % 173 + 32) as u8,
+                    if i % 19 == 0 {
+                        0
+                    } else {
+                        (100 + i * 7 % 21) as u8
+                    },
+                    249,
+                    255,
+                ]
+            })
+            .collect();
+        let fast = encode_bc5(&src, w, h);
+        let high = encode_bc5_high(&src, w, h);
+        let mask = encode_bc4_high(&src, w, h);
+        assert_eq!(high.len(), fast.len());
+        assert_eq!(high.len(), 16 * (w.div_ceil(4) * h.div_ceil(4)) as usize);
+        assert_eq!(high, encode_bc5_high(&src, w, h));
+        let mut improvements = 0;
+        for (idx, (f, q)) in fast.chunks_exact(16).zip(high.chunks_exact(16)).enumerate() {
+            assert_eq!(&q[..8], &mask[idx * 8..idx * 8 + 8]);
+            let bx = idx as u32 % w.div_ceil(4);
+            let by = idx as u32 / w.div_ceil(4);
+            for ch in 0..2 {
+                let score = |encoded: &[u8]| {
+                    let mut decoded = [0; 16];
+                    rustbcx::rgbcx::unpack_bc4(
+                        encoded[ch * 8..ch * 8 + 8].try_into().unwrap(),
+                        &mut decoded,
+                        1,
+                    );
+                    decoded
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let orig = block_px(&src, w, h, bx, by, i as u32 % 4, i as u32 / 4)[ch];
+                            i32::from(orig).abs_diff(i32::from(v)).pow(2)
+                        })
+                        .sum::<u32>()
+                };
+                let (baseline, improved) = (score(f), score(q));
+                assert!(improved <= baseline);
+                improvements += usize::from(improved < baseline);
+            }
+        }
+        assert!(improvements > 0);
+    }
 
     fn gradient_rgba(w: u32, h: u32) -> Vec<u8> {
         let mut out = vec![0u8; (w * h * 4) as usize];

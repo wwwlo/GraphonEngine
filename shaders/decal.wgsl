@@ -15,7 +15,7 @@ struct Decal {
     prev_model: mat4x4f,
 }
 
-const SG_PAGE_ROWS: u32 = 48u;
+const SG_PAGE_ROWS: u32 = 272u;
 struct SgParams { data: array<vec4f, SG_PAGE_ROWS>, }
 struct DecalIn { pos: vec4f, uv: vec2f, world: vec3f, local: vec3f, normal: vec3f, }
 struct DecalObject { albedo: vec4f, params: vec4f, info: vec4f, params3: vec4f, }

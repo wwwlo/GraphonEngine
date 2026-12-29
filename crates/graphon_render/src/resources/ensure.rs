@@ -3391,7 +3391,7 @@ impl FrameResources {
             variant.glass_oit = None;
         }
         if graph.kind == SgKind::Surface && variant.error.is_none() {
-            let depth_src = Self::alpha_only_surface_graph(graph).and_then(|depth_graph| {
+            let depth_src = Self::surface_depth_graph(graph).and_then(|depth_graph| {
                 shader_graph::fragment_source_with(template, &depth_graph, statics, fns, custom)
                     .ok()
             });
@@ -4383,23 +4383,20 @@ impl FrameResources {
     /// Keep the camera vertex graph intact, but cut fragment outputs that
     /// cannot affect coverage. In particular late lighting resources must
     /// not disqualify an otherwise compatible alpha/vertex graph.
-    fn alpha_only_surface_graph(graph: &ShaderGraph) -> Option<ShaderGraph> {
+    pub(crate) fn surface_depth_graph(graph: &ShaderGraph) -> Option<ShaderGraph> {
         if graph.kind != SgKind::Surface {
             return None;
         }
-        let (_, finals) = crate::shader_graph::template_for(graph.kind).ok()?;
-        let alpha = finals.iter().position(|name| *name == "sg_alpha")?;
         let mut depth = graph.clone();
-        let output = depth
-            .nodes
-            .iter_mut()
-            .find(|node| matches!(node.kind, crate::shader_graph::SgNodeKind::SurfaceOutput))?;
-        let alpha_name = output.kind.inputs().get(alpha)?.name.clone();
+        let output = depth.nodes.iter_mut().find(|node| matches!(
+            node.kind, crate::shader_graph::SgNodeKind::SurfaceOutput
+        ))?;
+        let inputs = output.kind.inputs();
         let output_id = output.id;
-        output.defaults.retain(|name, _| name == &alpha_name);
-        depth
-            .edges
-            .retain(|edge| edge.to_node != output_id || edge.to_port == alpha as u32);
+        let affects_depth = |name: &str| matches!(name, "alpha" | "relief_depth_offset" | "relief_coverage");
+        output.defaults.retain(|name, _| affects_depth(name));
+        depth.edges.retain(|edge| edge.to_node != output_id ||
+            inputs.get(edge.to_port as usize).is_some_and(|port| affects_depth(&port.name)));
         Some(depth)
     }
 
@@ -4416,7 +4413,20 @@ impl FrameResources {
         if !state.zwrite {
             return None;
         }
-        let source = if forward {
+        let source = Self::early_surface_source(source, forward)?;
+        self.build_depth_contract_pipelines(device, &source, label, state, forward, false)
+    }
+
+    pub(crate) fn early_surface_source(source: &str, forward: bool) -> Option<String> {
+        let writes_relief = source.contains("fn relief_point(");
+        // A prepass excludes faded objects. Restore the unshifted placeholder
+        // for its coverage-only extraction; it must not bind or read fade_depth.
+        let coverage_source = writes_relief.then(|| source.replace("vec4f(in.pos.xy, relief_hit.depth, in.pos.w))", "in.pos)"));
+        let source = coverage_source.as_deref().unwrap_or(source);
+        // Opt-in camera relief must write the same depth in prepass, fill and
+        // lighting. Never seed Hi-Z with the flat front face of a recessed texel.
+        let result = if writes_relief { " -> @builtin(frag_depth) f32" } else { "" };
+        Some(if forward {
             // Replace stochastic hashed coverage by its phase-invariant opaque
             // core before extracting the real material alpha path.
             let conservative = source
@@ -4431,14 +4441,9 @@ impl FrameResources {
             let signature = "@fragment\nfn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> ForwardFillOut {";
             let (prefix, body) = conservative.split_once(signature)?;
             let (alpha, _) = body.split_once("// gbuffer1 (Э2 v2): нормаль листвы")?;
+            let depth = if writes_relief { "return relief_hit.depth;" } else { "" };
             format!(
-                "{prefix}@fragment\nfn fs_early_depth(in: VsOutForward, @builtin(front_facing) ff: bool) {{\n{alpha}\n{}",
-                r#"
-    if (object.params6.z > 0.0) {
-        discard;
-    }
-}
-"#
+                "{prefix}@fragment\nfn fs_early_depth(in: VsOutForward, @builtin(front_facing) ff: bool){result} {{\n{alpha}\n    if (object.params6.z > 0.0) {{ discard; }}\n    {depth}\n}}\n"
             )
         } else {
             // Exclude fade surfaces and make hashed coverage stable. Graph-
@@ -4452,21 +4457,11 @@ impl FrameResources {
                     "alpha_cut(object, coverage, in.world);",
                     "occlusion_alpha_cut(object, coverage);",
                 );
+            let depth = if writes_relief { "return surface.relief.depth;" } else { "" };
             format!(
-                "{source}\n{}",
-                r#"
-@fragment
-fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
-    let surface = sg_surface(in, ff);
-    let object = instances[in.obj];
-    if (object.params6.z > 0.0) {
-        discard;
-    }
-}
-"#
+                "{source}\n@fragment\nfn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool){result} {{\n    let surface = sg_surface(in, ff);\n    let object = instances[in.obj];\n    if (object.params6.z > 0.0) {{ discard; }}\n    {depth}\n}}\n"
             )
-        };
-        self.build_depth_contract_pipelines(device, &source, label, state, forward, false)
+        })
     }
 
     /// Optional raw WGSL contract: the author supplies the same stable
@@ -5033,35 +5028,38 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         use crate::shader_graph::{
             forward_fragment_source_with, fragment_source_with_group, MESH_FORWARD_FILL_WGSL,
         };
-        let lit_src = forward_fragment_source_with(graph, statics, fns, custom).ok()?;
-        crate::shader_graph::validate_wgsl(&lit_src).ok()?;
-        let fill_src =
-            fragment_source_with_group(MESH_FORWARD_FILL_WGSL, graph, statics, fns, custom, 2)
-                .ok()?;
-        crate::shader_graph::validate_wgsl(&fill_src).ok()?;
+        let compile_source = |source: Result<String, crate::shader_graph::SgError>, stage: &str| {
+            let result = source
+                .map_err(|error| error.to_string())
+                .and_then(|source| {
+                    let lowered = Self::validated_forward_material_source(device, &source)?;
+                    Ok((source, lowered))
+                });
+            match result {
+                Ok(pair) => Some(pair),
+                Err(error) => {
+                    log::warn!("{label} Forward {stage}: {error}");
+                    None
+                }
+            }
+        };
+        let (_, lit_native) = compile_source(
+            forward_fragment_source_with(graph, statics, fns, custom),
+            "lit",
+        )?;
+        let (fill_src, fill_native) = compile_source(
+            fragment_source_with_group(MESH_FORWARD_FILL_WGSL, graph, statics, fns, custom, 2),
+            "fill",
+        )?;
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let lit_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} fwd lit")),
-            source: ShaderSource::Wgsl(
-                native_material_source(
-                    device,
-                    resolve_imports(&lit_src),
-                    NativeMaterialPass::Frame,
-                )
-                .into(),
-            ),
+            source: ShaderSource::Wgsl(lit_native.into()),
         });
         let fill_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} fwd fill")),
-            source: ShaderSource::Wgsl(
-                native_material_source(
-                    device,
-                    resolve_imports(&fill_src),
-                    NativeMaterialPass::Frame,
-                )
-                .into(),
-            ),
+            source: ShaderSource::Wgsl(fill_native.into()),
         });
-        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipes = self.build_forward_sg_pipes(
             device,
             &lit_module,
@@ -5091,18 +5089,11 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                             graph, statics, fns, custom,
                         )
                         .map_err(|error| error.to_string())?;
-                        crate::shader_graph::validate_wgsl(&source)?;
+                        let source = Self::validated_forward_material_source(device, &source)?;
                         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
                         let module = device.create_shader_module(ShaderModuleDescriptor {
                             label: Some(&format!("{label} fwd late")),
-                            source: ShaderSource::Wgsl(
-                                native_material_source(
-                                    device,
-                                    resolve_imports(&source),
-                                    NativeMaterialPass::Frame,
-                                )
-                                .into(),
-                            ),
+                            source: ShaderSource::Wgsl(source.into()),
                         });
                         let late = self.build_forward_late_sg_pipes(device, &module, label, state);
                         if let Some(error) = captured_validation_error(device, guard) {
@@ -5119,7 +5110,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                         }
                     }
                 }
-                let depth_src = Self::alpha_only_surface_graph(graph).and_then(|depth_graph| {
+                let depth_src = Self::surface_depth_graph(graph).and_then(|depth_graph| {
                     fragment_source_with_group(
                         MESH_FORWARD_FILL_WGSL,
                         &depth_graph,
@@ -5140,6 +5131,17 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 Some(pipes)
             }
         }
+    }
+
+    /// The authoring template still declares placeholder material arrays at
+    /// g0b3/b6, whereas the Forward lighting imports use these slots for the
+    /// cloud resources. Validate the real layout only after the native
+    /// material lowerer has moved the placeholders to g0b8/b9.
+    fn validated_forward_material_source(device: &Device, source: &str) -> Result<String, String> {
+        let resolved = try_resolve_imports(source)?;
+        let lowered = native_material_source(device, resolved, NativeMaterialPass::Frame);
+        crate::shader_graph::validate_wgsl(&lowered)?;
+        Ok(lowered)
     }
 
     /// Forward-путь free-surface варианта (Э4 v2): та же инжекция
@@ -5233,24 +5235,31 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         label: &str,
     ) -> Option<crate::resources::SurfacePlanarPipes> {
         use crate::shader_graph::{fragment_source_with_group, MESH_FORWARD_WGSL};
-        let lit_src =
-            fragment_source_with_group(MESH_FORWARD_WGSL, graph, statics, fns, custom, 2).ok()?;
-        crate::shader_graph::validate_wgsl(&lit_src).ok()?;
+        // The planar entry point shares the Forward material placeholders
+        // and cloud-light bindings. Validate the final native ABI here too.
+        let lit_src = match fragment_source_with_group(
+            MESH_FORWARD_WGSL, graph, statics, fns, custom, 2,
+        )
+        .map_err(|error| error.to_string())
+        .and_then(|source| Self::validated_forward_material_source(device, &source))
+        {
+            Ok(source) => source,
+            Err(error) => {
+                log::warn!("{label} Planar material: {error}");
+                return None;
+            }
+        };
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let lit_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} lit")),
-            source: ShaderSource::Wgsl(
-                native_material_source(
-                    device,
-                    resolve_imports(&lit_src),
-                    NativeMaterialPass::Frame,
-                )
-                .into(),
-            ),
+            source: ShaderSource::Wgsl(lit_src.into()),
         });
-        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipes = self.build_planar_sg_pipes(device, &lit_module, label, state);
         match captured_validation_error(device, guard) {
-            Some(_) => None,
+            Some(error) => {
+                log::warn!("{label} Planar material pipeline: {error}");
+                None
+            }
             None => Some(pipes),
         }
     }

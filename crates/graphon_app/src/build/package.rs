@@ -312,11 +312,14 @@ mod tests {
             .entries
             .iter()
             .find(|e| e.src.extension().map_or(false, |x| x == "gtex"))
-            .or_else(|| plan.entries.iter().find(|e| e.src.is_file()))
-            .expect("в манифесте есть файлы")
+            .expect("в манифесте есть GTEX")
             .src
             .clone();
-        std::fs::write(&changed, b"changed content!").unwrap();
+        // A texture dependency must remain a valid runtime container. Change
+        // one texel rather than replacing the GTEX header with arbitrary bytes.
+        let mut image = crate::tex_codec::read_gtex(&changed).expect("fixture GTEX");
+        image.levels[0].data[0] ^= 0xff;
+        crate::tex_codec::write_gtex(&changed, &image).unwrap();
         let plan2 = crate::build::collect::collect(&p, &t.assets()).expect("collect 2");
         let third = package(&plan2, &t.project(), &openal, &out, "1.2.3", &player)
             .expect("rebuild changed");

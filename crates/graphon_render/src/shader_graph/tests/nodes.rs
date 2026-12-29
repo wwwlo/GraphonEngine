@@ -59,11 +59,16 @@ fn sg13a_math_nodes_codegen_validates() {
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = sqrt(sg1_0);"));
     assert!(src.contains("let sg6_0 = distance(sg5_0, sg5_1);"));
-    assert!(src.contains("let sg10_0 = clamp(sg7_0, sg_params.data[32].x, sg_params.data[33].x);"));
+    assert!(src.contains(&format!(
+        "let sg10_0 = clamp(sg7_0, sg_params.data[{c0}].x, sg_params.data[{c1}].x);",
+        c0 = SG_CONST_BASE,
+        c1 = SG_CONST_BASE + 1
+    )));
     assert!(src.contains("let sg11_0 = atan2(sg7_0, sg10_0);"));
-    assert!(src.contains(
-        "let sg12_0 = (sg11_0 - sg_params.data[33].x * floor(sg11_0 / sg_params.data[33].x));"
-    ));
+    assert!(src.contains(&format!(
+        "let sg12_0 = (sg11_0 - sg_params.data[{c1}].x * floor(sg11_0 / sg_params.data[{c1}].x));",
+        c1 = SG_CONST_BASE + 1
+    )));
 }
 
 /// SG26a: UV-трансформы — rotate/tiling/polar/twirl/spherize/flipbook
@@ -401,12 +406,20 @@ fn sg13b_logic_nodes_codegen_validates() {
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = (sg1_0 != sg1_0);"));
     assert!(src.contains("let sg3_0 = any(sg2_0);"));
-    assert!(src.contains("let sg4_0 = select(sg1_0, sg_params.data[32].rgb, sg3_0);"));
-    assert!(src.contains("let sg9_0 = (sg7_0 < sg_params.data[33].x);"));
+    assert!(src.contains(&format!(
+        "let sg4_0 = select(sg1_0, sg_params.data[{c0}].rgb, sg3_0);",
+        c0 = SG_CONST_BASE
+    )));
+    assert!(src.contains(&format!(
+        "let sg9_0 = (sg7_0 < sg_params.data[{c1}].x);",
+        c1 = SG_CONST_BASE + 1
+    )));
     assert!(src.contains("let sg12_0 = (sg9_0 || sg10_0);"));
-    assert!(
-        src.contains("let sg15_0 = select(sg_params.data[35].x, sg_params.data[36].x, sg12_0);")
-    );
+    assert!(src.contains(&format!(
+        "let sg15_0 = select(sg_params.data[{c3}].x, sg_params.data[{c4}].x, sg12_0);",
+        c3 = SG_CONST_BASE + 3,
+        c4 = SG_CONST_BASE + 4
+    )));
 }
 
 /// SG13b: any/all на скалярном bool невозможен (WGSL требует вектор) —
@@ -512,12 +525,19 @@ fn sg13c_vector_nodes_codegen_validates() {
     assert!(src.contains("let sg2_0 = sg1_0.zyx;"));
     // Константы в странице (SG17a) — чтения без let в точке
     // использования.
-    assert!(src.contains("sg_params.data[32].xy.y"));
-    assert!(src.contains(
-        "let sg10_0 = vec4f(sg_params.data[33].x, sg_params.data[34].x, \
-             sg_params.data[35].x, sg_params.data[36].x);"
-    ));
-    assert!(src.contains("let sg14_0 = vec2f(sg12_0, sg_params.data[37].x);"));
+    assert!(src.contains(&format!("sg_params.data[{c0}].xy.y", c0 = SG_CONST_BASE)));
+    assert!(src.contains(&format!(
+        "let sg10_0 = vec4f(sg_params.data[{c1}].x, sg_params.data[{c2}].x, \
+             sg_params.data[{c3}].x, sg_params.data[{c4}].x);",
+        c1 = SG_CONST_BASE + 1,
+        c2 = SG_CONST_BASE + 2,
+        c3 = SG_CONST_BASE + 3,
+        c4 = SG_CONST_BASE + 4
+    )));
+    assert!(src.contains(&format!(
+        "let sg14_0 = vec2f(sg12_0, sg_params.data[{c5}].x);",
+        c5 = SG_CONST_BASE + 5
+    )));
 }
 
 /// SG13c: битая маска свизла — BadSwizzle (не мусорный WGSL):
@@ -615,8 +635,7 @@ fn sg13d_frame_texture_nodes_codegen_validates() {
     let src = fragment_source(post, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(
-            src.contains(
-                "let sg3_0 = textureSampleLevel(scene_color, linear_sampler, sg1_0, sg_params.data[32].x).rgb;"
+            src.contains(&format!("let sg3_0 = textureSampleLevel(scene_color, linear_sampler, sg1_0, sg_params.data[{c0}].x).rgb;", c0 = SG_CONST_BASE)
             ),
             "сгенерированный блок:\n{src}"
         );
@@ -673,7 +692,10 @@ fn sg13e_engine_helper_nodes_codegen_validates() {
     let src = fragment_source(MESH_WGSL, Some(&surface)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = hash12(sg1_0);"));
-    assert!(src.contains("let sg5_0 = fresnel_schlick(sg_params.data[32].x, sg3_0);"));
+    assert!(src.contains(&format!(
+        "let sg5_0 = fresnel_schlick(sg_params.data[{c0}].x, sg3_0);",
+        c0 = SG_CONST_BASE
+    )));
     assert!(src.contains("let sg7_0 = world_pos(in.uv, 0.5);"));
 
     let post_tpl = template_for(SgKind::Post).unwrap().0;
@@ -2036,13 +2058,19 @@ fn sg43_normal_family_codegen_validates() {
     assert!(src.contains("vec2f(0.01 * 0.0, 0.01 * 1.0)"), "{src}");
     // Знаменатель с клампом против деления на ноль (strength узла —
     assert!(
-        src.contains("normalize(vec3f((sg2_0).xy * sg_params.data[32].x, (sg2_0).z))"),
+        src.contains(&format!(
+            "normalize(vec3f((sg2_0).xy * sg_params.data[{c0}].x, (sg2_0).z))",
+            c0 = SG_CONST_BASE
+        )),
         "{src}"
     );
     assert!(src.contains("(1.0 / (2.0 * max(0.01, 1e-5)))"), "{src}");
     // Strength: растяжение xy + renormalize.
     assert!(
-        src.contains("normalize(vec3f((sg2_0).xy * sg_params.data[32].x, (sg2_0).z))"),
+        src.contains(&format!(
+            "normalize(vec3f((sg2_0).xy * sg_params.data[{c0}].x, (sg2_0).z))",
+            c0 = SG_CONST_BASE
+        )),
         "{src}"
     );
     // Whiteout: xy складываются, z перемножается (detail — дефолт).
@@ -3055,4 +3083,181 @@ fn unified_sampler_blackboard_pins_full_generation_and_role_without_changing_pag
     assert_eq!(a.0[2].to_bits(), 0xaa00_0011);
     assert_eq!(a.0[3].to_bits(), 0xff00_1122);
     assert_ne!(a.2, b.2, "ABA must invalidate draw snapshot");
+}
+
+#[test]
+fn spom_single_typed_trace_checked_generation_and_shadow_neutrality() {
+    let mut g = ShaderGraph::new_surface("SPOM graph");
+    g.nodes.extend([
+        n(
+            2,
+            0.,
+            0.,
+            SgNodeKind::BakedTextureAsset2D {
+                layer: 9,
+                role: SgTextureObj::MaterialData,
+                generation: Some(0x1234_5678_0000_0007),
+            },
+        ),
+        n(3, 0., 0., SgNodeKind::Reroute),
+        n(4, 0., 0., SgNodeKind::Spom),
+    ]);
+    // Keep two distinct outputs alive. Alpha forces evaluation in the shadow host.
+    g.edges
+        .extend([e(2, 0, 3, 0), e(3, 0, 4, 0), e(4, 4, 1, 1), e(4, 3, 1, 6)]);
+    let source = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&source).unwrap();
+    assert_eq!(source.matches(" = sg_spom_trace(").count(), 1);
+    assert!(source.contains("sg_spom_trace(SgTexture2DRef(9u, 1u, 7u, 305419896u)"));
+    assert!(source.contains("let sg4_4 = sg4_hit.visibility;"));
+    let shadow = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &Default::default(),
+    )
+    .unwrap();
+    validate_wgsl(&shadow).unwrap();
+    assert!(!shadow.contains("sg_spom_trace("));
+    assert!(shadow.contains("let sg4_0 = in.uv;"));
+    assert!(shadow.contains("let sg4_3 = 1.0;"));
+    g.edges.retain(|e| e.to_node != 1);
+    let unused = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    assert!(!unused.contains("sg_spom_trace("));
+}
+
+#[test]
+fn spom_surface_socket_contract_and_missing_or_wrong_height_map() {
+    let ports = SgNodeKind::SurfaceOutput.inputs();
+    assert_eq!(ports[12].name, "custom_diffuse");
+    assert_eq!(
+        ports[13..]
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "relief_depth_offset",
+            "relief_coverage",
+            "relief_visibility"
+        ]
+    );
+    let mut g = ShaderGraph::new_surface("missing height");
+    g.nodes.push(n(2, 0., 0., SgNodeKind::Spom));
+    g.edges.push(e(2, 1, 1, 1));
+    assert!(matches!(
+        fragment_source(MESH_WGSL, Some(&g)),
+        Err(SgError::BadFunction { node: 2, .. })
+    ));
+    g.nodes.push(n(
+        3,
+        0.,
+        0.,
+        SgNodeKind::TextureArrayParameter {
+            name: "Layers".into(),
+        },
+    ));
+    g.edges.push(e(3, 0, 2, 0));
+    assert!(matches!(
+        fragment_source(MESH_WGSL, Some(&g)),
+        Err(SgError::TypeMismatch { node: 2, .. })
+    ));
+}
+
+#[test]
+fn spom_typed_function_forwards_interpolants_and_surface_only_stage() {
+    let pin = |name: &str, ty: &str| SgFnPin {
+        name: name.into(),
+        ty: ty.into(),
+        default: String::new(),
+    };
+    let path = "shader_graphs/functions/spom_gsf_test.gsf";
+    let mut f = ShaderGraph::new_function("spom_gsf_test");
+    f.nodes = vec![
+        n(
+            1,
+            0.,
+            0.,
+            SgNodeKind::FunctionInput {
+                name: "tex".into(),
+                ty: "Texture2D".into(),
+                default: String::new(),
+            },
+        ),
+        n(2, 0., 0., SgNodeKind::Spom),
+        n(
+            3,
+            0.,
+            0.,
+            SgNodeKind::FunctionOutput {
+                outputs: vec![pin("value", "f32")],
+            },
+        ),
+    ];
+    f.edges = vec![e(1, 0, 2, 0), e(2, 1, 3, 0)];
+    let mut g = ShaderGraph::new_surface("function host");
+    g.nodes.extend([
+        n(
+            10,
+            0.,
+            0.,
+            SgNodeKind::BakedTextureAsset2D {
+                layer: 2,
+                role: SgTextureObj::MaterialData,
+                generation: Some(91),
+            },
+        ),
+        n(
+            11,
+            0.,
+            0.,
+            SgNodeKind::FunctionCall {
+                name: "spom_gsf_test".into(),
+                uid: 12,
+                path: path.into(),
+                args: vec![pin("tex", "Texture2D")],
+                rets: vec![pin("value", "f32")],
+            },
+        ),
+    ]);
+    g.edges.extend([e(10, 0, 11, 0), e(11, 0, 1, 6)]);
+    let fns = super::functions::fn_map(vec![(path, 12, f)]);
+    let source =
+        fragment_source_with(MESH_WGSL, &g, &BTreeMap::new(), &fns, &Default::default()).unwrap();
+    validate_wgsl(&source).unwrap();
+    assert!(source
+        .contains("sg_fn_spom_gsf_test(SgTexture2DRef(2u, 1u, 91u, 0u), in.uv, in.world, geom_n)"));
+    assert!(source.contains("sg_spom_trace(tex, material_sampler, sg_spom_uv"));
+    let shadow = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fns,
+        &Default::default(),
+    )
+    .unwrap();
+    validate_wgsl(&shadow).unwrap();
+    assert!(!shadow.contains("sg_spom_trace("));
+    g.kind = SgKind::Glass;
+    g.nodes[0].kind = SgNodeKind::GlassOutput;
+    g.edges[1].to_port = 1;
+    assert!(matches!(
+        fragment_source_with(GLASS_WGSL, &g, &BTreeMap::new(), &fns, &Default::default()),
+        Err(SgError::NodeKindForbidden { node: 2, .. })
+    ));
+}
+
+#[test]
+fn spom_authored_surface_defaults_opt_in_without_an_edge() {
+    let mut g = ShaderGraph::new_surface("edited relief defaults");
+    g.nodes[0].defaults.insert("relief_visibility".into(), "1.00".into());
+    let neutral = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    assert!(!neutral.contains("let sg_relief_visibility"));
+    g.nodes[0].defaults.insert("relief_visibility".into(), "0.375".into());
+    let occluded = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    assert!(occluded.contains("let sg_relief_visibility = 0.375;"));
+    assert!(occluded.contains("with_relief_visibility(out.sss_profile, surface.relief_visibility)"));
+    validate_wgsl(&occluded).unwrap();
+    let shadow = shadow_fragment_source(SG_SHADOW_WGSL, &g, &BTreeMap::new(), &NoFnSource, &Default::default()).unwrap();
+    assert!(!shadow.contains("let sg_relief_visibility"));
 }

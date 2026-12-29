@@ -157,6 +157,11 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
             ext.as_str(),
             "glb" | "gltf" | "blend" | "png" | "jpg" | "jpeg" | "tga"
         );
+        if ext == "gtex" && !crate::texture_import::current_cooked_header(&src) {
+            return Err(format!(
+                "{rel}: obsolete or invalid .gtex; reimport from the original texture before packaging"
+            ));
+        }
         if !source_converted {
             add_file(&mut plan, &mut files, src.clone(), rel.clone());
         }
@@ -173,7 +178,7 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
                 .push(format!("{rel}: нет .meta-сайдкара — uid-ссылки развалятся"));
         }
         // Расширение по типу: runtime-формы вместо источников.
-        for (extra_src, extra_dst) in expand_asset(assets_root, &rel, &src, &mut plan.warnings) {
+        for (extra_src, extra_dst) in expand_asset(assets_root, &rel, &src, &mut plan.warnings)? {
             add_file(&mut plan, &mut files, extra_src, extra_dst);
         }
         // Транзитивно: что ещё нужно этому файлу (материалы → текстуры,
@@ -259,7 +264,7 @@ fn expand_asset(
     rel: &str,
     src: &Path,
     warnings: &mut Vec<String>,
-) -> Vec<(PathBuf, String)> {
+) -> Result<Vec<(PathBuf, String)>, String> {
     let _ = assets_root;
     let ext = src
         .extension()
@@ -324,10 +329,15 @@ fn expand_asset(
         }
         "png" | "jpg" | "jpeg" | "tga" => {
             let Some(meta) = asset_ids::read_meta(src) else {
-                return out; // предупреждение о .meta уже выше
+                return Ok(out); // предупреждение о .meta уже выше
             };
             let gtex = crate::texture_import::runtime_gtex_path(src, meta.uid);
             if gtex.is_file() {
+                if !crate::texture_import::current_cooked_header(&gtex) {
+                    crate::texture_import::ensure_gtex(src).map_err(|e| {
+                        format!("{rel}: cannot rebuild obsolete texture for packaging: {e}")
+                    })?;
+                }
                 let gtex_rel = gtex
                     .strip_prefix(assets_root)
                     .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -341,7 +351,7 @@ fn expand_asset(
         }
         _ => {}
     }
-    out
+    Ok(out)
 }
 
 /// Все файлы дерева (рекурсивно) как пары (abs, rel-под-префиксом).
@@ -355,7 +365,14 @@ fn collect_tree(dir: &Path, rel_prefix: &str, out: &mut Vec<(PathBuf, String)>) 
         let rel = format!("{rel_prefix}/{name}");
         if ft.is_dir() {
             collect_tree(&e.path(), &rel, out);
-        } else {
+        } else if !e
+            .path()
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("gtex"))
+            || crate::texture_import::current_cooked_header(&e.path())
+        {
+            // Keep valid embedded texture runtimes, but a shared runtime tree
+            // also contains orphan caches which must not bypass texture migration.
             out.push((e.path(), rel));
         }
     }
@@ -390,6 +407,26 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    fn write_test_gtex(path: &Path) {
+        use crate::tex_codec::{GtexFormat, GtexImage, GtexLevel, write_gtex};
+        write_gtex(
+            path,
+            &GtexImage {
+                format: GtexFormat::Rgba8,
+                srgb: false,
+                invert_g: false,
+                width: 1,
+                height: 1,
+                levels: vec![GtexLevel {
+                    width: 1,
+                    height: 1,
+                    data: vec![0; 4],
+                }],
+            },
+        )
+        .unwrap();
     }
 
     fn write_meta(dir: &Path, name: &str, uid: u64) {
@@ -457,7 +494,7 @@ pub(crate) mod tests {
             write_meta(&a.join("textures"), name, uid);
             let gtex_dir = a.join(format!("textures/.runtimes/{:02x}", uid >> 56));
             std::fs::create_dir_all(&gtex_dir).unwrap();
-            std::fs::write(gtex_dir.join(format!("{uid:016x}.gtex")), b"gtex").unwrap();
+            write_test_gtex(&gtex_dir.join(format!("{uid:016x}.gtex")));
         }
         // HDRI: runtime-форма — сам файл.
         std::fs::create_dir_all(a.join("textures/HDRI")).unwrap();
@@ -496,6 +533,55 @@ pub(crate) mod tests {
     /// Б2: замыкание сцены билда включает runtime-формы (gem/gesk/gtex),
     /// HDRI как файл, звук из эмиттера и из .geb, материалы — и не включает
     /// исходники. Сирот нет (все src на диске), дублей нет.
+    #[test]
+    fn packaging_recooks_legacy_bc_and_skips_orphan_sibling() {
+        let tree = golden_tree("legacy_bc");
+        let a = tree.assets();
+        let source = a.join("textures/nrm.png");
+        let name = "textures/nrm.png";
+        let runtime = crate::texture_import::runtime_gtex_path(&source, 6);
+        let mut old = std::fs::read(&runtime).unwrap();
+        old[8..12].copy_from_slice(&5u32.to_le_bytes());
+        std::fs::write(&runtime, &old).unwrap();
+        let orphan = a.join("meshes/.runtimes/ab/orphan.gtex");
+        std::fs::write(&orphan, &old).unwrap();
+        // The golden tree's dummy PNG cannot be recovered; do not ship it silently.
+        assert!(expand_asset(&a, name, &source, &mut vec![]).is_err());
+        assert_eq!(std::fs::read(&runtime).unwrap(), old);
+        {
+            let f = std::fs::File::create(&source).unwrap();
+            let mut png = png::Encoder::new(f, 4, 4);
+            png.set_color(png::ColorType::Rgba);
+            png.set_depth(png::BitDepth::Eight);
+            png.write_header()
+                .unwrap()
+                .write_image_data(&[127, 137, 254, 255].repeat(16))
+                .unwrap();
+        }
+        let settings = crate::texture_import::TextureSettings {
+            preset: "normal".into(),
+            ..Default::default()
+        };
+        assert!(asset_ids::set_tex_settings(&source, &settings));
+        let entries = expand_asset(&a, name, &source, &mut vec![]).unwrap();
+        assert!(entries.iter().any(|(path, _)| path == &runtime));
+        let bytes = std::fs::read(&runtime).unwrap();
+        assert_eq!(&bytes[4..8], &2u32.to_le_bytes());
+        assert_eq!(&bytes[8..12], &5u32.to_le_bytes());
+        let embedded = a.join("meshes/.runtimes/ab/embedded.gtex");
+        write_test_gtex(&embedded);
+        let mesh = expand_asset(
+            &a,
+            "meshes/hero.glb",
+            &a.join("meshes/hero.glb"),
+            &mut vec![],
+        )
+        .unwrap();
+        assert!(!mesh.iter().any(|(path, _)| path == &orphan));
+        assert!(mesh.iter().any(|(path, _)| path == &embedded));
+        assert!(orphan.exists());
+    }
+
     #[test]
     fn closure_includes_runtime_and_excludes_sources() {
         let t = golden_tree("closure");
@@ -584,7 +670,7 @@ pub(crate) mod tests {
         write_meta(&a.join("textures"), "particle_param.png", 82);
         let gtex = a.join("textures/.runtimes/00/0000000000000052.gtex");
         std::fs::create_dir_all(gtex.parent().unwrap()).unwrap();
-        std::fs::write(gtex, b"gtex").unwrap();
+        write_test_gtex(&gtex);
 
         let mut project = ProjectSettings::default();
         project.scenes.push(ges(0, "scenes/main.ges"));

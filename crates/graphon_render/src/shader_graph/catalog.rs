@@ -160,6 +160,9 @@ const TEX_OUTS: &[SgType] = &[
 impl SgNodeKind {
     /// Optional Texture2D reference follows the legacy inputs in every mip mode.
     pub fn texture_asset_input(&self) -> Option<usize> {
+        if matches!(self, Self::Spom) {
+            return Some(0);
+        }
         if !matches!(
             self,
             Self::SampleTexture { .. }
@@ -291,19 +294,20 @@ impl SgNodeKind {
 
     /// Текстурная нода с портом «sampler» (принимает SamplerState).
     pub fn has_sampler_port(&self) -> bool {
-        matches!(
-            self,
-            SgNodeKind::SampleTexture { .. }
-                | SgNodeKind::SampleTextureArray { .. }
-                | SgNodeKind::SampleTextureLayer { .. }
-                | SgNodeKind::ConstantTexture { .. }
-                | SgNodeKind::BakedTexture { .. }
-                | SgNodeKind::SampleNormal { .. }
-                | SgNodeKind::NormalFromHeight { .. }
-                | SgNodeKind::ParamTexture { .. }
-                | SgNodeKind::TriplanarTexture { .. }
-                | SgNodeKind::TriplanarBaked { .. }
-        )
+        matches!(self, Self::Spom)
+            || matches!(
+                self,
+                SgNodeKind::SampleTexture { .. }
+                    | SgNodeKind::SampleTextureArray { .. }
+                    | SgNodeKind::SampleTextureLayer { .. }
+                    | SgNodeKind::ConstantTexture { .. }
+                    | SgNodeKind::BakedTexture { .. }
+                    | SgNodeKind::SampleNormal { .. }
+                    | SgNodeKind::NormalFromHeight { .. }
+                    | SgNodeKind::ParamTexture { .. }
+                    | SgNodeKind::TriplanarTexture { .. }
+                    | SgNodeKind::TriplanarBaked { .. }
+            )
     }
 
     /// Отображаемое имя (палитра редактора, SG6).
@@ -503,6 +507,7 @@ impl SgNodeKind {
             SgNodeKind::SawtoothWave => "Волна (пила)",
             SgNodeKind::SquareWave => "Волна (меандр)",
             SgNodeKind::TriangleWave => "Волна (треугольник)",
+            SgNodeKind::Spom => "SPOM: рельеф по карте высот",
             SgNodeKind::ParallaxOffset => "Параллакс (смещение)",
             SgNodeKind::ScreenPosition => "Экран UV",
             SgNodeKind::ViewDirection => "Направление взгляда",
@@ -811,6 +816,7 @@ impl SgNodeKind {
             SgNodeKind::Flipbook { .. } => {
                 "Листание кадров атласа по времени (спрайтовая анимация)."
             }
+            SgNodeKind::Spom => "Смещает UV по высоте. Ray offset в метрах; coverage отсекает силуэт, visibility затеняет только прямой солнечный свет.",
             SgNodeKind::ParallaxOffset => {
                 "Смещение UV для параллакса по карте высот (в паре с SampleTexture)."
             }
@@ -2185,6 +2191,26 @@ impl SgNodeKind {
             SgNodeKind::SawtoothWave | SgNodeKind::SquareWave | SgNodeKind::TriangleWave => {
                 SCALAR_IN
             }
+            SgNodeKind::Spom => &[
+                SgPort { name: "height_map", ty: SgType::TextureAsset2D, default: "" },
+                SgPort { name: "sampler", ty: SgType::SamplerState, default: "" },
+                SgPort { name: "uv", ty: SgType::Vec2, default: "in.uv" },
+                SgPort { name: "thickness_m", ty: SgType::Scalar, default: "0.03" },
+                SgPort { name: "reference_depth", ty: SgType::Scalar, default: "0.5" },
+                SgPort { name: "min_cos", ty: SgType::Scalar, default: "0.1" },
+                SgPort { name: "shadow_strength", ty: SgType::Scalar, default: "1.0" },
+                SgPort { name: "min_layers", ty: SgType::Scalar, default: "8.0" },
+                SgPort { name: "max_layers", ty: SgType::Scalar, default: "32.0" },
+                SgPort { name: "refine_steps", ty: SgType::Scalar, default: "4.0" },
+                SgPort { name: "shadow_steps", ty: SgType::Scalar, default: "12.0" },
+                SgPort { name: "clip_rect", ty: SgType::Vec4, default: "vec4f(0,0,1,1)" },
+                SgPort { name: "clip_uv", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "curvature_threshold", ty: SgType::Scalar, default: "0.05" },
+                SgPort { name: "grazing_cos", ty: SgType::Scalar, default: "0.3" },
+                SgPort { name: "erosion_strength", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "light_direction", ty: SgType::Vec3, default: "frame.sun_dir.xyz" },
+                SgPort { name: "height_channel", ty: SgType::Scalar, default: "0.0" },
+            ],
             SgNodeKind::ParallaxOffset => &[
                 SgPort {
                     name: "uv",
@@ -2830,6 +2856,9 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                     ty: SgType::Vec3,
                     default: "vec3f(0.0)",
                 },
+                SgPort { name: "relief_depth_offset", ty: SgType::Scalar, default: "0.0" },
+                SgPort { name: "relief_coverage", ty: SgType::Scalar, default: "1.0" },
+                SgPort { name: "relief_visibility", ty: SgType::Scalar, default: "1.0" },
             ],
             // Стекло (выход): tint — цвет (смесь проб прелюды по умолчанию
             // выводится в sg_glass_color), alpha — альфа (SG52; оживает при
@@ -3119,6 +3148,13 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
             | SgNodeKind::Spherize
             | SgNodeKind::Flipbook
             | SgNodeKind::ParallaxOffset => &[SgType::Vec2],
+            SgNodeKind::Spom => &[
+                SgType::Vec2,
+                SgType::Scalar,
+                SgType::Scalar,
+                SgType::Scalar,
+                SgType::Scalar,
+            ],
             SgNodeKind::Refract => &[SgType::Vec3],
             SgNodeKind::RandomRange => &[SgType::Vec4],
             // Детекторы (SG26c): плейсхолдер — реальная ширина bool-семейства
@@ -3279,7 +3315,7 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
         }
         matches!(
             self,
-            SgNodeKind::Uv
+            SgNodeKind::Spom | SgNodeKind::Uv
                 | SgNodeKind::WorldPos
                 | SgNodeKind::Normal
                 | SgNodeKind::ScreenPosition
@@ -3723,7 +3759,8 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
     pub fn surface_only(&self) -> bool {
         matches!(
             self,
-            SgNodeKind::VaryingOut { .. }
+            SgNodeKind::Spom
+                | SgNodeKind::VaryingOut { .. }
                 | SgNodeKind::VaryingIn { .. }
                 | SgNodeKind::ContactShadowAtten
                 | SgNodeKind::SampleIrradiance
@@ -4888,6 +4925,7 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::Spherize,
             || SgNodeKind::Flipbook,
             || SgNodeKind::ParallaxOffset,
+            || SgNodeKind::Spom,
         ],
     ),
     // Семейство нормалей (SG43): усиление / из высоты / смешение

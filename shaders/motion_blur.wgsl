@@ -28,6 +28,9 @@ fn motion_px(at: vec2i, dims: vec2u) -> vec2f {
         let m = textureLoad(moments, at, 0);
         ndc = sky_motion * (1.0 - clamp(m.a, 0.0, 1.0)) + m.xy;
     }
+    // A relief fragment without a valid previous surface transform uses the
+    // reserved finite RG16F sentinel. Reject history, but never streak it.
+    if (all(ndc == vec2f(65504.0))) { return vec2f(0.0); }
     let raw = (ndc - p.jitter.zw) * vec2f(dims) * vec2f(0.5, -0.5) * p.lens.x;
     let len2 = dot(raw, raw);
     if (!(len2 > 0.25 && len2 < 1e20)) { return vec2f(0); }

@@ -1612,7 +1612,13 @@ impl BlockParse {
         }
         // Финальные let'ы — входы выходной ноды.
         let out_ports = out_kind.inputs();
-        if self.finals.len() != out_ports.len() {
+        // Surface's appended SPOM sockets are optional, not part of the
+        // canonical untagged final block. Relief-aware exports carry the
+        // exact graph in the tagged format and never pass through here.
+        let legacy_surface = kind == SgKind::Surface
+            && out_ports.len() == 16
+            && self.finals.len() == 13;
+        if !legacy_surface && self.finals.len() != out_ports.len() {
             return Err(SgImportError::Inconsistent {
                 reason: format!(
                     "финальных let'ов {}, портов выхода {}",
@@ -1624,6 +1630,11 @@ impl BlockParse {
         let mut out_vals: Vec<PortVal> = Vec::new();
         for (rhs, p) in self.finals.iter().zip(&out_ports) {
             out_vals.push(self.bind_slot(rhs, &p.default, p.ty.is_bool())?);
+        }
+        if legacy_surface {
+            // Neutral values are intentionally unconnected: re-exporting an
+            // old shader must not opt in to a new depth/coverage/lighting path.
+            out_vals.extend([PortVal::Free, PortVal::Free, PortVal::Free]);
         }
         for (pi, p) in out_ports.iter().enumerate() {
             if let Some(expr) = self.defaults_side.get(&(output_id, p.name.to_string())) {
@@ -1726,7 +1737,7 @@ impl BlockParse {
         for (&s, default) in &self.param_slots {
             while row < s {
                 params.push(SgParam {
-                    name: format!("p{row:02}"),
+                    name: param_name_for_slot(row),
                     default: SgParamValue::Scalar(0.0),
                     is_static: false,
                     range: None,
@@ -1740,7 +1751,7 @@ impl BlockParse {
                 });
                 row += 1;
             }
-            let name = format!("p{s:02}");
+            let name = param_name_for_slot(s);
             let count = self.array_counts.get(&name).copied();
             params.push(SgParam {
                 count,
@@ -1860,12 +1871,23 @@ pub(crate) fn parse_loop_out(s: &str) -> Option<(u64, u32)> {
 }
 
 pub(crate) fn param_slot(name: &str) -> Option<usize> {
-    name.strip_prefix('p')?.parse().ok()
+    let digits = name.strip_prefix('p')?;
+    digits.strip_prefix('_').unwrap_or(digits).parse().ok()
 }
 
 pub(crate) fn param_name(slot: &str) -> String {
     let i: usize = slot.parse().unwrap_or(0);
-    format!("p{i:02}")
+    param_name_for_slot(i)
+}
+
+fn param_name_for_slot(i: usize) -> String {
+    // Keep previously imported material parameter names stable. The separator
+    // sorts after every digit, so rows 100..127 follow p99 in the parameter table.
+    if i < 100 {
+        format!("p{i:02}")
+    } else {
+        format!("p_{i}")
+    }
 }
 
 pub(crate) fn raw_width(raw: &str) -> u8 {

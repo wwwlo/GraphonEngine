@@ -93,8 +93,8 @@ fn sg26e_sampler_clamp_selects_clamp_sampler() {
     // ParamTexture с clamp: sampler передаётся в проверяемое чтение дескриптора.
     // UV текстурного параметра идёт через трансформ-строку страницы
     // (Tiling/Offset): (uv * data[16].xy + data[16].zw).
-    assert!(src.contains("sg_resource_sample_grad(sg_resource_parameter(sg_params.data[0], false), material_sampler_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
-    assert!(!src.contains("textureSample(material_data_tex, material_sampler_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
+    assert!(src.contains(&format!("sg_resource_sample_grad(sg_resource_parameter(sg_params.data[0], false), material_sampler_clamp, (sg2_0 * sg_params.data[{uv0}].xy + sg_params.data[{uv0}].zw),", uv0 = SG_TEX_TRANSFORM_BASE)));
+    assert!(!src.contains(&format!("textureSample(material_data_tex, material_sampler_clamp, (sg2_0 * sg_params.data[{uv0}].xy + sg_params.data[{uv0}].zw),", uv0 = SG_TEX_TRANSFORM_BASE)));
 }
 
 // ── Sampler State + мип-режимы (по образцу Unity Shader Graph) ──

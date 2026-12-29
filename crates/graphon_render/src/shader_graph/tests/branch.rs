@@ -912,7 +912,13 @@ fn mixed_width_branch_pads_vectors() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap_or_else(|e| panic!("{e}"));
     validate_wgsl(&src).unwrap();
     assert!(src.contains("var sg7_0: vec4f;"), "{src}");
-    assert!(src.contains("vec4f(sg_params.data[33].rgb, 0.0)"), "{src}");
+    assert!(
+        src.contains(&format!(
+            "vec4f(sg_params.data[{c1}].rgb, 0.0)",
+            c1 = SG_CONST_BASE + 1
+        )),
+        "{src}"
+    );
 }
 
 /// Много-стейтментная нода (PlanarReflection) внутри ветки: эмитятся

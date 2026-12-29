@@ -282,7 +282,8 @@ impl Compiler<'_> {
         let mut row = 0usize;
         for p in &self.graph.params {
             if p.name == name {
-                if p.count.is_some() {
+                if p.count.is_some() || (!p.is_static && row >= crate::shader_graph::MAX_SG_PARAMS)
+                {
                     return None;
                 }
                 let actual = match p.default {
@@ -348,7 +349,7 @@ impl Compiler<'_> {
                 row += p.count.unwrap_or(1) as usize;
             }
         }
-        if !found {
+        if !found || row >= crate::shader_graph::MAX_SG_PARAMS {
             return None;
         }
         let page = &self.frame.params_page;
@@ -393,6 +394,93 @@ impl Compiler<'_> {
         None
     }
 
+    /// Trace through reroutes without interpreting raster-only operations.
+    /// Used only by the explicit screen-derivative fallback below.
+    fn wired_source(&self, id: u64, port: u32) -> Option<(u64, u32)> {
+        let mut target = (id, port);
+        for _ in 0..=self.graph.nodes.len() {
+            let mut matching = self
+                .graph
+                .edges
+                .iter()
+                .filter(|e| (e.to_node, e.to_port) == target);
+            let edge = matching.next()?;
+            if matching.next().is_some() {
+                return None;
+            }
+            let node = self.graph.nodes.iter().find(|n| n.id == edge.from_node)?;
+            if !matches!(node.kind, K::Reroute) {
+                return Some((node.id, edge.from_port));
+            }
+            if edge.from_port != 0 {
+                return None;
+            }
+            target = (node.id, 0);
+        }
+        None
+    }
+
+    /// Identify the precise UV chart the raster graph supplies to SPOM and
+    /// its derivative pair. None is unsupported; Some(None) is raw mesh UV.
+    fn uv_chart_source(&self, id: u64, port: u32) -> Option<Option<(u64, u32)>> {
+        if let Some((source, output)) = self.wired_source(id, port) {
+            let node = self.graph.nodes.iter().find(|n| n.id == source)?;
+            return Some(if output == 0 && matches!(node.kind, K::Uv) {
+                None
+            } else {
+                Some((source, output))
+            });
+        }
+        if self
+            .graph
+            .edges
+            .iter()
+            .any(|e| e.to_node == id && e.to_port == port)
+        {
+            return None;
+        }
+        let node = self.graph.nodes.iter().find(|n| n.id == id)?;
+        let inputs = node.kind.inputs();
+        let p = inputs.get(port as usize)?;
+        (node.defaults.get(&p.name).unwrap_or(&p.default).trim() == "in.uv").then_some(None)
+    }
+
+    /// SPOM intentionally becomes flat UV in the geometric RT backend. Its
+    /// ordinary texture readers must not fall back to unrelated PBR slots
+    /// solely because raster dpdx/dpdy are unavailable to a single ray.
+    /// Only derivatives of the exact UV chart supplied to SPOM qualify.
+    /// A transformed chart retains its UV values but its mip is an
+    /// approximation: the ray cone models the original mesh UV footprint.
+    fn spom_mesh_uv_derivatives(&self, sample: u64) -> bool {
+        let Some((spom, 0)) = self.wired_source(sample, 0) else {
+            return false;
+        };
+        if !self
+            .graph
+            .nodes
+            .iter()
+            .any(|n| n.id == spom && matches!(n.kind, K::Spom))
+        {
+            return false;
+        }
+        let Some(chart) = self.uv_chart_source(spom, 2) else {
+            return false;
+        };
+        [(2, true), (3, false)].into_iter().all(|(port, x)| {
+            let Some((derivative, 0)) = self.wired_source(sample, port) else {
+                return false;
+            };
+            self.graph.nodes.iter().any(|n| {
+                n.id == derivative
+                    && if x {
+                        matches!(n.kind, K::Dpdx)
+                    } else {
+                        matches!(n.kind, K::Dpdy)
+                    }
+            }) && self.uv_chart_source(derivative, 0) == Some(chart)
+        })
+    }
+
     fn texture_sample(
         &mut self,
         id: u64,
@@ -421,6 +509,7 @@ impl Compiler<'_> {
                 }
                 (if mip == SgMipMode::Lod { 1 } else { 2 }, v.id, 0)
             }
+            SgMipMode::Gradient if self.spom_mesh_uv_derivatives(id) => (0, 0, 0),
             SgMipMode::Gradient => {
                 let dx = self.input(id, 2, depth)?;
                 let dy = self.input(id, 3, depth)?;
@@ -671,6 +760,19 @@ impl Compiler<'_> {
                 };
                 self.emit(Op::Global, [word, kind, 0], [0.0; 4], 1)
             }
+            // The acceleration structures contain base triangles, not the
+            // raster micro-surface. Preserve material sampling and ordinary
+            // alpha without inventing a ray intersection, coverage or shadow.
+            K::Spom => match port {
+                0 => self.input(id, 2, depth),
+                1 => {
+                    let reference = self.input(id, 4, depth)?;
+                    self.emit(Op::Saturate, [reference.id, 0, 0], [0.0; 4], 1)
+                }
+                2 => self.literal([0.0; 4], 1),
+                3 | 4 => self.literal([1.0; 4], 1),
+                _ => None,
+            },
             K::Reroute if port == 0 => self.input(id, 0, depth),
             K::Add
             | K::Subtract
@@ -984,16 +1086,21 @@ impl MaterialGraph {
         let mut programs = std::array::from_fn(|_| None);
         let mut default_emissive = false;
         // Explicitly report connected surface ports not yet implemented by the ray transport.
-        let mut unsupported_outputs = (7..=11).fold(0u32, |mask, port| {
+        let mut unsupported_outputs = (7..=11).chain(13..=15).fold(0u32, |mask, port| {
             let connected = graph
                 .edges
                 .iter()
                 .any(|e| e.to_node == output.id && e.to_port == port);
-            let overridden = output
-                .kind
-                .inputs()
-                .get(port as usize)
-                .is_some_and(|p| output.defaults.contains_key(&p.name));
+            let overridden = output.kind.inputs().get(port as usize).is_some_and(|p| {
+                let Some(v) = output.defaults.get(&p.name) else {
+                    return false;
+                };
+                match port {
+                    13 => v.trim().parse::<f32>() != Ok(0.0),
+                    14 | 15 => v.trim().parse::<f32>() != Ok(1.0),
+                    _ => true,
+                }
+            });
             if connected || overridden {
                 mask | (1 << port)
             } else {
@@ -1097,6 +1204,183 @@ impl MaterialGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rt_spom_preserves_base_material_samples_and_neutral_outputs() {
+        use crate::shader_graph::{
+            SgCustomParams, SgEdge, SgNode, SgNormalSpace, SgTextureObj, SG_PARAMS_PAGE_FLOATS,
+        };
+        let mut graph = ShaderGraph::new_surface("spom-flat-rt");
+        let sample = K::SampleTexture {
+            mip: SgMipMode::Gradient,
+            ty: SgTexType::Normal,
+            space: SgNormalSpace::Tangent,
+        };
+        let asset_pin = sample.texture_asset_input().unwrap() as u32;
+        graph.nodes.extend([
+            SgNode::new(2, [0.; 2], K::Spom),
+            SgNode::new(3, [0.; 2], K::Uv),
+            SgNode::new(4, [0.; 2], K::Dpdx),
+            SgNode::new(5, [0.; 2], K::Dpdy),
+            SgNode::new(6, [0.; 2], sample),
+            SgNode::new(
+                7,
+                [0.; 2],
+                K::BakedTextureAsset2D {
+                    generation: None,
+                    layer: 37,
+                    role: SgTextureObj::MaterialData,
+                },
+            ),
+            SgNode::new(
+                9,
+                [0.; 2],
+                K::SampleTexture {
+                    mip: SgMipMode::Gradient,
+                    ty: SgTexType::Default,
+                    space: SgNormalSpace::Tangent,
+                },
+            ),
+            SgNode::new(
+                10,
+                [0.; 2],
+                K::BakedTextureAsset2D {
+                    generation: None,
+                    layer: 41,
+                    role: SgTextureObj::MaterialColor,
+                },
+            ),
+        ]);
+        graph.nodes[1]
+            .defaults
+            .insert("reference_depth".into(), "0.375".into());
+        for (src, port, dst, input) in [
+            (3, 0, 2, 2),
+            (3, 0, 4, 0),
+            (3, 0, 5, 0),
+            (2, 0, 6, 0),
+            (4, 0, 6, 2),
+            (5, 0, 6, 3),
+            (7, 0, 6, asset_pin),
+            (2, 0, 9, 0),
+            (4, 0, 9, 2),
+            (5, 0, 9, 3),
+            (10, 0, 9, asset_pin),
+        ] {
+            graph.edges.push(SgEdge {
+                from_node: src,
+                from_port: port,
+                to_node: dst,
+                to_port: input,
+            });
+        }
+        let frame = SgFrameGraph {
+            uid: 1,
+            graph,
+            params_key: 0,
+            params_page: [0.; SG_PARAMS_PAGE_FLOATS],
+            params_storage_rows: None,
+            statics: Default::default(),
+            identity_hash: 0,
+            code: None,
+        };
+        let custom = SgCustomParams::default();
+        for (transformed, bad_gradients) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let mut graph = frame.graph.clone();
+            if transformed {
+                graph.nodes.extend([
+                    SgNode::new(11, [0.; 2], K::ConstantVec2 { value: [2., 3.] }),
+                    SgNode::new(12, [0.; 2], K::Multiply),
+                    SgNode::new(13, [0.; 2], K::ConstantVec2 { value: [0.2, -0.5] }),
+                    SgNode::new(14, [0.; 2], K::Add),
+                ]);
+                for (from, to, input) in [(3, 12, 0), (11, 12, 1), (12, 14, 0), (13, 14, 1)] {
+                    graph.edges.push(SgEdge {
+                        from_node: from,
+                        from_port: 0,
+                        to_node: to,
+                        to_port: input,
+                    });
+                }
+                for edge in graph
+                    .edges
+                    .iter_mut()
+                    .filter(|e| matches!((e.to_node, e.to_port), (2, 2) | (4, 0) | (5, 0)))
+                {
+                    edge.from_node = 14;
+                }
+            }
+            if bad_gradients {
+                // Screen derivatives of a constant/mismatched UV cannot be
+                // reconstructed from the mesh's ray-cone footprint.
+                graph
+                    .nodes
+                    .push(SgNode::new(8, [0.; 2], K::ConstantVec2 { value: [2., 3.] }));
+                graph
+                    .edges
+                    .iter_mut()
+                    .find(|e| e.to_node == 5)
+                    .unwrap()
+                    .from_node = 8;
+            }
+            let mut compiler = Compiler {
+                graph: &graph,
+                frame: &frame,
+                functions: &[],
+                custom: &custom,
+                call_stack: vec![],
+                arguments: HashMap::new(),
+                instructions: vec![],
+                cache: HashMap::new(),
+                visiting: HashSet::new(),
+            };
+            let uv = compiler.node(2, 0, 0).unwrap();
+            assert_eq!(uv.width, 2);
+            assert_eq!(
+                compiler.instructions[2 * uv.id as usize][0].to_bits(),
+                if transformed {
+                    Op::Add as u32
+                } else {
+                    Op::Uv as u32
+                }
+            );
+            let d = compiler.node(2, 1, 0).unwrap();
+            assert_eq!(
+                compiler.instructions[2 * d.id as usize][0].to_bits(),
+                Op::Saturate as u32
+            );
+            let literal_id = compiler.instructions[2 * d.id as usize][1].to_bits() as usize;
+            assert_eq!(compiler.instructions[2 * literal_id + 1], [0.375; 4]);
+            for (p, value) in [(2, 0.), (3, 1.), (4, 1.)] {
+                let r = compiler.node(2, p, 0).unwrap();
+                assert_eq!(r.width, 1);
+                assert_eq!(compiler.instructions[2 * r.id as usize + 1], [value; 4]);
+            }
+            let start = compiler.instructions.len();
+            let normal = compiler.node(6, 0, 0);
+            if bad_gradients {
+                assert!(normal.is_none());
+                assert!(compiler.node(9, 0, 0).is_none());
+            } else {
+                assert_eq!(normal.unwrap().width, 3);
+                let ops = &compiler.instructions[start..];
+                assert_eq!(ops.len(), 4);
+                assert_eq!(ops[0][0].to_bits(), Op::DataTexture as u32);
+                assert_eq!(ops[0][2].to_bits(), 37);
+                assert_eq!(ops[1][1].to_bits(), 0); // ray-cone LOD, no fake derivatives
+                assert_eq!(ops[2][0].to_bits(), Op::UnpackNormal as u32);
+                let start = compiler.instructions.len();
+                let color = compiler.node(9, 0, 0).unwrap();
+                assert_eq!(color.width, 3);
+                let ops = &compiler.instructions[start..];
+                assert_eq!(ops[0][0].to_bits(), Op::Texture as u32);
+                assert_eq!(ops[0][2].to_bits(), 41);
+                assert_eq!(ops[1][1].to_bits(), 0);
+            }
+        }
+    }
 
     #[test]
     fn rt_normal_unpack_carries_sample_provenance_after_register_allocation() {
@@ -1210,6 +1494,84 @@ mod tests {
                 (sample[0] >> 8, expected, source)
             );
         }
+    }
+
+    #[test]
+    fn rt_material_properties_at_end_of_uniform_page_keep_scalar_and_texture_uv() {
+        use crate::shader_graph::{
+            params_page_with_texture_identities, SgCustomParams, SgNode, SgParam, SgTexture,
+        };
+        let mut graph = ShaderGraph::new_surface("RT upper property rows");
+        graph.params = (0..128)
+            .map(|row| SgParam {
+                name: format!("p{row:03}"),
+                default: SgParamValue::Scalar(row as f32),
+                is_static: false,
+                range: None,
+                exposed: true,
+                options: None,
+                desc: None,
+                sampler: None,
+                count: None,
+                array_defaults: Vec::new(),
+            })
+            .collect();
+        graph.params[127].default = SgParamValue::Texture(SgTexture {
+            path: "end.ktx2".into(),
+            tiling: [2.0, 3.0],
+            offset: [-0.5, 0.125],
+        });
+        graph.nodes.push(SgNode::new(
+            8,
+            [0.; 2],
+            K::TextureAssetParameter {
+                name: "p127".into(),
+                legacy_clamp: None,
+            },
+        ));
+        let (page, missing, _) = params_page_with_texture_identities(
+            &graph,
+            &mut |p| (p == "end.ktx2").then_some((79, true)),
+            &[("p126".to_string(), SgParamValue::Scalar(123.25))].into(),
+            &mut |id, data, array| (id == 79 && data && !array).then_some(0xf012_3344_7654_3210),
+        );
+        assert!(missing.is_empty());
+        let frame = SgFrameGraph {
+            uid: 3,
+            graph,
+            params_key: 0,
+            params_page: page,
+            params_storage_rows: None,
+            statics: Default::default(),
+            identity_hash: 0,
+            code: None,
+        };
+        let custom = SgCustomParams::default();
+        let mut compiler = Compiler {
+            graph: &frame.graph,
+            frame: &frame,
+            functions: &[],
+            custom: &custom,
+            call_stack: vec![],
+            arguments: HashMap::new(),
+            instructions: vec![],
+            cache: HashMap::new(),
+            visiting: HashSet::new(),
+        };
+        let scalar = compiler.param("p126", 1).unwrap();
+        assert_eq!(
+            compiler.instructions[2 * scalar.id as usize + 1],
+            [123.25; 4]
+        );
+        let uv = compiler.literal([0.75, 0.25, 0., 0.], 2).unwrap();
+        let start = compiler.instructions.len();
+        let (layer, data, _) = compiler.parameter_texture_uv("p127", uv, true).unwrap();
+        assert_eq!((layer, data), (79, true));
+        let code = &compiler.instructions[start..];
+        assert_eq!(code[1], [2., 3., 0., 0.]);
+        assert_eq!(code[3], [-0.5, 0.125, 0., 0.]);
+        assert_eq!(code[4][0].to_bits(), Op::Mul as u32);
+        assert_eq!(code[6][0].to_bits(), Op::Add as u32);
     }
 
     #[test]

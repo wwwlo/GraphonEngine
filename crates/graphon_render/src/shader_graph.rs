@@ -14,6 +14,7 @@
 
 mod catalog;
 mod codegen;
+mod relief_depth;
 mod migration;
 mod model;
 mod parameter_arena;

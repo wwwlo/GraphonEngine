@@ -63,10 +63,13 @@ fn gtex_container(path: &Path) -> Option<RuntimeInspection> {
     let mut r = BufReader::new(file);
     let mut header = [0; 28];
     r.read_exact(&mut header).ok()?;
-    if &header[..4] != b"GTEX" || u32_at(&header, 4) != tex_codec::GTEX_VERSION {
+    if &header[..4] != b"GTEX" {
         return None;
     }
     let format = GtexFormat::from_u32(u32_at(&header, 8))?;
+    if u32_at(&header, 4) != format.container_version() {
+        return None;
+    }
     let flags = u32_at(&header, 12);
     let (width, height, mip_count) = (
         u32_at(&header, 16),

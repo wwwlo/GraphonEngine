@@ -170,11 +170,9 @@ fn property_node(host: SgKind, p: &SgParam) -> Option<SgNodeKind> {
     crate::sg_palette::kind_allowed(host, &kind).then_some(kind)
 }
 
-pub(super) fn texture_properties(host: SgKind) -> bool {
-    matches!(host, SgKind::Surface | SgKind::MaterialPass)
-}
+pub(super) use crate::sg_palette::supports_texture_2d_property as texture_properties;
 
-fn slot_count<'a>(params: impl IntoIterator<Item = &'a SgParam>) -> usize {
+pub(super) fn slot_count<'a>(params: impl IntoIterator<Item = &'a SgParam>) -> usize {
     params
         .into_iter()
         .filter(|p| !p.is_static)
@@ -537,4 +535,63 @@ fn select_appended(panel: &mut PanelState, first: usize, changed: &mut bool) {
     panel.blackboard.draft_step = true;
     panel.details_open = true;
     *changed = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blackboard_accepts_128_dynamic_rows_and_rejects_129_atomically() {
+        let scalar: SgParam =
+            serde_yaml_ng::from_str("{name: scalar, default: 1.0}").unwrap();
+        let texture: SgParam =
+            serde_yaml_ng::from_str("{name: Normal, default: {path: normal.png}}").unwrap();
+        let mut panel = PanelState::default();
+        panel.kind = SgKind::Glass;
+        let mut changed = false;
+        // An 8-element array occupies eight rows, while a static occupies none.
+        let mut rows: Vec<_> = (0..119)
+            .map(|i| SgParam { name: format!("p{i:03}"), ..scalar.clone() })
+            .collect();
+        rows.push(SgParam {
+            name: "weights".into(),
+            count: Some(8),
+            array_defaults: vec![1.0; 8],
+            ..scalar.clone()
+        });
+        let keyword = SgParam { name: "variant".into(), is_static: true, ..scalar.clone() };
+        rows.push(keyword.clone());
+        append_properties(&mut panel, rows, &mut changed);
+        assert!(changed);
+        assert_eq!(slot_count(&panel.params), 127);
+
+        // Clipboard paste is all-or-nothing; it cannot consume just the free row.
+        changed = false;
+        insert_copies(&mut panel, vec![scalar.clone(), texture.clone()], &mut changed);
+        assert!(!changed);
+        assert_eq!(slot_count(&panel.params), 127);
+        append_properties(&mut panel, vec![texture], &mut changed);
+        assert!(changed);
+        assert_eq!(slot_count(&panel.params), 128);
+        let last = panel.params.len() - 1;
+        let drag = DragProperties::from_rows(&panel, [last]);
+        assert!(matches!(drag.node_kinds(&panel).as_deref(), Some([
+            SgNodeKind::TextureAssetParameter { name, legacy_clamp: None }
+        ]) if name == "Normal"));
+
+        changed = false;
+        add_property(&mut panel, SgParamType::Scalar, &mut changed);
+        assert!(!changed);
+        assert_eq!(slot_count(&panel.params), 128);
+        assert!(panel.blackboard.status.as_deref().unwrap().contains("128"));
+
+        insert_copies(&mut panel, vec![keyword], &mut changed);
+        assert!(changed);
+        assert_eq!(slot_count(&panel.params), 128);
+        let text = panel.model().to_gsg_string().unwrap();
+        let round_trip = graphon_render::ShaderGraph::from_gsg_str(&text).unwrap();
+        assert_eq!(slot_count(&round_trip.params), 128);
+        assert_eq!(round_trip.params.len(), panel.params.len());
+    }
 }

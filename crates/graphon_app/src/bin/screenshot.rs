@@ -15,12 +15,22 @@ const FAR: f32 = 80.0;
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))
     .expect("нет GPU-адаптера");
+    let info = adapter.get_info();
+    let hardware = info.device_type != wgpu::DeviceType::Cpu;
+    log::info!(
+        "screenshot hardware_gpu={hardware} adapter={} type={:?} backend={:?} driver={} ({})",
+        info.name, info.device_type, info.backend, info.driver, info.driver_info
+    );
+    if std::env::var("GRAPHON_REQUIRE_HARDWARE").as_deref() == Ok("1") {
+        assert!(hardware, "hardware screenshot required; got {info:?}");
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("screenshot device"),
         required_features: graphon_gfx::hybrid_refraction_features(&adapter),

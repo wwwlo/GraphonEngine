@@ -2348,9 +2348,10 @@ fn sg19_nested_loops_via_function_surface() {
     // Два for с ОДНИМ именем счётчика (sg2_i) — но в РАЗНЫХ функциях:
     // внешний (sg12_i) во фрагменте, внутренний (sg2_i) в sg_fn_sum_to.
     assert!(
-        src.contains(
-            "for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[32].x, 0.0)); sg12_i++) {"
-        ),
+        src.contains(&format!(
+            "for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[{c0}].x, 0.0)); sg12_i++) {{",
+            c0 = SG_CONST_BASE
+        )),
         "внешний for по константе: {src}"
     );
     assert!(
@@ -2492,9 +2493,10 @@ fn sg19_nested_loops_via_function_post() {
     )
     .unwrap();
     assert!(
-        src.contains(
-            "for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[32].x, 0.0)); sg12_i++) {"
-        ),
+        src.contains(&format!(
+            "for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[{c0}].x, 0.0)); sg12_i++) {{",
+            c0 = SG_CONST_BASE
+        )),
         "внешний for: {src}"
     );
     assert!(
@@ -2624,9 +2626,10 @@ fn sg19_nested_loops_via_function_compute() {
     )
     .unwrap();
     assert!(
-        src.contains(
-            "for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[32].x, 0.0)); sg12_i++) {"
-        ),
+        src.contains(&format!(
+            "for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[{c0}].x, 0.0)); sg12_i++) {{",
+            c0 = SG_CONST_BASE
+        )),
         "внешний for: {src}"
     );
     assert!(

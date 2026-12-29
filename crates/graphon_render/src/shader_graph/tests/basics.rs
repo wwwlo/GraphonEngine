@@ -200,7 +200,10 @@ fn demo_graph_codegen_validates() {
     // чтение uniform-страницы (SG17a).
     assert!(src.contains("textureSample(material_tex, material_sampler, in.uv,"));
     assert!(src.contains("let sg_rough = sg7_0;"));
-    assert!(src.contains("let sg5_0 = (sg13_0 * sg_params.data[32].x);"));
+    assert!(src.contains(&format!(
+        "let sg5_0 = (sg13_0 * sg_params.data[{c0}].x);",
+        c0 = SG_CONST_BASE
+    )));
     assert!(src.contains("let sg7_0 = fract(sg5_0);"));
 }
 
@@ -248,7 +251,10 @@ fn diamond_shares_source_let() {
     assert!(src.contains("let sg4_0 = (1.0 - sg3_0);"));
     // Константа в странице (SG17a) читается uniform в точке
     // использования, без собственного let.
-    assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[32].x));"));
+    assert!(src.contains(&format!(
+        "let sg3_0 = (sg1_0 * vec3f(sg_params.data[{c0}].x));",
+        c0 = SG_CONST_BASE
+    )));
     assert!(!src.contains("let sg2_0"));
 }
 
@@ -307,7 +313,10 @@ fn scalar_is_splatted_to_dominant_vector() {
     };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[32].x));"));
+    assert!(src.contains(&format!(
+        "let sg3_0 = (sg1_0 * vec3f(sg_params.data[{c0}].x));",
+        c0 = SG_CONST_BASE
+    )));
 }
 
 /// vec3 в скалярный вход roughness — ошибка типов, а не мусорный WGSL.

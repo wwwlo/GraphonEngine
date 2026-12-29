@@ -338,8 +338,7 @@ fn compute_nodes_codegen_and_validate() {
     assert!(src.contains("let sg2_0 = textureLoad(g_depth, vec2i(sg1_0), 0);"));
     assert!(src.contains("let sg3_0 = textureLoad(g_normal_rough, vec2i(sg1_0), 0).xyz;"));
     assert!(src.contains("let sg3_1 = textureLoad(g_normal_rough, vec2i(sg1_0), 0).w;"));
-    assert!(src.contains(
-            "let sg5_0 = textureLoad(g_depth_pyramid, vec2i(sg1_0), u32(max(sg_params.data[32].x, 0.0))).x;"
+    assert!(src.contains(&format!("let sg5_0 = textureLoad(g_depth_pyramid, vec2i(sg1_0), u32(max(sg_params.data[{c0}].x, 0.0))).x;", c0 = SG_CONST_BASE)
         ));
     assert!(src.contains("let sg6_0 = f32(textureNumLevels(g_depth_pyramid));"));
     assert!(src.contains("let sg7_0 = textureLoad(chain_in, vec2i(sg1_0), 0);"));

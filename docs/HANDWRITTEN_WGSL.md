@@ -196,6 +196,16 @@ guarantee initialization of the seventh attachment when overlapping other geomet
 Update those shaders before using them with SSS. The starter and bundled examples
 have been updated.
 
+Directional relief self-shadowing uses the spare upper half of `sss_profile.w`;
+it does not change the attachment format, dielectric F0, or ambient occlusion.
+To publish relief visibility, write
+`with_relief_visibility(pack_sss_profile(...), visibility)` (0 occluded,
+1 visible). A visibility of 1 leaves the entire profile bit-identical. Cleared
+profiles and existing packed profiles both mean fully visible. The lower half
+of `.w` still holds the HDR blue channel of custom diffuse. Only built-in
+directional lighting consumes this visibility; custom lighting must apply the
+node's visibility to its own directional term.
+
 ### Логические слои материалов
 
 В исходнике сохранены пары binding Color/Data для Frame (3/6), Shadow (4/9

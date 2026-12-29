@@ -1,0 +1,9 @@
+version: 2
+name: 'SPOM: кирпич'
+shader:
+  uid: 620636142914643982
+  path: shader_graphs/spom_brick.gsg
+roughness: 0.9
+params:
+  height_channel: 3.0
+  normal_strength: 1.0

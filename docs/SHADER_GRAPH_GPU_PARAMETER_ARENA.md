@@ -50,7 +50,7 @@ Do not encode IDs outside this range or raw u32 bits as f32.
   variable-length, immutable block alongside the unchanged legacy page.
   `World::sg_frame_entries` caches full packed blocks for Surface/Glass
   graphs whose dynamic declarations exceed 16 legacy rows. This preserves
-  17/64/256 named parameters without truncation and avoids copying their
+  129/256 named parameters without truncation in the internal storage snapshot and avoids copying their
   array when the camera or an unchanged material is extracted again.
 - The old SG8 page remains populated for existing consumers, including RT. The CPU cache is keyed by existing (graph UID, overrides hash); a changed
   value creates a new packed block, while the renderer's future stable
@@ -59,9 +59,9 @@ Do not encode IDs outside this range or raw u32 bits as f32.
   directly and updates the stable GPU MaterialId without packing it again.
   For raw shaders and remaining legacy-page graphs it returns `None`.
 - **The production renderer does not yet invoke `sync_frame_entry`.**
-  The `Codegen` 16-row restriction, fixed uniform pages and draw batching
-  remain unchanged, so this bridge alone does NOT enable rendering of a
-  >16-parameter graph. All shader classes and GPU consumers need migration
+  The `Codegen` 128-row restriction, fixed uniform pages and draw batching
+  still apply to normal rendering; this bridge alone does NOT enable rendering
+  beyond 128 dynamic rows. All shader classes and GPU consumers need migration
   before enabling the new storage path in production.
 
 ## Opt-in WGSL Storage codegen (2026-12-18)
@@ -70,22 +70,22 @@ Do not encode IDs outside this range or raw u32 bits as f32.
   existing Shader Graph using explicit `SgStorageParameterBindings`.
   The legacy `fragment_source` and all production pipeline constructors keep
   the fixed SG8 uniform-page contract until their bind groups migrate.
-- The new code path removes the 16-row **codegen** rejection only when storage
+- The new code path bypasses the ordinary fixed 128-row **codegen** rejection only when storage
   is explicitly selected. It reads `sg_dynamic_param(u32(object.params5.w), row)`
   and resolves scalar, vector, color, boolean, array and texture descriptor
   indices from `SgParameterLayout`. The adjacent texture UV transform and
   buffered constants use the compiled storage-layout offsets, rather than
   the legacy fixed `SG_TEX_TRANSFORM_BASE`/`SG_CONST_BASE` positions.
 - Tests validate the generated WGSL with 17, 64 and 256 named parameters,
-  plus a mixed array/texture layout; older SG8 output retains its previous
-  bytes and 16-row limit. The opt-in entry point intentionally does **not**
+  plus a mixed array/texture layout. Ordinary SG8 now supports 128 dynamic rows
+  across the existing hosts; 256 rows still demonstrate the opt-in storage path. The opt-in entry point intentionally does **not**
   create or connect GPU resources and must not be used by production passes
   before their layout and MaterialId transport are implemented.
 
 ## Production integration boundary
 
 The following pieces remain outside this infrastructure and must be converted
-**together** before declaring the 16-parameter limit removed:
+**together** before enabling variable-length storage-backed rendering beyond the ordinary 128-row limit:
 
 1. Complete variable-length extraction beyond Surface/Glass and wire the
    existing snapshot bridge into render-frame uploads. Carry stable `MaterialId`

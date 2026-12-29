@@ -1,5 +1,5 @@
 //! Property inspector and draft-only structural edits.
-use super::properties::texture_properties;
+use super::properties::{slot_count, texture_properties};
 use super::{param_value_ui, PARAM_TYPES, WARN_AMBER};
 use crate::shader_graph_panel::PanelState;
 use crate::world::World;
@@ -452,19 +452,11 @@ pub(crate) fn property_details_ui(
         let graph = panel.model();
         let kind_contract_changed =
             type_changed || before_layout.0 != edited.is_static || before_layout.2 != edited.count;
-        let slots: usize = panel
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let p = if i == index { &edited } else { p };
-                if p.is_static {
-                    0
-                } else {
-                    p.count.unwrap_or(1) as usize
-                }
-            })
-            .sum();
+        let slots = slot_count(
+            panel.params.iter().enumerate().map(|(i, p)| {
+                if i == index { &edited } else { p }
+            }),
+        );
         let result = no_raw_consumers(&graph).and_then(|_| {
             if slots > MAX_SG_PARAMS {
                 return Err("В странице параметров недостаточно строк.".into());

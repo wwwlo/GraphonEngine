@@ -17,7 +17,7 @@ pub(crate) use apply::apply_import_settings;
 mod extended_tests;
 mod inspection;
 pub use adjustments::TextureAdjustments;
-pub(crate) use inspection::{inspect_texture, ImportInspection};
+pub(crate) use inspection::{ImportInspection, inspect_texture};
 
 use std::path::{Path, PathBuf};
 
@@ -32,7 +32,7 @@ use graphon_render::textures::{
 
 /// Версия правил tex-конверсии: правка пайплайна (контейнер/кодеки/семантика
 /// пресетов) — bump, старые `.gtex` перегенерируются по .meta.
-pub const CONV_TEX_VERSION: u64 = 1;
+pub const CONV_TEX_VERSION: u64 = 2;
 
 /// Расширения источников импорта (как в Unigine: tga/jpg/png/hdr/…).
 pub const SOURCE_EXTS: [&str; 7] = ["png", "jpg", "jpeg", "tga", "exr", "hdr", "ktx2"];
@@ -708,6 +708,12 @@ pub fn build_gtex(source: &Path, settings: &TextureSettings) -> Result<GtexImage
                     match format {
                         GtexFormat::Bc1 => tex_codec::encode_bc1(&bytes, lw, lh),
                         GtexFormat::Bc3 => tex_codec::encode_bc3(&bytes, lw, lh),
+                        GtexFormat::Bc4 if settings.quality == "high" => {
+                            tex_codec::encode_bc4_high(&bytes, lw, lh)
+                        }
+                        GtexFormat::Bc5 if settings.quality == "high" => {
+                            tex_codec::encode_bc5_high(&bytes, lw, lh)
+                        }
                         GtexFormat::Bc4 => tex_codec::encode_bc4(&bytes, lw, lh),
                         GtexFormat::Bc7 => tex_codec::encode_bc7(&bytes, lw, lh),
                         _ => tex_codec::encode_bc5(&bytes, lw, lh),
@@ -1016,11 +1022,14 @@ pub fn runtime_gtex_path(source: &Path, uid: u64) -> PathBuf {
 /// Свежа ли конверсия: хэш source совпадает, отпечаток настроек и версия
 /// конвертера те же, файл на диске есть.
 pub fn tex_runtime_fresh(meta: &MetaRecord, settings: &TextureSettings, gtex: &Path) -> bool {
-    gtex.exists()
-        && meta.hash.is_some()
+    meta.hash.is_some()
         && meta.runtime_hash == meta.hash
         && meta.runtime_settings == Some(tex_settings_fingerprint(settings))
-        && meta.runtime_tex == Some(CONV_TEX_VERSION)
+        && cooked_header(gtex).is_some_and(|header| {
+            header.current()
+                && (meta.runtime_tex == Some(CONV_TEX_VERSION)
+                    || (meta.runtime_tex == Some(1) && header.legacy_compatible()))
+        })
 }
 
 pub(crate) fn imported_texture_overridden(root: &Path, rel: &str) -> bool {
@@ -1120,14 +1129,51 @@ fn cook_scalar_png(source: &Path) -> Result<Vec<u8>, String> {
     }
     crate::blue_noise::codec::encode_scalar_ktx2(info.width, info.height, 0, bpp, &raw)
 }
-fn scalar_runtime(p: &Path) -> bool {
-    use std::io::Read;
-    let mut header = [0u8; 12];
-    std::fs::File::open(p)
-        .and_then(|mut f| f.read_exact(&mut header))
-        .is_ok()
-        && &header == graphon_render::scalar_texture::KTX2
+#[derive(Clone, Copy)]
+enum CookedHeader {
+    NativeKtx2,
+    Graphon { version: u32, format: GtexFormat },
 }
+
+impl CookedHeader {
+    fn current(self) -> bool {
+        match self {
+            Self::NativeKtx2 => true,
+            Self::Graphon { version, format } => version == format.container_version(),
+        }
+    }
+
+    fn legacy_compatible(self) -> bool {
+        matches!(self, Self::NativeKtx2 | Self::Graphon { version: 1, .. })
+    }
+}
+
+/// A shipping build may have only UID + runtime, not the original import settings.
+/// Classify the actual payload; KTX2 is authored separately from our BC encoder.
+fn cooked_header(path: &Path) -> Option<CookedHeader> {
+    use std::io::Read;
+    let mut h = [0; 12];
+    std::fs::File::open(path).ok()?.read_exact(&mut h).ok()?;
+    if &h == graphon_render::scalar_texture::KTX2 {
+        return Some(CookedHeader::NativeKtx2);
+    }
+    if &h[..4] != b"GTEX" {
+        return None;
+    }
+    Some(CookedHeader::Graphon {
+        version: u32::from_le_bytes(h[4..8].try_into().ok()?),
+        format: GtexFormat::from_u32(u32::from_le_bytes(h[8..12].try_into().ok()?))?,
+    })
+}
+
+fn scalar_runtime(path: &Path) -> bool {
+    matches!(cooked_header(path), Some(CookedHeader::NativeKtx2))
+}
+
+pub(crate) fn current_cooked_header(path: &Path) -> bool {
+    cooked_header(path).is_some_and(CookedHeader::current)
+}
+
 fn cooked_path(resolved: &Path) -> Result<PathBuf, String> {
     if resolved.is_file() {
         return ensure_gtex(resolved);
@@ -1135,7 +1181,13 @@ fn cooked_path(resolved: &Path) -> Result<PathBuf, String> {
     let uid = asset_ids::global_uid_of(resolved)
         .or_else(|| asset_ids::read_meta(resolved).map(|m| m.uid))
         .ok_or_else(|| format!("{resolved:?}: missing texture UID"))?;
-    Ok(runtime_gtex_path(resolved, uid))
+    let path = runtime_gtex_path(resolved, uid);
+    if !current_cooked_header(&path) {
+        return Err(format!(
+            "{path:?}: missing, obsolete or invalid texture cache; reimport the original {resolved:?} and rebuild the package"
+        ));
+    }
+    Ok(path)
 }
 enum GraphImage {
     Scalar(graphon_render::scalar_texture::ScalarTexture),
@@ -1206,23 +1258,42 @@ pub fn ensure_gtex(source: &Path) -> Result<PathBuf, String> {
     if let Some(parent) = gtex.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{parent:?}: {e}"))?;
     }
-    if scalar {
-        let bytes = if ext.eq_ignore_ascii_case("ktx2") {
-            std::fs::read(source).map_err(|e| e.to_string())?
+    // Publish complete payloads only: concurrent readers never see a partially
+    // written v2 file. Runtime metadata is updated only after the rename.
+    static NEXT_COOK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let stage = gtex.with_extension(format!(
+        "cook-{}-{}.tmp",
+        std::process::id(),
+        NEXT_COOK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let write = || -> Result<(), String> {
+        if scalar {
+            let bytes = if ext.eq_ignore_ascii_case("ktx2") {
+                std::fs::read(source).map_err(|e| e.to_string())?
+            } else {
+                cook_scalar_png(source)?
+            };
+            GraphImage::decode(&bytes)?;
+            std::fs::write(&stage, bytes).map_err(|e| e.to_string())?;
         } else {
-            cook_scalar_png(source)?
-        };
-        GraphImage::decode(&bytes)?;
-        std::fs::write(&gtex, bytes).map_err(|e| e.to_string())?;
-    } else {
-        tex_codec::write_gtex(&gtex, &build_gtex(source, &settings)?)?;
+            tex_codec::write_gtex(&stage, &build_gtex(source, &settings)?)?;
+        }
+        std::fs::rename(&stage, &gtex).map_err(|e| format!("{gtex:?}: {e}"))
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&stage);
+        return Err(e);
     }
-    asset_ids::set_tex_runtime(
+    if !asset_ids::set_tex_runtime(
         source,
         record.hash.unwrap_or(0),
         tex_settings_fingerprint(&settings),
         CONV_TEX_VERSION,
-    );
+    ) {
+        return Err(format!(
+            "{source:?}: could not persist runtime texture provenance"
+        ));
+    }
     Ok(gtex)
 }
 
@@ -1302,9 +1373,11 @@ pub fn texture_runtime_ready(resolved: &Path) -> bool {
     if resolved
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("ggrass"))
-        || !resolved.is_file()
     {
         return true;
+    }
+    if !resolved.is_file() {
+        return cooked_path(resolved).is_ok();
     }
     runtime_settings(resolved).is_some_and(|(record, settings, gtex)| {
         record.hash.is_some()
@@ -1553,6 +1626,131 @@ mod tests {
         let path = tmp.join(name);
         std::fs::write(&path, out).unwrap();
         path
+    }
+
+    #[test]
+    fn legacy_bc_cache_reimport_rejects_source_less_and_replaces_resident_generation() {
+        let tmp = std::env::temp_dir().join(format!("legacy-bc-reimport-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let name = "fixture_normal.png";
+        let source = write_png(&tmp, name, &[149, 107, 249, 255].repeat(64), 8, 8);
+        let settings = TextureSettings {
+            preset: "normal".into(),
+            quality: "normal".into(),
+            resolution: "original".into(),
+            ..Default::default()
+        };
+        let asset = apply_import_settings(&source, name, &settings).unwrap();
+        let original = asset_ids::read_meta(&source).unwrap();
+        let applied = original.tex.clone().unwrap();
+        let path = runtime_gtex_path(&source, original.uid);
+        let fresh = std::fs::read(&path).unwrap();
+        assert_eq!(&fresh[4..8], &2u32.to_le_bytes());
+        let mut world = crate::world::World::new();
+        std::sync::Arc::make_mut(&mut world.textures_data).set_graph_asset(asset);
+        let layer = world.textures_data.id_of(name).unwrap() as usize;
+        let old_gen = world.textures_data.generation(layer);
+
+        let mut old = fresh.clone();
+        old[4..8].copy_from_slice(&1u32.to_le_bytes());
+        old[44..52].fill(0xff);
+        std::fs::write(&path, old).unwrap();
+        // Metadata alone must not bless an obsolete or replaced file.
+        assert!(!tex_runtime_fresh(&original, &applied, &path));
+        assert!(asset_ids::set_tex_runtime(
+            &source,
+            original.hash.unwrap(),
+            tex_settings_fingerprint(&applied),
+            1
+        ));
+        assert!(!texture_runtime_ready(&source));
+        assert!(load_texture_at_runtime(&source).is_err());
+        let saved = source.with_extension("hidden");
+        std::fs::rename(&source, &saved).unwrap();
+        assert!(!texture_runtime_ready(&source));
+        assert!(load_material_asset_at(name, &source).is_err());
+        assert!(load_texture_at_runtime(&source).is_err());
+        assert!(!has_persistent_material_runtime_2d(name, &source));
+        std::fs::rename(saved, &source).unwrap();
+
+        world.reimport_texture(&tmp, name, &source).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), fresh);
+        let rec = asset_ids::read_meta(&source).unwrap();
+        assert_eq!(rec.uid, original.uid);
+        assert_eq!(rec.runtime_tex, Some(CONV_TEX_VERSION));
+        assert_eq!(rec.runtime_settings, original.runtime_settings);
+        assert!(tex_runtime_fresh(&rec, &applied, &path));
+        let generation = world.textures_data.generation(layer);
+        assert_ne!(generation, old_gen);
+        world.reimport_texture(&tmp, name, &source).unwrap();
+        assert_eq!(generation, world.textures_data.generation(layer));
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn bc_quality_setting_selects_native_encoder_for_every_mip() {
+        let tmp = std::env::temp_dir().join(format!("bc-quality-mips-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pixels: Vec<_> = (0..256)
+            .flat_map(|i| {
+                [
+                    ((i * 11 + i / 7 * 3) % 173 + 32) as u8,
+                    if i % 19 == 0 {
+                        0
+                    } else {
+                        (100 + i * 7 % 21) as u8
+                    },
+                    249,
+                    255,
+                ]
+            })
+            .collect();
+        let path = write_png(&tmp, "fixture.png", &pixels, 16, 16);
+        for (preset, format) in [("mask", GtexFormat::Bc4), ("normal", GtexFormat::Bc5)] {
+            let settings = TextureSettings {
+                preset: preset.into(),
+                resolution: "original".into(),
+                quality: "none".into(),
+                ..Default::default()
+            };
+            let raw = build_gtex(&path, &settings).unwrap();
+            let fast = TextureSettings {
+                quality: "normal".into(),
+                ..settings.clone()
+            };
+            let high = TextureSettings {
+                quality: "high".into(),
+                ..settings
+            };
+            assert_ne!(
+                tex_settings_fingerprint(&fast),
+                tex_settings_fingerprint(&high)
+            );
+            let (fast, high) = (
+                build_gtex(&path, &fast).unwrap(),
+                build_gtex(&path, &high).unwrap(),
+            );
+            assert_eq!(fast.format, format);
+            assert_eq!(high.format, format);
+            assert_eq!(high.levels.len(), raw.levels.len());
+            assert_ne!(fast.levels[0].data, high.levels[0].data);
+            for ((f, h), r) in fast.levels.iter().zip(&high.levels).zip(&raw.levels) {
+                let (normal, quality) = if format == GtexFormat::Bc4 {
+                    (
+                        tex_codec::encode_bc4(&r.data, r.width, r.height),
+                        tex_codec::encode_bc4_high(&r.data, r.width, r.height),
+                    )
+                } else {
+                    (
+                        tex_codec::encode_bc5(&r.data, r.width, r.height),
+                        tex_codec::encode_bc5_high(&r.data, r.width, r.height),
+                    )
+                };
+                assert_eq!(f.data, normal);
+                assert_eq!(h.data, quality);
+            }
+        }
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
@@ -1809,9 +2007,11 @@ mod tests {
         assert_eq!(settings.preset(), TexPreset::Normal);
         settings.invert_g = true;
         assert!(asset_ids::set_tex_settings(&source, &settings));
-        assert!(ensure_gtex(&source)
-            .unwrap_err()
-            .contains("invert_g is unavailable"));
+        assert!(
+            ensure_gtex(&source)
+                .unwrap_err()
+                .contains("invert_g is unavailable")
+        );
         assert_eq!(std::fs::read(&runtime).unwrap(), raw);
         assert_eq!(std::fs::read(&source).unwrap(), raw);
         std::fs::remove_dir_all(&tmp).ok();
@@ -1896,7 +2096,7 @@ mod tests {
     #[ignore = "requires hardware GPU with BC"]
     fn native_bc67_gpu() {
         use graphon_render::resources::{
-            physical_texture_pools::PhysicalTexturePools, TextureRole,
+            TextureRole, physical_texture_pools::PhysicalTexturePools,
         };
         use graphon_render::textures::TextureLibrary;
         let tmp = std::env::temp_dir().join(format!("gtex_gpu_{}", std::process::id()));

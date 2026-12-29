@@ -539,3 +539,6 @@ for (var m=0i; m<4i; m+=1i) {{
             adapter.get_info(),panel.world.textures_data.generation(layer as usize));
     }
 }
+
+#[path = "normal_bc_gpu_tests.rs"]
+mod bc_scalar_gpu;

@@ -2416,7 +2416,7 @@ mod sg16_tests {
         let t = TempInst::new("sg_gpu_parameter_rows");
         let mut world = empty_world();
         let uid = world.load_shader_graph(&t.gsg).unwrap();
-        for count in [17usize, 64, 256] {
+        for count in [16usize, 17, 64, 127, 128, 129, 256] {
             let graph = world.shader_graphs.get_mut(&uid).unwrap();
             graph.params = (0..count)
                 .map(|index| SgParam {
@@ -2436,42 +2436,40 @@ mod sg16_tests {
             world.sg_identity_cache.borrow_mut().clear();
             let first = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
             assert_eq!(first.len(), 1);
-            let block = first[0]
-                .params_storage_rows
-                .as_ref()
-                .expect("oversized Shader Graph parameters need variable-length storage");
-            assert_eq!(block.len(), count);
-            assert_eq!(block[count - 1][0], (count - 1) as f32 / 10.0);
-            let (legacy, _, _) = graphon_render::shader_graph::params_page_with_texture_identities(
+            let (page, _, _) = graphon_render::shader_graph::params_page_with_texture_identities(
                 &first[0].graph,
                 &mut |_| None,
                 &BTreeMap::new(),
                 &mut |_, _, _| None,
             );
-            assert_eq!(
-                first[0].params_page, legacy,
-                "legacy RT consumers must retain SG8 data"
-            );
+            assert_eq!(first[0].params_page, page, "RT and raster share the SG8 page");
             let second = world.sg_frame_entries(std::iter::once((uid, BTreeMap::new())));
-            assert!(std::sync::Arc::ptr_eq(
-                first[0].params_storage_rows.as_ref().unwrap(),
-                second[0].params_storage_rows.as_ref().unwrap()
-            ));
             assert_eq!(first[0].params_key, second[0].params_key);
 
-            let mut overrides = BTreeMap::new();
-            overrides.insert(
+            let overrides = BTreeMap::from([(
                 format!("parameter_{:03}", count - 1),
                 SgParamValue::Scalar(123.25),
-            );
+            )]);
             let changed = world.sg_frame_entries(std::iter::once((uid, overrides)));
-            let changed_block = changed[0].params_storage_rows.as_ref().unwrap();
-            assert_eq!(changed_block.len(), count);
-            assert_eq!(changed_block[count - 1][0], 123.25);
-            assert_eq!(
-                changed[0].params_page, legacy,
-                "override beyond SG8 must not alter SG8"
-            );
+            let last = count - 1;
+            if count <= 128 {
+                assert!(first[0].params_storage_rows.is_none());
+                assert!(changed[0].params_storage_rows.is_none());
+                assert_eq!(first[0].params_page[last * 4], last as f32 / 10.0);
+                assert_eq!(changed[0].params_page[last * 4], 123.25);
+            } else {
+                let block = first[0].params_storage_rows.as_ref().unwrap();
+                assert_eq!(block.len(), count);
+                assert_eq!(block[last][0], last as f32 / 10.0);
+                assert!(std::sync::Arc::ptr_eq(
+                    block,
+                    second[0].params_storage_rows.as_ref().unwrap()
+                ));
+                let changed_block = changed[0].params_storage_rows.as_ref().unwrap();
+                assert_eq!(changed_block.len(), count);
+                assert_eq!(changed_block[last][0], 123.25);
+                assert_eq!(changed[0].params_page, page, "row beyond SG8 must not alter SG8");
+            }
             assert_ne!(changed[0].params_key, first[0].params_key);
         }
     }
@@ -2491,7 +2489,7 @@ mod sg16_tests {
         );
         let scalar = world.shader_graphs[&uid].params[0].clone();
         let texture = graphon_render::shader_graph::SgParam {
-            name: "albedo".into(),
+            name: "texture_at_limit".into(),
             default: SgParamValue::Texture(SgTexture {
                 path: path.into(),
                 tiling: [2.0, 3.0],
@@ -2514,40 +2512,41 @@ mod sg16_tests {
             ));
         for size in [MAX_SG_PARAMS, MAX_SG_PARAMS + 1] {
             let graph = world.shader_graphs.get_mut(&uid).unwrap();
-            graph.params = vec![texture.clone()];
-            graph
-                .params
-                .extend((1..size).map(|i| graphon_render::shader_graph::SgParam {
-                    name: format!("z{i:02}"),
+            let texture_slot = MAX_SG_PARAMS - 1;
+            graph.params = (0..texture_slot)
+                .map(|i| graphon_render::shader_graph::SgParam {
+                    name: format!("p{i:03}"),
                     ..scalar.clone()
-                }));
+                })
+                .collect();
+            graph.params.push(texture.clone());
+            if size > MAX_SG_PARAMS {
+                graph.params.push(graphon_render::shader_graph::SgParam {
+                    name: "z_after_texture".into(),
+                    ..scalar.clone()
+                });
+            }
             world.invalidate_sg_texture_bindings();
             let descriptor = |world: &World| {
                 let frame = world
                     .sg_frame_entries(std::iter::once((uid, BTreeMap::new())))
                     .pop()
                     .unwrap();
-                let (row, uv): ([f32; 4], [f32; 4]) = if size > MAX_SG_PARAMS {
+                let at = texture_slot * 4;
+                let uv_at = (graphon_render::shader_graph::SG_TEX_TRANSFORM_BASE + texture_slot) * 4;
+                let row: [f32; 4] = frame.params_page[at..at + 4].try_into().unwrap();
+                let uv: [f32; 4] = frame.params_page[uv_at..uv_at + 4].try_into().unwrap();
+                if size > MAX_SG_PARAMS {
                     let rows = frame.params_storage_rows.as_ref().unwrap();
-                    let at = graphon_render::shader_graph::SG_TEX_TRANSFORM_BASE * 4;
                     assert_eq!(
-                        frame.params_page[..4]
-                            .iter()
-                            .map(|f| f.to_bits())
-                            .collect::<Vec<_>>(),
-                        rows[0].iter().map(|f| f.to_bits()).collect::<Vec<_>>(),
+                        row.map(f32::to_bits),
+                        rows[texture_slot].map(f32::to_bits),
                         "SG8 and storage must carry the same descriptor identity"
                     );
-                    assert_eq!(frame.params_page[at..at + 4], rows[1]);
-                    (rows[0], rows[1])
+                    assert_eq!(uv, rows[texture_slot + 1]);
                 } else {
                     assert!(frame.params_storage_rows.is_none());
-                    let at = graphon_render::shader_graph::SG_TEX_TRANSFORM_BASE * 4;
-                    (
-                        frame.params_page[..4].try_into().unwrap(),
-                        frame.params_page[at..at + 4].try_into().unwrap(),
-                    )
-                };
+                }
                 assert_eq!(row[0], id as f32);
                 assert_eq!(row[1], 0.25, "typed color 2D resource");
                 assert_eq!(uv, [2.0, 3.0, 0.25, 0.5]);

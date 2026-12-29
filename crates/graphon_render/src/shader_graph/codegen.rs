@@ -630,12 +630,19 @@ pub fn fragment_source_export(
         matches!(
             n.kind,
             SgNodeKind::CustomExpr { .. }
+                | SgNodeKind::Spom
                 | SgNodeKind::TextureAssetParameter { .. }
                 | SgNodeKind::TextureAsset2D { .. }
                 | SgNodeKind::TextureArrayParameter { .. }
                 | SgNodeKind::TextureArrayAsset { .. }
         )
-    }) {
+    }) && !graphs.iter().any(|g| g.nodes.iter().any(|n| {
+        // Relief finals are intentionally omitted from the old static final
+        // table. Include the graph sidecar even for a neutral user override.
+        matches!(n.kind, SgNodeKind::SurfaceOutput)
+            && (n.defaults.keys().any(|name| name.starts_with("relief_"))
+                || g.edges.iter().any(|e| e.to_node == n.id && (13..=15).contains(&e.to_port)))
+    })) {
         return export_source(base, graph, fns);
     }
     // Use SG19 import identities, including for calls inside other functions.
@@ -714,6 +721,7 @@ struct FnPlan {
     shadow_camera_pos: HashSet<String>,
     // Functions capture the caller's already computed frame, never fragment derivatives.
     surface_frame: HashSet<String>,
+    relief_inputs: HashSet<String>,
 }
 
 fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, SgError> {
@@ -727,6 +735,7 @@ fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, Sg
     let mut object_params6w = HashSet::new();
     let mut shadow_camera_pos = HashSet::new();
     let mut surface_frame = HashSet::new();
+    let mut relief_inputs = HashSet::new();
     loop {
         let mut changed = false;
         for (fname, uid, path) in order.iter().rev() {
@@ -760,6 +769,14 @@ fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, Sg
                     || matches!(&n.kind, SgNodeKind::FunctionCall { uid, path, .. }
                         if names.get(&(*uid, path.clone())).is_some_and(|child| surface_frame.contains(child)))
             });
+            let needs_relief = reachable.iter().map(|id| nodes[id]).any(|n| {
+                matches!(n.kind, SgNodeKind::Spom)
+                    || matches!(&n.kind, SgNodeKind::FunctionCall { uid, path, .. }
+                        if names.get(&(*uid, path.clone())).is_some_and(|child| relief_inputs.contains(child)))
+            });
+            if needs_relief {
+                changed |= relief_inputs.insert(fname.clone());
+            }
             if needs_frame {
                 changed |= surface_frame.insert(fname.clone());
             }
@@ -777,6 +794,7 @@ fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, Sg
         object_params6w,
         shadow_camera_pos,
         surface_frame,
+        relief_inputs,
     })
 }
 
@@ -933,6 +951,7 @@ struct CgEnv<'a> {
     fn_object_params6w: &'a HashSet<String>,
     fn_shadow_camera_pos: &'a HashSet<String>,
     fn_surface_frame: &'a HashSet<String>,
+    fn_relief_inputs: &'a HashSet<String>,
     custom: &'a SgCustomParams,
     /// Теневой вариант: ScreenPosition/DepthFade используют отдельный
     /// varying позиции в основной камере, а не @builtin(position) атласа.
@@ -975,6 +994,7 @@ fn fn_def(
         env.fn_object_params6w,
         env.fn_shadow_camera_pos,
         env.fn_surface_frame,
+        env.fn_relief_inputs,
         env.custom,
         host,
         None,
@@ -1020,6 +1040,9 @@ fn fn_def(
         "object",
         SG_FN_OBJECT_PARAMS6W,
         SG_FN_SHADOW_CAMERA_POS,
+        "sg_spom_uv",
+        "sg_spom_world",
+        "sg_spom_normal",
         "instance",
         "gid",
         "material_tex",
@@ -1087,6 +1110,16 @@ fn fn_def(
         .collect();
     if env.fn_object_params6w.contains(fname) {
         sig.push(format!("{SG_FN_OBJECT_PARAMS6W}: f32"));
+    }
+    if env.fn_relief_inputs.contains(fname) {
+        sig.extend(
+            [
+                "sg_spom_uv: vec2f",
+                "sg_spom_world: vec3f",
+                "sg_spom_normal: vec3f",
+            ]
+            .map(str::to_owned),
+        );
     }
     if env.fn_surface_frame.contains(fname) {
         sig.push("sg_frame: SurfaceTangentFrame".into());
@@ -1186,6 +1219,7 @@ pub(crate) fn vertex_compute_source(
         fn_object_params6w: &plan.object_params6w,
         fn_shadow_camera_pos: &plan.shadow_camera_pos,
         fn_surface_frame: &plan.surface_frame,
+        fn_relief_inputs: &plan.relief_inputs,
         custom,
         shadow: false,
         param_access: SgParameterAccess::Legacy,
@@ -1311,6 +1345,7 @@ fn generate_fragment_mode(
         fn_object_params6w: &plan.object_params6w,
         fn_shadow_camera_pos: &plan.shadow_camera_pos,
         fn_surface_frame: &plan.surface_frame,
+        fn_relief_inputs: &plan.relief_inputs,
         custom,
         shadow,
         param_access,
@@ -1361,6 +1396,13 @@ fn generate_fragment_mode(
     }
     out.push_str(&block);
     out.push_str(&base[end + SG_END.len()..]);
+    if graph.kind == SgKind::Surface && !shadow {
+        let output = Codegen::find_output(&flat, SgStage::Fragment)?;
+        let [depth, coverage, visibility] = surface_relief_mask(&flat, output);
+        if depth || coverage || visibility {
+            super::relief_depth::specialize_source(&mut out, depth, coverage, visibility);
+        }
+    }
     if let Some(layout) = material_pass_layout {
         out = out.replace(SG_PASS_READ_DECLS, &material_pass_read_decls(layout));
         out = out.replace(SG_PASS_OUT_FIELDS, &material_pass_output_fields(layout));
@@ -1716,7 +1758,9 @@ vs_nrm = sg_shared.normal;
     ]
     .iter()
     .any(|name| uses_call(name));
-    let uses_texture_refs = fn_defs.contains("SgTexture2DRef")
+    let uses_spom = uses_call("sg_spom_trace(");
+    let uses_texture_refs = uses_spom
+        || fn_defs.contains("SgTexture2DRef")
         || out.contains("sg_resource_")
         || out.contains("SgTexture2DRef(");
     if uses_texture_refs
@@ -1830,6 +1874,9 @@ vs_nrm = sg_shared.normal;
         insert.push_str(&preset_decls);
         if uses_texture_refs {
             insert.push_str(include_str!("../../../../shaders/sg_texture_ref.wgsl"));
+        }
+        if uses_spom {
+            insert.push_str(include_str!("../../../../shaders/sg_spom.wgsl"));
         }
         insert.push_str(&fn_defs);
         out.insert_str(at, &insert);
@@ -1976,6 +2023,23 @@ pub fn cut_span_lines(base: &str, begin: &str, end: &str) -> String {
 /// Post и Sky — b4 bgl_sg_post (sky-бейк переиспользует пост-лейаут),
 /// Compute — b5 bgl_sg_compute.
 pub(crate) fn sg_params_decls(kind: SgKind, group: u32) -> String {
+    sg_params_decls_with_banks(
+        kind,
+        group,
+        SG_TEX_TRANSFORM_BASE,
+        SG_CONST_BASE,
+        SG_PAGE_ROWS,
+    )
+}
+
+// Also used by the importer to recognize the exact previous generated ABI.
+pub(crate) fn sg_params_decls_with_banks(
+    kind: SgKind,
+    group: u32,
+    uv_base: usize,
+    const_base: usize,
+    page_rows: usize,
+) -> String {
     let binding = match kind {
         SgKind::Surface | SgKind::MaterialPass => 3,
         SgKind::Glass => 5,
@@ -1988,12 +2052,12 @@ pub(crate) fn sg_params_decls(kind: SgKind, group: u32) -> String {
     };
     format!(
         "// Параметры и константы шейдер-графа (SG8/SG17a): страница uniform \
-         кадра; строки 0..{MAX_SG_PARAMS} — параметры (позиция в таблице \
-         params), {SG_TEX_TRANSFORM_BASE}..{SG_CONST_BASE} — трансформы UV \
+         кадра; строки 0..{uv_base} — параметры (позиция в таблице \
+         params), {uv_base}..{const_base} — трансформы UV \
          текстурных параметров (по слоту параметра: tiling .xy, offset .zw), \
-         {SG_CONST_BASE}..{SG_PAGE_ROWS} — константы (позиция по \
+         {const_base}..{page_rows} — константы (позиция по \
          возрастанию id ноды).\n\
-         struct SgParams {{\n    data: array<vec4f, {SG_PAGE_ROWS}>,\n}}\n\
+         struct SgParams {{\n    data: array<vec4f, {page_rows}>,\n}}\n\
          @group({group}) @binding({binding}) var<uniform> sg_params: SgParams;\n\n"
     )
 }
@@ -2065,6 +2129,18 @@ fn shadow_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result
     surface_block_mode(graph, inline_consts, env, true, false, None)
 }
 
+// Appending sockets keeps the serialized 0..12 indices stable. An explicit
+// expression also opts in, but a stored numeric neutral (for example 1.00)
+// must not silently force an expensive depth-writing variant.
+fn surface_relief_mask(graph: &ShaderGraph, output: u64) -> [bool; 3] {
+    let node = graph.nodes.iter().find(|n| n.id == output).expect("validated Surface output");
+    [(13, "relief_depth_offset", 0.0), (14, "relief_coverage", 1.0), (15, "relief_visibility", 1.0)]
+        .map(|(socket, name, neutral)| {
+            graph.edges.iter().any(|e| e.to_node == output && e.to_port == socket)
+                || node.defaults.get(name).is_some_and(|s| s.trim().trim_end_matches('f').parse::<f32>().ok() != Some(neutral))
+        })
+}
+
 fn surface_block_mode(
     graph: &ShaderGraph,
     inline_consts: bool,
@@ -2113,6 +2189,7 @@ fn surface_block_mode(
         env.fn_object_params6w,
         env.fn_shadow_camera_pos,
         env.fn_surface_frame,
+        env.fn_relief_inputs,
         env.custom,
         graph.kind,
         prune_ports.as_deref(),
@@ -2168,6 +2245,14 @@ fn surface_block_mode(
             lines.push(format!("    let {name} = {expr};"));
         }
     }
+    if graph.kind == SgKind::Surface && !shadow {
+        for (active, port) in surface_relief_mask(graph, out_id).into_iter().zip(ctx.node(out_id).kind.inputs().iter().skip(13)) {
+            if active {
+                let expr = ctx.input_expr(out_id, port)?;
+                lines.push(format!("    let sg_{} = {expr};", port.name));
+            }
+        }
+    }
     let mut s = lines.join("\n");
     s.push('\n');
     if graph.kind == SgKind::Surface && !shadow {
@@ -2202,6 +2287,7 @@ pub(crate) fn decal_graph_function(
         fn_object_params6w: &plan.object_params6w,
         fn_shadow_camera_pos: &plan.shadow_camera_pos,
         fn_surface_frame: &plan.surface_frame,
+        fn_relief_inputs: &plan.relief_inputs,
         custom: &custom,
         shadow: false,
         param_access: SgParameterAccess::Legacy,
@@ -2468,6 +2554,7 @@ fn vertex_block(
         env.fn_object_params6w,
         env.fn_shadow_camera_pos,
         env.fn_surface_frame,
+        env.fn_relief_inputs,
         env.custom,
         graph.kind,
         None,
@@ -2756,6 +2843,8 @@ struct Codegen<'g> {
     /// Имена функций с экранными нодами, которым shadow передаёт camera clip.
     fn_shadow_camera_pos: HashSet<String>,
     fn_surface_frame: HashSet<String>,
+    fn_relief_inputs: HashSet<String>,
+    in_function: bool,
     /// Источник params6.w в текущей области: surface entry point или .gsf-аргумент.
     object_params6w: &'static str,
     /// Main-camera clip: varying entry point либо скрытый аргумент .gsf.
@@ -2991,6 +3080,7 @@ impl<'g> Codegen<'g> {
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
+            &HashSet::new(),
             custom,
             graph.kind,
             None,
@@ -3011,6 +3101,7 @@ impl<'g> Codegen<'g> {
         fn_object_params6w: &HashSet<String>,
         fn_shadow_camera_pos: &HashSet<String>,
         fn_surface_frame: &HashSet<String>,
+        fn_relief_inputs: &HashSet<String>,
         custom: &'g SgCustomParams,
         host: SgKind,
         prune_ports: Option<&[u32]>,
@@ -3039,6 +3130,7 @@ impl<'g> Codegen<'g> {
             fn_object_params6w,
             fn_shadow_camera_pos,
             fn_surface_frame,
+            fn_relief_inputs,
             custom,
             inline_consts,
             host,
@@ -3124,6 +3216,7 @@ impl<'g> Codegen<'g> {
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
+            &HashSet::new(),
             custom,
             inline_consts,
             graph.kind,
@@ -3149,6 +3242,7 @@ impl<'g> Codegen<'g> {
         fn_object_params6w: &HashSet<String>,
         fn_shadow_camera_pos: &HashSet<String>,
         fn_surface_frame: &HashSet<String>,
+        fn_relief_inputs: &HashSet<String>,
         custom: &'g SgCustomParams,
         inline_consts: bool,
         host: SgKind,
@@ -3214,6 +3308,8 @@ impl<'g> Codegen<'g> {
             fn_object_params6w: fn_object_params6w.clone(),
             fn_shadow_camera_pos: fn_shadow_camera_pos.clone(),
             fn_surface_frame: fn_surface_frame.clone(),
+            fn_relief_inputs: fn_relief_inputs.clone(),
+            in_function: graph.kind == SgKind::Function,
             object_params6w: if graph.kind == SgKind::Function {
                 SG_FN_OBJECT_PARAMS6W
             } else {
@@ -4096,6 +4192,8 @@ impl<'g> Codegen<'g> {
                 } else {
                     Some("нода недоступна в vertex-стадии (текстуры — только с мип-режимом LOD, освещение/экран — только фрагмент)".to_string())
                 }
+            } else if matches!(kind, SgNodeKind::Spom) && class != SgKind::Surface {
+                Some("SPOM доступен только во фрагменте Surface".into())
             } else if matches!(kind, SgNodeKind::DitherCoverage) && class != SgKind::Post {
                 Some("Dither Coverage доступен только в Post после TAA".into())
             } else if matches!(
@@ -5526,6 +5624,89 @@ impl<'g> Codegen<'g> {
         }))
     }
 
+    /// .gsf calls forward this context explicitly (including through nested functions).
+    fn relief_surface_inputs(&self) -> [&'static str; 3] {
+        if self.in_function {
+            ["sg_spom_uv", "sg_spom_world", "sg_spom_normal"]
+        } else {
+            ["in.uv", "in.world", "geom_n"]
+        }
+    }
+
+    fn spom_lines(&self, id: u64, indent: &str, lines: &mut Vec<String>) -> Result<(), SgError> {
+        let node = self.node(id);
+        let ports = node.kind.inputs();
+        let val = |p: usize| self.input_expr(id, &ports[p]);
+        let [base_uv, world, normal] = self.relief_surface_inputs();
+        let uv = if self.incoming.contains_key(&(id, 2)) || node.defaults.contains_key("uv") {
+            val(2)?
+        } else {
+            base_uv.into()
+        };
+        // A camera-space hit has no meaning in a shadow atlas. Preserve caster
+        // coverage from the original mesh UV even if the displaced UV feeds alpha.
+        // Validate the required typed input in all variants, even though the
+        // geometric caster does not read it.
+        let resource = val(0)?;
+        let fields = if self.shadow {
+            [uv, val(4)?, "0.0".into(), "1.0".into(), "1.0".into()]
+        } else {
+            let mut wire = self.incoming[&(id, 0)];
+            while matches!(self.node(wire.from_node).kind, SgNodeKind::Reroute) {
+                wire = self.incoming[&(wire.from_node, 0)];
+            }
+            let producer = self.node(wire.from_node);
+            let (param, clamp) = match &producer.kind {
+                SgNodeKind::TextureAssetParameter { name, legacy_clamp } =>
+                    (Some(name), legacy_clamp.unwrap_or(false)),
+                _ => (None, false),
+            };
+            let st = if let Some(name) = param {
+                self.texture_transform_read(name, self.param_slot(name, producer.id)?)
+            } else {
+                "vec4f(1,1,0,0)".into()
+            };
+            let connected = val(1)?;
+            let sampler = if connected.is_empty() {
+                param
+                    .and_then(|n| self.sampler_hints.get(n))
+                    .and_then(|h| h.preset_name())
+                    .unwrap_or(if clamp { "material_sampler_clamp" } else { self.sampler })
+            } else {
+                &connected
+            };
+            let v4 = |a, b, c, d| -> Result<String, SgError> {
+                Ok(format!(
+                    "vec4f({}, {}, {}, {})",
+                    val(a)?,
+                    val(b)?,
+                    val(c)?,
+                    val(d)?
+                ))
+            };
+            let visible = self.incoming.iter().any(|((dst, _), edge)| {
+                edge.from_node == id && edge.from_port == 4 && self.reachable.contains(dst)
+            });
+            let strength = if visible { val(6)? } else { "0.0".into() };
+            let relief = format!("vec4f({}, {}, {}, {strength})", val(3)?, val(4)?, val(5)?);
+            let steps = v4(7, 8, 9, 10)?;
+            let rect = val(11)?;
+            let edge = v4(12, 13, 14, 15)?;
+            let light = val(16)?;
+            let channel = val(17)?;
+            // Orthographic rays are parallel: use the same test and camera axis
+            // as relief_point, rather than inventing parallax away from frame center.
+            let view = format!("sg_surface_to_eye({world})");
+            lines.push(format!("{indent}let sg{id}_hit = sg_spom_trace({resource}, {sampler}, {uv}, {st}, {world}, {normal}, {view}, {light}, {relief}, {steps}, {rect}, {edge}, {channel});"));
+            ["uv", "depth", "ray_offset", "coverage", "visibility"]
+                .map(|field| format!("sg{id}_hit.{field}"))
+        };
+        for (p, value) in fields.into_iter().enumerate() {
+            lines.push(format!("{indent}let sg{id}_{p} = {value};"));
+        }
+        Ok(())
+    }
+
     /// Emit value outputs only, identically in a function, branch, or loop.
     /// Texture bindings and semantic asset references are resolved by consumers.
     fn push_value_lines(
@@ -5534,6 +5715,9 @@ impl<'g> Codegen<'g> {
         indent: &str,
         lines: &mut Vec<String>,
     ) -> Result<(), SgError> {
+        if matches!(self.node(id).kind, SgNodeKind::Spom) {
+            return self.spom_lines(id, indent, lines);
+        }
         for port in 0..self.node(id).kind.outputs().len() {
             if matches!(
                 self.out_type(id, port as u32),
@@ -6007,6 +6191,9 @@ impl<'g> Codegen<'g> {
         }
         if self.fn_object_params6w.contains(fname) {
             argv.push(self.object_params6w.to_string());
+        }
+        if self.fn_relief_inputs.contains(fname) {
+            argv.extend(self.relief_surface_inputs().map(str::to_owned));
         }
         if self.fn_surface_frame.contains(fname) {
             argv.push("sg_frame".into());
@@ -6909,7 +7096,7 @@ fn branch_default_uniform(expr: &str) -> bool {
 fn is_branch_flow_sensitive(kind: &SgNodeKind) -> bool {
     if matches!(
         kind,
-        SgNodeKind::Dpdx
+        SgNodeKind::Spom | SgNodeKind::Dpdx
             | SgNodeKind::Dpdy
             | SgNodeKind::Fwidth
             | SgNodeKind::WorkgroupBarrier
@@ -6965,7 +7152,7 @@ fn sg_inherently_nonuniform(kind: &SgNodeKind) -> bool {
     matches!(
         kind,
         // Varyings и vertex-входы.
-        Uv | WorldPos
+        Spom | Uv | WorldPos
             | Normal
             | LocalPosition
             | TangentWorld

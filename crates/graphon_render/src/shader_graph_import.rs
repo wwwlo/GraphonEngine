@@ -64,6 +64,7 @@ impl fmt::Display for SgImportError {
 impl std::error::Error for SgImportError {}
 
 mod handwritten;
+mod legacy_params;
 mod legacy_skin;
 mod lex;
 mod matchers;
@@ -94,7 +95,7 @@ pub fn wgsl_to_graph(src: &str) -> Result<ShaderGraph, SgImportError> {
 /// Пины FunctionCall при импорте: uid=0, path = «fn:имя» — прикладной слой
 /// (крэйт app) резолвит по библиотеке или создаёт .gsf.
 pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), SgImportError> {
-    let full = src.replace("\r\n", "\n");
+    let full = legacy_params::upgrade(src.replace("\r\n", "\n"))?;
     if let Some(tagged) = full.strip_prefix(shader_graph::SG_EXPORT_HEADER) {
         let mut yaml = String::new();
         for line in tagged.lines().map_while(|line| line.strip_prefix("//|")) {

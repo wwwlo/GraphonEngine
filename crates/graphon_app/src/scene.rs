@@ -2322,6 +2322,54 @@ nodes:
     }
 
     #[test]
+    fn fog_unassigned_heightmap_metadata_is_not_a_migration_warning() {
+        for path in [None, Some(String::new()), Some("  ".to_owned())] {
+            let mut s = SceneData::demo();
+            s.fog.global_enabled = Some(true);
+            s.fog.density = 0.02;
+            s.fog.heightmap = path;
+            // Old test_terrain scenes retain this scale even without a map.
+            s.fog.heightmap_height = 43.5;
+            s.fog.heightmap_offset = [-12.0, -6.0];
+            s.fog.heightmap_size = [24.0, 12.0];
+            let text = s.to_ges_string(None).unwrap();
+            let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+            assert_eq!(back.fog, s.fog, "legacy metadata must survive loading");
+            assert!(
+                !back.warnings.iter().any(|w| w.contains("fog heightmap")),
+                "unassigned heightmap warned: {:?}",
+                back.warnings
+            );
+            let world = World::from_scene(&back);
+            assert!(world.fog_migration_warning.is_none());
+            assert!(world.fog_enabled);
+            let snap = world.extract(1.0, 50.0, 0.1, 100.0);
+            assert_eq!(snap.fog.density, s.fog.density);
+            assert!(snap.fog.bands.is_empty());
+            assert_eq!(SceneData::from_world(&world).fog, s.fog);
+        }
+    }
+
+    #[test]
+    fn fog_assigned_heightmap_still_warns_without_legacy_bands() {
+        let mut s = SceneData::demo();
+        s.fog.heightmap = Some("textures/legacy_heightmap.png".to_owned());
+        let back =
+            SceneData::from_ges_str(&s.to_ges_string(None).unwrap(), &AssetRegistry::empty())
+                .unwrap();
+        assert_eq!(back.fog, s.fog);
+        assert!(back
+            .warnings
+            .iter()
+            .any(|w| w.contains("fog heightmap") && w.contains("Above Surface")));
+        let world = World::from_scene(&back);
+        assert!(world
+            .fog_migration_warning
+            .as_deref()
+            .is_some_and(|w| w.contains("fog heightmap")));
+    }
+
+    #[test]
     fn fog_baked_scene_round_trip_keeps_identity_rules_and_source_transforms() {
         let reg = AssetRegistry::empty();
         let mut scene = SceneData::demo();

@@ -16,6 +16,8 @@ use wgpu::Device;
 #[cfg(test)]
 mod helper_gpu;
 mod helper_roles;
+#[cfg(test)]
+mod spom_gpu;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeMaterialPass {
@@ -722,6 +724,22 @@ fn scan_call(source: &str, open: usize, commas: &mut Vec<usize>) -> Option<usize
 }
 
 pub fn native_material_source(device: &Device, source: String, pass: NativeMaterialPass) -> String {
+    native_material_source_config(
+        source,
+        pass,
+        supports_native_material_sampling(device),
+        super::texture_descriptor_table::native_pool_slots(device) as u32,
+    )
+}
+
+// Keep device policy separate from the deterministic source transformation so
+// the actual production lowering order is testable without GPU hardware.
+fn native_material_source_config(
+    source: String,
+    pass: NativeMaterialPass,
+    native: bool,
+    slots: u32,
+) -> String {
     let base = match pass {
         NativeMaterialPass::Frame => 8,
         NativeMaterialPass::Shadow => 16,
@@ -731,8 +749,8 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
         &source,
         pass,
         Some(base),
-        supports_native_material_sampling(device),
-        super::texture_descriptor_table::native_pool_slots(device) as u32,
+        native,
+        slots,
     ) else {
         return source;
     };
@@ -745,7 +763,6 @@ pub fn native_material_source(device: &Device, source: String, pass: NativeMater
     if output.contains("graphon_native_triplanar") {
         output.push_str(&native_triplanar());
     }
-    let slots = super::texture_descriptor_table::native_pool_slots(device) as u32;
     output.push('\n');
     output.push_str(&native_extension(
         base + 2,
@@ -825,6 +842,44 @@ fn native_extension(base: u32, slots: u32, post: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spom_forward_material_validates_after_native_binding_remap() {
+        use crate::shader_graph::{
+            forward_fragment_source_with, forward_fragment_late_source_with,
+            fragment_source_with_group, validate_wgsl, ShaderGraph, NoFnSource,
+            MESH_FORWARD_FILL_WGSL, MESH_FORWARD_WGSL,
+        };
+        use std::collections::BTreeMap;
+        let mut graph = ShaderGraph::from_gsg_str(r#"version: 3
+kind: surface
+name: SPOM Forward binding regression
+nodes:
+  - {id: 1, kind: surface-output, pos: [0, 0]}
+  - {id: 2, kind: spom, pos: [0, 0]}
+  - {id: 3, kind: texture-asset-2d, path: textures/test_height.png, role: material-data, pos: [0, 0]}
+edges:
+  - {from_node: 3, from_port: 0, to_node: 2, to_port: 0}
+  - {from_node: 2, from_port: 2, to_node: 1, to_port: 13}
+  - {from_node: 2, from_port: 3, to_node: 1, to_port: 14}
+  - {from_node: 2, from_port: 4, to_node: 1, to_port: 15}
+"#).unwrap();
+        crate::shader_graph::bake_texture_refs(&mut graph, &mut |_, _| Some((9, Some(77))));
+        let statics = BTreeMap::new();
+        let custom = Default::default();
+        for (stage, source) in [
+            ("lit", forward_fragment_source_with(&graph, &statics, &NoFnSource, &custom)),
+            ("fill", fragment_source_with_group(MESH_FORWARD_FILL_WGSL, &graph, &statics, &NoFnSource, &custom, 2)),
+            ("late", forward_fragment_late_source_with(&graph, &statics, &NoFnSource, &custom)),
+            ("planar", fragment_source_with_group(MESH_FORWARD_WGSL, &graph, &statics, &NoFnSource, &custom, 2)),
+        ] {
+            let source = source.unwrap_or_else(|e| panic!("{stage}: generation {e}"));
+            let resolved = crate::resources::try_resolve_imports(&source).unwrap();
+            let lowered = native_material_source_config(resolved, NativeMaterialPass::Frame, true, 2);
+            assert!(lowered.contains("let r = graphon_checked_sample_grad("), "{stage}: no native SPOM sampling");
+            validate_wgsl(&lowered).unwrap_or_else(|e| panic!("{stage}: lowered {e}"));
+        }
+    }
 
     #[test]
     fn universal_material_helper_roles_nested_mixed_and_direct() {
