@@ -70,3 +70,54 @@ fn main(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) lane: 
         field[offset(group, i)] = line[i] / select(1.0, f32(n), p.inverse != 0u);
     }
 }
+
+
+// Optional batched STBN regularizer. The global inverse result is kept intact
+// while a second field transforms just the authored slices (not the reflected
+// padding of a non-looping sequence).
+@group(0) @binding(3) var<storage, read_write> layer_energy: array<f32>;
+@group(0) @binding(4) var<storage, read> global_result: array<vec2f>;
+@group(0) @binding(5) var<uniform> global_scale: f32;
+
+// Parseval normalization is independent for each spatial slice.
+@compute @workgroup_size(64)
+fn spatial_energy(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) lane: u32) {
+    let count = p.side * p.side;
+    var power = 0.0;
+    for (var i = lane; i < count; i += 64u) {
+        let c = field[g.x * count + i];
+        power += dot(c, c);
+    }
+    line[lane] = vec2f(power, 0.0);
+    workgroupBarrier();
+    for (var stride = 32u; stride > 0u; stride >>= 1u) {
+        if lane < stride {
+            line[lane] += line[lane + stride];
+        }
+        workgroupBarrier();
+    }
+    if lane == 0u { layer_energy[g.x] = sqrt(line[0].x); }
+}
+
+@compute @workgroup_size(64)
+fn spatial_project(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) lane: u32) {
+    let i = (g.x + g.y * 32768u) * 64u + lane;
+    let plane = p.side * p.side;
+    if i >= plane * p.layers { return; }
+    let c = field[i];
+    let mag = length(c);
+    let desired = amplitude[i % plane] * layer_energy[i / plane];
+    if desired == 0.0 {
+        field[i] = vec2f(0.0);
+    } else if mag * global_scale > 1e-12 {
+        field[i] = (c / mag) * desired;
+    }
+}
+
+@compute @workgroup_size(64)
+fn spatial_blend(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) lane: u32) {
+    let i = (g.x + g.y * 32768u) * 64u + lane;
+    if i < p.side * p.side * p.layers {
+        field[i] = 0.65 * global_result[i] + 0.35 * field[i];
+    }
+}

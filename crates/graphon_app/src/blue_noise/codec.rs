@@ -80,24 +80,6 @@ fn push32(target: &mut Vec<u8>, n: u32) {
 fn push64(target: &mut Vec<u8>, n: u64) {
     target.extend_from_slice(&n.to_le_bytes());
 }
-fn get32(bytes: &[u8], start: usize) -> Result<u32, String> {
-    Ok(u32::from_le_bytes(
-        bytes
-            .get(start..start + 4)
-            .ok_or("Truncated KTX2 header")?
-            .try_into()
-            .map_err(|_| "Invalid KTX2 field")?,
-    ))
-}
-fn get64(bytes: &[u8], start: usize) -> Result<u64, String> {
-    Ok(u64::from_le_bytes(
-        bytes
-            .get(start..start + 8)
-            .ok_or("Truncated KTX2 header")?
-            .try_into()
-            .map_err(|_| "Invalid KTX2 field")?,
-    ))
-}
 fn align4(n: usize) -> usize {
     (n + 3) & !3
 }
@@ -191,61 +173,47 @@ pub(crate) fn encode_scalar_ktx2(
     Ok(result)
 }
 
-pub fn decode_ktx2(bytes: &[u8]) -> Result<Texture, String> {
-    if bytes.get(..12) != Some(KTX2_MAGIC.as_slice()) {
-        return Err("Invalid KTX2 identifier".into());
+/// The generator edits only mip zero. Validation, all array planes and mip ranges
+/// use the same decoder as cooked textures and native renderer bindings.
+fn open_ktx2(bytes: &[u8]) -> Result<(Texture, bool), String> {
+    use graphon_render::scalar_texture::ScalarTexture;
+    let scalar = ScalarTexture::from_ktx2(bytes)?;
+    let side = scalar.width;
+    if side != scalar.height || ![16, 32, 64, 128, 256, 512].contains(&side) {
+        return Err("Unsupported generator dimensions (the renderer accepts other sizes)".into());
     }
-    let bit_depth = match get32(bytes, 12)? {
-        VK_FORMAT_R8_UNORM => BitDepth::R8,
-        VK_FORMAT_R16_UNORM => BitDepth::R16,
-        _ => return Err("KTX2 requires VK_FORMAT_R8_UNORM or VK_FORMAT_R16_UNORM".into()),
-    };
-    let bpp = bit_depth.bytes();
-    if get32(bytes, 16)? != bpp as u32
-        || get32(bytes, 28)? != 0
-        || get32(bytes, 36)? != 1
-        || get32(bytes, 40)? != 1
-        || get32(bytes, 44)? != 0
-    {
-        return Err("KTX2 is not a single-level uncompressed 2D image/array".into());
-    }
-    let side = get32(bytes, 20)?;
-    if side != get32(bytes, 24)? || ![16, 32, 64, 128, 256, 512].contains(&side) {
-        return Err("Unsupported KTX2 texture size".into());
-    }
-    let frames = get32(bytes, 32)?.max(1);
+    let frames = scalar.layers;
     if frames > 1 && ![8, 16, 32, 64].contains(&frames) {
-        return Err("Unsupported KTX2 texture array depth".into());
+        return Err("Unsupported generator frame count (the renderer accepts other arrays)".into());
     }
-    let dfd_offset = get32(bytes, 48)? as usize;
-    let dfd_length = get32(bytes, 52)? as usize;
-    let dfd = bytes
-        .get(dfd_offset..dfd_offset.checked_add(dfd_length).ok_or("Overflow")?)
-        .ok_or("KTX2 DFD is missing")?;
-    if dfd.len() < 44
-        || get32(dfd, 0)? != dfd_length as u32
-        || dfd[12] != 1
-        || dfd[14] != 1
-        || dfd[20] != bpp as u8
-        || dfd[30] != (8 * bpp - 1) as u8
-    {
-        return Err("KTX2 DFD must describe linear single-channel unsigned normalized data".into());
-    }
-    let offset = get64(bytes, 80)? as usize;
-    let size = get64(bytes, 88)? as usize;
-    let expected = (side as usize) * (side as usize) * (frames as usize) * bpp;
-    if size != expected || get64(bytes, 96)? as usize != expected {
-        return Err("KTX2 level size mismatch".into());
-    }
-    let data = bytes
-        .get(offset..offset.checked_add(size).ok_or("Overflow")?)
-        .ok_or("Truncated KTX2 image")?;
-    let pixels = if bpp == 1 {
-        data.iter().map(|v| *v as u16 * 257).collect()
+    // A one-plane array is not equivalent to a D2 view, even with no mip tail.
+    // Only the exact layout produced by our own encoder is safe to regenerate
+    // in place. Authored KVD, DFD variants, padding, mips and a one-layer array
+    // are not representable by Texture and must never be silently discarded.
+    let preserve_container = scalar.levels.len() > 1
+        || (scalar.array && frames == 1)
+        || encode_scalar_ktx2(
+            side,
+            side,
+            if scalar.array { frames } else { 0 },
+            scalar.bytes_per_sample(),
+            &scalar.levels[0],
+        )?
+        .as_slice()
+            != bytes;
+    let data = &scalar.levels[0];
+    let (bit_depth, pixels) = if scalar.bytes_per_sample() == 1 {
+        (
+            BitDepth::R8,
+            data.iter().map(|&v| u16::from(v) * 257).collect(),
+        )
     } else {
-        data.chunks_exact(2)
-            .map(|p| u16::from_le_bytes([p[0], p[1]]))
-            .collect()
+        (
+            BitDepth::R16,
+            data.chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect(),
+        )
     };
     let parameters = Parameters {
         size: side,
@@ -258,7 +226,51 @@ pub fn decode_ktx2(bytes: &[u8]) -> Result<Texture, String> {
         },
         ..Parameters::default()
     };
-    Ok(Texture { parameters, pixels })
+    Ok((Texture { parameters, pixels }, preserve_container))
+}
+
+pub fn decode_ktx2(bytes: &[u8]) -> Result<Texture, String> {
+    open_ktx2(bytes).map(|(texture, _)| texture)
+}
+
+/// Preserve every authored mip, KVD entry and the array shape when the base
+/// matches. A regenerated base cannot inherit stale mips or unknown metadata:
+/// only a canonical generator-owned source can be overwritten after editing.
+pub(super) fn export_authored_ktx2(
+    texture: &Texture,
+    source: &Path,
+    destination: &Path,
+) -> Result<(), String> {
+    use std::io::Write;
+    let original = std::fs::read(source).map_err(|e| e.to_string())?;
+    let (base, protected) = open_ktx2(&original)?;
+    let unchanged = base.parameters.bit_depth == texture.parameters.bit_depth
+        && base.width() == texture.width()
+        && base.layers() == texture.layers()
+        && base.quantized() == texture.quantized();
+    if source == destination {
+        return if unchanged {
+            Ok(())
+        } else if protected {
+            Err("Cannot overwrite authored KTX2 metadata, mip levels or array shape. Set a new export path and export the edited base only.".into())
+        } else {
+            // This is our canonical, single-level container, so regenerating
+            // it in place preserves the established editable-asset workflow.
+            std::fs::write(destination, encode_ktx2(texture)?).map_err(|e| e.to_string())
+        };
+    }
+    let bytes = if unchanged {
+        original
+    } else {
+        encode_ktx2(texture)?
+    };
+    // create_new also protects aliases, hard links and concurrent creators.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .and_then(|mut file| file.write_all(&bytes))
+        .map_err(|e| e.to_string())
 }
 
 pub fn export(texture: &Texture, path: &Path) -> Result<(), String> {
@@ -281,6 +293,9 @@ pub fn export(texture: &Texture, path: &Path) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| e.to_string())
 }
 pub fn import(path: &Path) -> Result<Texture, String> {
+    import_for_editor(path).map(|(texture, _)| texture)
+}
+pub(super) fn import_for_editor(path: &Path) -> Result<(Texture, bool), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     match path
         .extension()
@@ -289,8 +304,8 @@ pub fn import(path: &Path) -> Result<Texture, String> {
         .to_ascii_lowercase()
         .as_str()
     {
-        "png" => decode_png(&bytes),
-        "ktx2" => decode_ktx2(&bytes),
+        "png" => decode_png(&bytes).map(|texture| (texture, false)),
+        "ktx2" => open_ktx2(&bytes),
         _ => Err("Use .png or .ktx2".into()),
     }
 }
@@ -298,6 +313,141 @@ pub fn import(path: &Path) -> Result<Texture, String> {
 mod tests {
     use super::*;
     use crate::blue_noise::{generate, Algorithm};
+    /// Two mip levels; KTX2 level index is largest first, payload smallest first.
+    fn layered_r16(width: u32, height: u32, planes: u32) -> Vec<u8> {
+        let n = (width * height * planes) as usize;
+        let base: Vec<_> = (0..n)
+            .flat_map(|i| (32700 + (i % 173) as u16).to_le_bytes())
+            .collect();
+        let single = encode_scalar_ktx2(width, height, planes, 2, &base).unwrap();
+        let tail: Vec<_> = (0..(width / 2).max(1) * (height / 2).max(1) * planes)
+            .flat_map(|i| (45001 + (i % 97) as u16).to_le_bytes())
+            .collect();
+        let mut b = single[..80].to_vec();
+        b[40..44].copy_from_slice(&2u32.to_le_bytes());
+        b[48..52].copy_from_slice(&128u32.to_le_bytes());
+        b[56..64].fill(0);
+        let tail_at = 128 + 44;
+        let base_at = align4(tail_at + tail.len());
+        for v in [
+            base_at,
+            base.len(),
+            base.len(),
+            tail_at,
+            tail.len(),
+            tail.len(),
+        ] {
+            b.extend_from_slice(&(v as u64).to_le_bytes());
+        }
+        b.extend_from_slice(&single[104..148]);
+        b.extend_from_slice(&tail);
+        b.resize(base_at, 0);
+        b.extend_from_slice(&base);
+        b
+    }
+
+    #[test]
+    fn generator_and_runtime_validate_all_r16_array_mips_and_dfd() {
+        use graphon_render::scalar_texture::ScalarTexture;
+        let odd = ScalarTexture::from_ktx2(&layered_r16(7, 3, 5)).unwrap();
+        assert_eq!((odd.width, odd.height, odd.layers), (7, 3, 5));
+        assert_eq!(odd.levels[1].len(), 3 * 5 * 2);
+        for (i, pair) in odd.levels[1].chunks_exact(2).enumerate() {
+            assert_eq!(u16::from_le_bytes([pair[0], pair[1]]), 45001 + i as u16);
+        }
+        let bytes = layered_r16(16, 16, 8);
+        let (opened, protected) = open_ktx2(&bytes).unwrap();
+        assert!(protected);
+        assert_eq!(opened.layers(), 8);
+        for (i, &v) in opened.pixels.iter().enumerate() {
+            assert_eq!(v, 32700 + (i % 173) as u16);
+        }
+        for dfd_byte in [4, 10, 16, 24, 28, 31] {
+            let mut bad = bytes.clone();
+            bad[128 + dfd_byte] ^= 1;
+            assert!(open_ktx2(&bad).is_err(), "bad DFD: {dfd_byte}");
+        }
+        let mut overlap = bytes;
+        overlap[104..112].copy_from_slice(&128u64.to_le_bytes());
+        assert!(open_ktx2(&overlap).is_err());
+    }
+
+    #[test]
+    fn authored_r16_array_save_preserves_mips_and_never_replaces_on_regeneration() {
+        let dir = std::env::temp_dir().join(format!(
+            "graphon-ktx2-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let source = dir.join("original.ktx2");
+        let copy = dir.join("copy.ktx2");
+        let edited = dir.join("edited.ktx2");
+        let bytes = layered_r16(16, 16, 8);
+        std::fs::write(&source, &bytes).unwrap();
+        let (mut t, protected) = import_for_editor(&source).unwrap();
+        assert!(protected);
+        export_authored_ktx2(&t, &source, &source).unwrap();
+        export_authored_ktx2(&t, &source, &copy).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        t.pixels[112] += 1;
+        assert!(export_authored_ktx2(&t, &source, &source).is_err());
+        assert!(export_authored_ktx2(&t, &source, &copy).is_err());
+        export_authored_ktx2(&t, &source, &edited).unwrap();
+        assert_eq!(import_for_editor(&edited).unwrap().0.pixels, t.pixels);
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        let single_array = encode_scalar_ktx2(16, 16, 1, 2, &vec![0; 512]).unwrap();
+        assert!(open_ktx2(&single_array).unwrap().1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn unchanged_single_mip_ktx2_preserves_authored_key_values() {
+        let dir = std::env::temp_dir().join(format!(
+            "graphon-ktx2-kvd-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let source = dir.join("original.ktx2");
+        let copy = dir.join("copy.ktx2");
+        let canonical = encode_scalar_ktx2(16, 16, 0, 2, &vec![7; 512]).unwrap();
+        let data = u64::from_le_bytes(canonical[80..88].try_into().unwrap()) as usize;
+        let old_kvd_len = u32::from_le_bytes(canonical[60..64].try_into().unwrap());
+        let kv = b"KTXorientation\0rd\0";
+        let mut bytes = canonical[..data].to_vec();
+        let extra = 4 + align4(kv.len());
+        push32(&mut bytes, kv.len() as u32);
+        bytes.extend_from_slice(kv);
+        bytes.resize(data + extra, 0);
+        bytes.extend_from_slice(&canonical[data..]);
+        bytes[60..64].copy_from_slice(&(old_kvd_len + extra as u32).to_le_bytes());
+        bytes[80..88].copy_from_slice(&((data + extra) as u64).to_le_bytes());
+        std::fs::write(&source, &bytes).unwrap();
+        let (mut t, protected) = import_for_editor(&source).unwrap();
+        assert!(protected);
+        export_authored_ktx2(&t, &source, &source).unwrap();
+        export_authored_ktx2(&t, &source, &copy).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        t.pixels[5] += 1;
+        assert!(export_authored_ktx2(&t, &source, &source).is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+
+        // Canonical files stay editable in place.
+        let generated = dir.join("generated.ktx2");
+        std::fs::write(&generated, &canonical).unwrap();
+        assert!(!import_for_editor(&generated).unwrap().1);
+        export_authored_ktx2(&t, &generated, &generated).unwrap();
+        assert_eq!(import_for_editor(&generated).unwrap().0.pixels, t.pixels);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn png_ktx2_roundtrip_r8_r16_and_arrays() {
         for depth in [BitDepth::R8, BitDepth::R16] {

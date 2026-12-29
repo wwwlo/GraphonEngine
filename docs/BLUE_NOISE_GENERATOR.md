@@ -72,7 +72,7 @@ Each spatial layer is mean-centered before radix-2 FFT2D, FFT shifted and
 displayed as log(1+|F|²/N). Metrics use actual samples:
 - Low-frequency energy ratio: sum P(k) for 0<|k|/size<0.1 divided by all
   non-DC power.
-- Spectral peak: strongest radial ring center, cycles/pixel.
+- Spectral peak: strongest radial ring center, cycles/pixel (including diagonal frequencies up to √0.5; constant spectra report zero).
 - Spectral flatness: geometric over arithmetic mean of non-DC P(k).
 - Radial deviation: RMS deviation from unit-normalized TargetPower.
 - Angular anisotropy: magnitude of the 2nd angular harmonic / total power.
@@ -134,16 +134,28 @@ Legacy color-material APIs and thumbnails can explicitly request an
 Supercompression, cubemaps, volumes, transcoding and automatic mip
 generation are outside this scalar authoring path.
 
+The generator opens mip zero of each supported authored array through the same
+validated scalar decoder as runtime. Unchanged KTX2 Save/Export preserves the
+entire original container, including metadata and mip tail. Only the canonical
+single-level generator layout can be regenerated in place; authored/noncanonical
+containers require a new export path for changed samples. External changes to the
+opened source or recipe invalidate in-place saving until the asset is reopened.
+Runtime supports additional sizes/layer counts beyond the generator's recipe UI.
+
 Generation defaults to CPU; select Use GPU compute for a hardware run.
 The editor supplies its existing wgpu Device/Queue to an asynchronous
 generator job. White and IGN reference generation use direct compute.
-Optimized, Perceptual, Multiscale, Anisotropic and STBN can run global
-radix-2 Fourier projection on the GPU. Sampling, sparse swaps, exact rank
-redistribution and STBN slice regularization remain on the CPU. Classic
-and Void-and-Cluster have CPU rank solvers. No compute runs until Generate
-or Compare. Per-job FFT scratch, GPU buffers and bind groups are reused
-across projection sweeps; each sweep still requires a host transfer for
-rank redistribution. Small textures do not necessarily benefit.
+Optimized, Perceptual, Multiscale, Anisotropic and STBN can run the global
+radix-2 Fourier projection on the GPU. STBN also runs its per-slice spatial
+FFT, energy normalization, inverse transform and 65/35 blend in the same
+GPU submission. Each sweep reads back only the authored frames once for
+exact host rank redistribution. Sampling, sparse swaps and exact rank
+redistribution remain CPU; Classic and Void-and-Cluster are CPU solvers.
+No compute runs until Generate or Compare. Per-job FFT scratch, GPU buffers
+and bind groups are reused across sweeps; the editor analysis reuses its
+spatial FFT workspace across layers. Device limits and the 1 GiB GPU job
+payload ceiling are checked before sampling. Small textures do not
+necessarily benefit.
 
 ## Authoring and shipping examples
 

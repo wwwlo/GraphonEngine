@@ -1,0 +1,18 @@
+
+running 1 test
+test blue_noise::gpu_fft::tests::blue_noise_gpu_stbn_batched_spatial_bench ... Adapter: AdapterInfo { name: "NVIDIA GeForce RTX 4070 Ti", vendor: 4318, device: 10114, device_type: DiscreteGpu, device_pci_bus_id: "0000:05:00.0", driver: "NVIDIA", driver_info: "581.80", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None }
+stbn_spatial_pair,64,16,1,4.275900,0.827000,0.00000027
+stbn_spatial_pair,64,16,2,4.369300,0.929200,0.00000027
+stbn_spatial_pair,64,16,3,4.249800,1.044200,0.00000027
+stbn_spatial_pair,64,16,4,4.375100,0.841900,0.00000027
+stbn_spatial_pair,64,16,5,4.246800,0.973100,0.00000027
+stbn_spatial_summary,side=64,frames=16,old_p50_ms=4.275900,old_p95_ms=4.375100,new_p50_ms=0.929200,new_p95_ms=1.044200,pairs=5,max_error=0.00000027
+stbn_spatial_pair,128,64,1,69.964700,10.459200,0.00000046
+stbn_spatial_pair,128,64,2,73.051800,10.800000,0.00000046
+stbn_spatial_pair,128,64,3,71.884400,12.734500,0.00000046
+stbn_spatial_pair,128,64,4,72.404700,10.800500,0.00000046
+stbn_spatial_pair,128,64,5,69.951900,12.454500,0.00000046
+stbn_spatial_summary,side=128,frames=64,old_p50_ms=71.884400,old_p95_ms=73.051800,new_p50_ms=10.800500,new_p95_ms=12.734500,pairs=5,max_error=0.00000046
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2399 filtered out; finished in 1.13s

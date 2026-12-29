@@ -7,14 +7,14 @@ pub mod gpu;
 mod gpu_fft;
 #[cfg(test)]
 mod material_acceptance;
+mod rank;
 mod spectral;
 mod temporal;
 pub mod ui;
 mod void_cluster;
 
+use rank::progressive_rank;
 use serde::{Deserialize, Serialize};
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -350,125 +350,6 @@ impl Rng {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
-struct Entry {
-    score: i32,
-    index: usize,
-    version: u32,
-}
-
-fn energy_score(energy: f32, jitter: f32) -> i32 {
-    ((energy * 256.0 + jitter) * 1024.0).clamp(-2.0e9, 2.0e9) as i32
-}
-fn wrapped(pos: i32, delta: i32, side: usize, tileable: bool) -> Option<usize> {
-    let candidate = pos + delta;
-    if tileable {
-        Some(candidate.rem_euclid(side as i32) as usize)
-    } else if (0..side as i32).contains(&candidate) {
-        Some(candidate as usize)
-    } else {
-        None
-    }
-}
-
-/// Progressive rank distribution with incremental periodic Gaussian density updates.
-/// The priority heap is periodically rebuilt so stale energy updates do not accumulate.
-fn progressive_rank(
-    p: &Parameters,
-    seed: u64,
-    progress: &impl Fn(f32),
-    cancelled: &impl Fn() -> bool,
-) -> Result<Vec<u16>, String> {
-    let side = p.size as usize;
-    let count = side * side;
-    let s = &p.spectrum;
-    let sigma = (1.0
-        + s.low_frequency_suppression.clamp(0.0, 1.5) * 1.3
-        + (0.32 - s.peak_frequency).clamp(-0.2, 0.3) * 2.0)
-        .clamp(0.8, 3.2);
-    let radius = (sigma * 2.5).ceil() as i32;
-    let ang = s.anisotropy_direction.to_radians();
-    let (sin, cos) = ang.sin_cos();
-    let anisotropy = (p.directional_strength() * (1.0 - s.isotropy * 0.5)).clamp(0.0, 0.95);
-    let mut kernel = Vec::new();
-    for dy in -radius..=radius {
-        for dx in -radius..=radius {
-            let xr = dx as f32 * cos + dy as f32 * sin;
-            let yr = dy as f32 * cos - dx as f32 * sin;
-            let d2 = xr * xr / (1.0 + anisotropy) + yr * yr / (1.0 - anisotropy);
-            kernel.push((dx, dy, (-0.5 * d2 / (sigma * sigma)).exp()));
-        }
-    }
-    let mut rng = Rng::new(seed);
-    let jitter: Vec<f32> = (0..count)
-        .map(|_| ((rng.next() >> 40) as f32) / ((1u32 << 24) as f32))
-        .collect();
-    let mut energy = vec![0.0f32; count];
-    let mut taken = vec![false; count];
-    let mut version = vec![0u32; count];
-    let mut heap = BinaryHeap::with_capacity(count);
-    let mut ranks = vec![0u16; count];
-    for (index, &j) in jitter.iter().enumerate() {
-        heap.push(Reverse(Entry {
-            score: energy_score(0.0, j),
-            index,
-            version: 0,
-        }));
-    }
-    for step in 0..count {
-        if step % 128 == 0 {
-            progress(step as f32 / count as f32);
-            if cancelled() {
-                return Err("Generation cancelled".into());
-            }
-        }
-        let selected = loop {
-            let Some(Reverse(entry)) = heap.pop() else {
-                return Err("Density heap exhausted".into());
-            };
-            if !taken[entry.index] && version[entry.index] == entry.version {
-                break entry.index;
-            }
-        };
-        taken[selected] = true;
-        ranks[selected] = ((step as u64 * 65535) / (count as u64 - 1)) as u16;
-        let x = (selected % side) as i32;
-        let y = (selected / side) as i32;
-        for &(dx, dy, weight) in &kernel {
-            let (Some(nx), Some(ny)) = (
-                wrapped(x, dx, side, p.tileable),
-                wrapped(y, dy, side, p.tileable),
-            ) else {
-                continue;
-            };
-            let index = ny * side + nx;
-            if taken[index] {
-                continue;
-            }
-            energy[index] += weight;
-            version[index] = version[index].wrapping_add(1);
-            heap.push(Reverse(Entry {
-                score: energy_score(energy[index], jitter[index]),
-                index,
-                version: version[index],
-            }));
-        }
-        if heap.len() > count * 8 {
-            heap.clear();
-            for index in 0..count {
-                if !taken[index] {
-                    heap.push(Reverse(Entry {
-                        score: energy_score(energy[index], jitter[index]),
-                        index,
-                        version: version[index],
-                    }));
-                }
-            }
-        }
-    }
-    Ok(ranks)
-}
-
 fn hash32(mut x: u32) -> u32 {
     x ^= x >> 16;
     x = x.wrapping_mul(0x7feb_352d);
@@ -587,6 +468,9 @@ fn optimize_spectrum(
     progress: &impl Fn(f32),
     cancelled: &impl Fn() -> bool,
 ) -> Result<(), String> {
+    if p.spectrum.optimization_iterations == 0 {
+        return Ok(());
+    }
     let n = p.size as usize;
     let plane = n * n;
     let layers = pixels.len() / plane;
@@ -749,6 +633,8 @@ pub fn generate_backend(
         return Err("Generation cancelled".into());
     }
     if let Some((device, queue)) = gpu {
+        // Fail before generating millions of CPU ranks for an unsupported GPU job.
+        spectral::check_gpu_recipe(parameters, &device.limits())?;
         if gpu::supported(parameters.algorithm) {
             let start = std::time::Instant::now();
             let texture = gpu::generate(device, queue, parameters)?;
@@ -794,14 +680,7 @@ pub fn generate_backend(
     let sampling_ms = sample_start.elapsed().as_secs_f64() * 1000.0;
     let optimize_start = std::time::Instant::now();
     let mut projection_ms = 0.0;
-    if matches!(
-        parameters.algorithm,
-        Algorithm::Optimized
-            | Algorithm::Perceptual
-            | Algorithm::Anisotropic
-            | Algorithm::Multiscale
-            | Algorithm::Spatiotemporal
-    ) {
+    if spectral::uses_projection(parameters.algorithm) {
         optimize_spectrum(
             parameters,
             &mut pixels,

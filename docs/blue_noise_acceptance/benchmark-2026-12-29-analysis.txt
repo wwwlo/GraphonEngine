@@ -1,0 +1,11 @@
+
+running 1 test
+test blue_noise::acceptance::blue_noise_editor_slice_analysis_bench ... spatial_analysis,128,64,1,true,60.440,false,267.840
+spatial_analysis,128,64,2,false,272.252,true,60.652
+spatial_analysis,128,64,3,true,61.350,false,267.055
+spatial_analysis,128,64,4,false,270.928,true,61.464
+spatial_analysis,128,64,5,true,62.142,false,266.803
+spatial_analysis_median,128,64,standalone=267.840,reused=61.350
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2399 filtered out; finished in 2.00s

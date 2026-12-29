@@ -9,6 +9,8 @@ fn blue_noise_surface_material_albedo() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let file = "scenes/blue_noise_material.ges";
     let p = Parameters {
+        // The shipped PNG and its metadata retain generation v1.
+        generation_version: 1,
         size: 16,
         algorithm: Algorithm::Classic,
         layers: 64,

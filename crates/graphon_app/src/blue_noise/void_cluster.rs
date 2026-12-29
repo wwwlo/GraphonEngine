@@ -181,7 +181,10 @@ pub(super) fn rank(
         field.change(cluster, false);
         field.change(void, true);
     }
-    let base = field.occupied.clone();
+    // Each phase has its own density buffer and priority queues. Keep only the
+    // relaxed occupancy across phases, not three complete fields at once.
+    let base = std::mem::take(&mut field.occupied);
+    drop(field);
     let mut ranks = vec![0u16; count];
     let mut removing = Field::new(params, &base, seed);
     for i in (0..half).rev() {
@@ -195,6 +198,7 @@ pub(super) fn rank(
         ranks[cluster] = (i as u64 * 65535 / (count as u64 - 1)) as u16;
         removing.change(cluster, false);
     }
+    drop(removing);
     let mut adding = Field::new(params, &base, seed);
     for i in half..count {
         if i % 128 == 0 {

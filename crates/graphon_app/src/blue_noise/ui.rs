@@ -70,16 +70,18 @@ impl Finished {
     ) -> Result<Self, String> {
         let start = std::time::Instant::now();
         let mut slices = Vec::with_capacity(texture.layers());
+        let mut analyzer = analysis::SliceAnalyzer::new(&texture, texture.layers() > 1);
         for frame in 0..texture.layers() {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Generation cancelled".into());
             }
-            slices.push(analysis::analyze_slice(&texture, frame));
+            slices.push(analyzer.slice(frame));
             progress.store(
                 900 + (75 * (frame + 1) / texture.layers()) as u32,
                 Ordering::Relaxed,
             );
         }
+        drop(analyzer); // Free spatial FFT scratch before temporal diagnostics.
         let temporal = (texture.layers() > 1).then(|| super::temporal::analyze(&texture));
         progress.store(1000, Ordering::Relaxed);
         Ok(Self {
@@ -156,9 +158,33 @@ pub struct WindowPrefs {
     filtered: bool,
     use_gpu: bool,
 }
+/// Fingerprint actual source bytes and authored metadata, not size/mtime or
+/// cooked-cache fields. Import/rescan can legitimately update runtime fields.
+#[derive(PartialEq)]
+struct SourceRevision {
+    bytes: (usize, u64),
+    uid: u64,
+    settings: Option<crate::texture_import::TextureSettings>,
+}
+impl SourceRevision {
+    fn read(path: &Path) -> Result<Self, String> {
+        use std::hash::{Hash, Hasher};
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut h);
+        let meta = crate::asset_ids::read_meta(path).ok_or("Missing source metadata")?;
+        Ok(Self {
+            bytes: (bytes.len(), h.finish()),
+            uid: meta.uid,
+            settings: meta.tex,
+        })
+    }
+}
 pub struct WindowState {
     pub asset_folder: String,
     pub editing: Option<PathBuf>,
+    authored_ktx2: bool,
+    source_revision: Option<SourceRevision>,
     use_gpu: bool,
     device: Option<(wgpu::Device, wgpu::Queue)>,
     params: Parameters,
@@ -201,6 +227,8 @@ impl WindowState {
         Self {
             asset_folder: folder.into(),
             editing: None,
+            authored_ktx2: false,
+            source_revision: None,
             use_gpu: false,
             device: None,
             params: Parameters::default(),
@@ -294,9 +322,13 @@ impl WindowState {
         state
     }
     pub fn from_asset(path: &Path) -> Result<Self, String> {
+        let source_revision = SourceRevision::read(path)?;
         let params = crate::asset_ids::blue_noise_parameters_of(path)
             .ok_or("This texture has no Blue Noise generation metadata")?;
-        let texture = codec::import(path)?;
+        let (texture, authored_ktx2) = codec::import_for_editor(path)?;
+        if source_revision != SourceRevision::read(path)? {
+            return Err("Source changed during open; reopen the asset".into());
+        }
         params.validate()?;
         if texture.width() != params.size as usize
             || texture.layers() != params.frame_count()
@@ -317,6 +349,8 @@ impl WindowState {
             Finished::analyze(texture, Default::default(), progress, cancel)
         }));
         state.editing = Some(path.to_owned());
+        state.authored_ktx2 = authored_ktx2;
+        state.source_revision = Some(source_revision);
         state.export_path = path.to_string_lossy().to_string();
         Ok(state)
     }
@@ -578,7 +612,34 @@ impl WindowState {
             }
         }
     }
+    fn check_source_revision(&self) -> Result<(), String> {
+        if let Some(path) = self.editing.as_ref() {
+            if self.source_revision.as_ref() != SourceRevision::read(path).ok().as_ref()
+                || self.source_revision.is_none()
+            {
+                return Err("Source or its metadata changed outside this window. Reopen the asset before saving or exporting.".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn refresh_source_revision(&mut self) {
+        self.source_revision = self
+            .editing
+            .as_ref()
+            .and_then(|path| SourceRevision::read(path).ok());
+        self.authored_ktx2 = self.editing.as_ref().is_some_and(|path| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("ktx2"))
+                && codec::import_for_editor(path).map_or(true, |(_, protected)| protected)
+        });
+    }
+
     fn export(&mut self, extension: &str) {
+        if let Err(e) = self.check_source_revision() {
+            self.error = Some(e);
+            return;
+        }
         let Some(finished) = &self.first else {
             return;
         };
@@ -586,15 +647,49 @@ impl WindowState {
         path.set_extension(extension);
         self.error = None;
         let start = std::time::Instant::now();
+        let same_source = self.editing.as_ref().filter(|source| {
+            *source == &path
+                || source
+                    .canonicalize()
+                    .ok()
+                    .zip(path.canonicalize().ok())
+                    .is_some_and(|(a, b)| a == b)
+        });
         let result = if extension == "png" {
-            codec::encode_png_frame(&finished.texture, self.frame % finished.texture.layers())
-                .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
+            if let Some(source) = same_source {
+                if finished.texture.layers() != 1 {
+                    Err("A frame export cannot overwrite the original PNG asset. Choose a new export path.".into())
+                } else {
+                    let folder = source.parent().unwrap_or_else(|| Path::new("."));
+                    Self::persist_asset(&finished.texture, folder, Some(source)).map(|_| ())
+                }
+            } else {
+                codec::encode_png_frame(&finished.texture, self.frame % finished.texture.layers())
+                    .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
+            }
+        } else if let Some(source) = self.editing.as_ref().filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("ktx2"))
+        }) {
+            if same_source.is_some() {
+                // In-place export is also an asset save: keep the sidecar
+                // recipe synchronized with the exact generated snapshot.
+                let folder = source.parent().unwrap_or_else(|| Path::new("."));
+                Self::persist_asset(&finished.texture, folder, Some(source)).map(|_| ())
+            } else {
+                codec::export_authored_ktx2(&finished.texture, source, &path)
+            }
         } else {
             codec::export(&finished.texture, &path)
         };
         self.last_export_ms = start.elapsed().as_secs_f64() * 1000.0;
         match result {
-            Ok(()) => self.message = format!("Exported: {}", path.display()),
+            Ok(()) => {
+                if same_source.is_some() {
+                    self.refresh_source_revision();
+                }
+                self.message = format!("Exported: {}", path.display());
+            }
             Err(e) => self.error = Some(e),
         }
     }
@@ -632,7 +727,29 @@ impl WindowState {
             candidate
         };
 
-        codec::export(texture, &path)?;
+        if editing.is_some_and(|source| source == &path)
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("ktx2"))
+        {
+            // A KTX2's actual authored layout is authoritative, even if it
+            // changed on disk since this window was opened.
+            let (_, protected) = codec::import_for_editor(&path)?;
+            if protected
+                && crate::asset_ids::blue_noise_parameters_of(&path).as_ref()
+                    != Some(&texture.parameters)
+            {
+                return Err("Cannot change the generation recipe of an authored KTX2 in place. Export the edited mask to a new path.".into());
+            }
+            codec::export_authored_ktx2(texture, &path, &path)?;
+            if protected {
+                // Both bytes and recipe are identical. Avoid changing the
+                // source's UID or any unrelated authored metadata.
+                return Ok(path);
+            }
+        } else {
+            codec::export(texture, &path)?;
+        }
         if crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Texture).is_none()
             || !crate::asset_ids::set_blue_noise_parameters(&path, &texture.parameters)
         {
@@ -645,6 +762,10 @@ impl WindowState {
         Ok(path)
     }
     fn save_asset(&mut self, world: &mut World, session: &mut EditorSession) {
+        if let Err(e) = self.check_source_revision() {
+            self.error = Some(e);
+            return;
+        }
         let Some(finished) = &self.first else {
             return;
         };
@@ -672,6 +793,7 @@ impl WindowState {
         world.rescan_assets();
         session.browser.invalidate();
         self.editing = Some(path.clone());
+        self.refresh_source_revision();
         self.export_path = path.to_string_lossy().to_string();
         self.message = format!("Saved asset: {}", path.display());
         self.error = None;
@@ -996,7 +1118,11 @@ impl WindowState {
         }
         let slice = first.slice(self.frame);
         ui.label("Radial Power Spectrum");
-        draw_lines(ui, &slice.radial, &slice.target_radial);
+        draw_lines(
+            ui,
+            (&slice.radial, slice.side),
+            (&slice.target_radial, slice.side),
+        );
         ui.label("Histogram");
         draw_histogram(ui, &slice.histogram);
         let m = &slice.metrics;
@@ -1006,7 +1132,7 @@ impl WindowState {
             .show(ui, |ui| {
                 for (title, value) in [
                     ("Low-frequency energy", m.low_frequency_energy_ratio),
-                    ("Spectral peak", m.spectral_peak),
+                    ("Spectral peak (cycles/texel)", m.spectral_peak),
                     ("Spectral flatness", m.spectral_flatness),
                     ("Radial deviation", m.radial_spectrum_deviation),
                     ("Angular anisotropy", m.angular_anisotropy),
@@ -1029,7 +1155,8 @@ impl WindowState {
                 ui.image((texture.id(), egui::vec2(220.0, 220.0)));
             }
             ui.label("Radial Power Spectrum A/B");
-            draw_lines(ui, &slice.radial, &second.slice(self.frame).radial);
+            let other = second.slice(self.frame);
+            draw_lines(ui, (&slice.radial, slice.side), (&other.radial, other.side));
             ui.label(format!(
                 "Perceptual error A={:.6}, B={:.6}",
                 m.perceptual_error_score,
@@ -1039,7 +1166,10 @@ impl WindowState {
     }
 }
 
-fn draw_lines(ui: &mut egui::Ui, a: &[f32], b: &[f32]) {
+fn draw_lines(ui: &mut egui::Ui, (a, na): (&[f32], usize), (b, nb): (&[f32], usize)) {
+    // Radial bins are centered on i / N. A/B textures can have different N.
+    let xmax = ((a.len() - 1) as f32 / na as f32).max((b.len() - 1) as f32 / nb as f32);
+    ui.small(format!("0 .. {xmax:.3} cycles/texel"));
     let (rect, _) = ui.allocate_exact_size(egui::vec2(245.0, 100.0), egui::Sense::hover());
     let painter = ui.painter();
     painter.rect_stroke(
@@ -1049,11 +1179,14 @@ fn draw_lines(ui: &mut egui::Ui, a: &[f32], b: &[f32]) {
         egui::StrokeKind::Inside,
     );
     let ymax = a.iter().chain(b).copied().fold(0.0, f32::max).max(0.001);
-    for (data, color) in [(a, egui::Color32::LIGHT_BLUE), (b, egui::Color32::YELLOW)] {
+    for (data, n, color) in [
+        (a, na, egui::Color32::LIGHT_BLUE),
+        (b, nb, egui::Color32::YELLOW),
+    ] {
         for i in 1..data.len() {
             let at = |idx: usize| {
                 egui::pos2(
-                    rect.left() + idx as f32 / (data.len() - 1) as f32 * rect.width(),
+                    rect.left() + idx as f32 / n as f32 / xmax * rect.width(),
                     rect.bottom() - (data[idx] / ymax).clamp(0.0, 1.0) * rect.height(),
                 )
             };
@@ -1190,6 +1323,9 @@ pub fn show(ctx: &egui::Context, world: &mut World, session: &mut EditorSession)
                     state.invalidate_images();
                 }
             });
+            if state.authored_ktx2 {
+                ui.label("Preview: mip 0, all frames. Unchanged KTX2 exports keep the entire container. After regeneration, export to a NEW path; authored mip and metadata cannot be overwritten.");
+            }
             ui.horizontal(|ui| {
                 ui.label("Export path");
                 ui.add(egui::TextEdit::singleline(&mut state.export_path).desired_width(500.0));
@@ -1382,6 +1518,151 @@ mod tests {
         p.layers = 64;
         assert!(crate::asset_ids::set_blue_noise_parameters(&array, &p));
         assert!(WindowState::from_asset(&array).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn authored_ktx2_save_keeps_uid_and_recipe_even_for_equal_samples() {
+        let dir = std::env::temp_dir().join(format!(
+            "blue-ktx2-meta-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let params = Parameters {
+            algorithm: Algorithm::Spatiotemporal,
+            size: 16,
+            layers: 8,
+            bit_depth: BitDepth::R16,
+            ..Default::default()
+        };
+        let mut texture = Texture {
+            parameters: params.clone(),
+            pixels: vec![12345; 16 * 16 * 8],
+        };
+        let path = WindowState::persist_asset(&texture, &dir, None).unwrap();
+        let uid = crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Texture).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let writer = b"GraphonEngine Blue Noise";
+        let offset = bytes
+            .windows(writer.len())
+            .position(|v| v == writer)
+            .unwrap();
+        bytes[offset] = b'X'; // noncanonical authored container, identical texels
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            WindowState::persist_asset(&texture, &dir, Some(&path)).unwrap(),
+            path
+        );
+        texture.parameters.seed += 1;
+        assert!(WindowState::persist_asset(&texture, &dir, Some(&path)).is_err());
+        assert_eq!(
+            crate::asset_ids::blue_noise_parameters_of(&path),
+            Some(params)
+        );
+        assert_eq!(
+            crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Texture),
+            Some(uid)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn opened_source_revision_rejects_external_pixel_and_metadata_changes() {
+        let dir = std::env::temp_dir().join(format!(
+            "blue-source-revision-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let params = Parameters {
+            algorithm: Algorithm::Spatiotemporal,
+            size: 16,
+            layers: 8,
+            bit_depth: BitDepth::R16,
+            ..Default::default()
+        };
+        let texture = Texture {
+            parameters: params.clone(),
+            pixels: vec![11111; 16 * 16 * 8],
+        };
+        let path = WindowState::persist_asset(&texture, &dir, None).unwrap();
+        let mut state = WindowState::new("textures");
+        state.editing = Some(path.clone());
+        state.refresh_source_revision();
+        assert!(state.check_source_revision().is_ok());
+        let mut edited = texture.clone();
+        edited.pixels[2] += 1;
+        codec::export(&edited, &path).unwrap();
+        assert!(state.check_source_revision().is_err());
+        state.refresh_source_revision();
+        assert!(state.check_source_revision().is_ok());
+        edited.parameters.seed += 1;
+        assert!(crate::asset_ids::set_blue_noise_parameters(
+            &path,
+            &edited.parameters
+        ));
+        assert!(state.check_source_revision().is_err());
+        // A fresh revision, as after a successful save, can be edited again.
+        state.refresh_source_revision();
+        assert!(state.check_source_revision().is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn png_in_place_export_updates_recipe_and_refuses_array_frame() {
+        let dir = std::env::temp_dir().join(format!(
+            "blue-png-recipe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut params = Parameters {
+            algorithm: Algorithm::White,
+            size: 16,
+            layers: 8,
+            bit_depth: BitDepth::R8,
+            ..Default::default()
+        };
+        let original = super::super::generate(&params, |_| {}, || false).unwrap();
+        let path = WindowState::persist_asset(&original, &dir, None).unwrap();
+        let uid = crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Texture);
+        let mut state = WindowState::new("textures");
+        state.editing = Some(path.clone());
+        state.export_path = path.to_string_lossy().to_string();
+        state.refresh_source_revision();
+        params.size = 32;
+        params.bit_depth = BitDepth::R16;
+        state.params = params.clone();
+        state.generate(false);
+        wait(&mut state);
+        state.export("png");
+        assert!(state.error.is_none(), "{:?}", state.error);
+        assert_eq!(
+            crate::asset_ids::blue_noise_parameters_of(&path),
+            Some(params.clone())
+        );
+        assert_eq!(
+            crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Texture),
+            uid
+        );
+        assert_eq!(
+            codec::import(&path).unwrap().parameters.bit_depth,
+            BitDepth::R16
+        );
+        let saved = std::fs::read(&path).unwrap();
+        params.algorithm = Algorithm::Spatiotemporal;
+        params.size = 16;
+        state.params = params;
+        state.generate(false);
+        wait(&mut state);
+        state.export("png");
+        assert!(state.error.is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]

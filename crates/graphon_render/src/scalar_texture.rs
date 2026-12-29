@@ -84,9 +84,17 @@ impl ScalarTexture {
             .ok_or("invalid KTX2 DFD")?;
         if dfd.len() < 44
             || u32at(dfd, 0)? as usize != dfd_len
+            // The first block must be a Khronos basic R_UNORM descriptor.
+            // Additional descriptor blocks are permitted after its single sample.
+            || dfd[4..8] != [0; 4]
+            || dfd[10..12] != 40u16.to_le_bytes()
             || dfd[12] != 1
             || dfd[14] != 1
+            || dfd[16..20] != [0; 4]
             || dfd[20] != bpp as u8
+            || dfd[21..28] != [0; 7]
+            || dfd[28..30] != [0; 2]
+            || dfd[31] != 0 // red, unqualified UNORM
             || dfd[30] != (8 * bpp - 1) as u8
         {
             return Err("invalid KTX2 scalar DFD".into());

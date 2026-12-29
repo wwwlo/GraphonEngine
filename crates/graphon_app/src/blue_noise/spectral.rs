@@ -135,6 +135,38 @@ fn load_values(field: &mut [Complex], pixels: &[u16], side: usize, period: usize
     }
 }
 
+fn projection_period(frames: usize, temporal_tileable: bool) -> usize {
+    if frames > 1 && !temporal_tileable {
+        frames * 2
+    } else {
+        frames
+    }
+}
+
+pub(super) fn check_gpu_recipe(p: &Parameters, limits: &wgpu::Limits) -> Result<(), String> {
+    if p.spectrum.optimization_iterations == 0 || !uses_projection(p.algorithm) {
+        return Ok(());
+    }
+    let frames = p.frame_count();
+    super::gpu_fft::check_limits(
+        limits,
+        p.size as usize,
+        projection_period(frames, p.temporal_tileable),
+        (frames > 1).then_some(frames),
+    )
+}
+
+pub(super) fn uses_projection(algorithm: Algorithm) -> bool {
+    matches!(
+        algorithm,
+        Algorithm::Optimized
+            | Algorithm::Perceptual
+            | Algorithm::Anisotropic
+            | Algorithm::Multiscale
+            | Algorithm::Spatiotemporal
+    )
+}
+
 /// Iterative rank-preserving spectral matching.
 /// OptimizationIterations controls both sparse swap attempts and the number
 /// of Fourier projection sweeps (one sweep per 128 swap iterations).
@@ -153,11 +185,7 @@ pub(super) fn project(
     let side = p.size as usize;
     let plane = side * side;
     let frames = pixels.len() / plane;
-    let period = if frames > 1 && !p.temporal_tileable {
-        frames * 2
-    } else {
-        frames
-    };
+    let period = projection_period(frames, p.temporal_tileable);
     let (global_target, global_target_sum) = target_spectrum(p, side, period, false)?;
     let (spatial_target, spatial_target_sum) = if frames > 1 {
         let (target, sum) = target_spectrum(p, side, 1, true)?;
@@ -166,19 +194,28 @@ pub(super) fn project(
         (None, 0.0)
     };
     let mut gpu = gpu
-        .map(|(d, q)| {
-            super::gpu_fft::Projection::new(d, q, side, period, &global_target, global_target_sum)
+        .map(|(device, queue)| {
+            super::gpu_fft::Projection::new_regularized(
+                device,
+                queue,
+                side,
+                period,
+                &global_target,
+                global_target_sum,
+                spatial_target
+                    .as_deref()
+                    .map(|t| (frames, t, spatial_target_sum)),
+            )
         })
         .transpose()?;
+    // The device blends actual slices before readback; keep the per-slice
+    // table/FFT scratch only for the reference CPU implementation.
+    let spatial_target = spatial_target.filter(|_| gpu.is_none());
     // Once the amplitude table is resident, do not retain its f64 CPU duplicate.
-    let cpu_target = if gpu.is_none() {
-        global_target
-    } else {
-        Vec::new()
-    };
+    let cpu_target = gpu.is_none().then_some(global_target);
     let mut scratch = vec![Complex::default(); side.max(period)];
     let mut field = vec![Complex::default(); plane * period];
-    let mut spatial = vec![Complex::default(); if frames > 1 { plane } else { 0 }];
+    let mut spatial = vec![Complex::default(); if spatial_target.is_some() { plane } else { 0 }];
     // Exact histogram (including R16 ranks) is invariant after every pass.
     let sorted_values: Vec<Vec<u16>> = (0..frames)
         .map(|t| {
@@ -197,7 +234,13 @@ pub(super) fn project(
             plan.apply(&mut field)?
         } else {
             transform_3d(&mut field, side, period, false, &mut scratch);
-            project_field(&mut field, &cpu_target, global_target_sum);
+            project_field(
+                &mut field,
+                cpu_target
+                    .as_deref()
+                    .expect("CPU projection retains its target"),
+                global_target_sum,
+            );
             transform_3d(&mut field, side, period, true, &mut scratch);
         }
         for frame in 0..frames {

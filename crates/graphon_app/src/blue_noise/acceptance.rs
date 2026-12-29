@@ -196,25 +196,36 @@ fn blue_noise_quantitative_conformance() {
         for (k, frame) in white3.pixels.chunks_exact_mut(32 * 32).enumerate() {
             frame.copy_from_slice(&shuffled_ranks(32 * 32, seed.wrapping_add(k as u64 * 431)))
         }
-        let avg_spatial = |tex: &Texture| {
-            tex.pixels
-                .chunks_exact(32 * 32)
-                .map(|p| {
-                    let mut cfg = tex.parameters.clone();
-                    cfg.algorithm = Algorithm::Optimized;
-                    analysis::analyze(&Texture {
-                        parameters: cfg,
-                        pixels: p.to_vec(),
-                    })
-                    .metrics
-                    .low_frequency_energy_ratio
-                })
-                .sum::<f64>()
-                / tex.layers() as f64
-        };
-        let (blue_spatial, white_spatial) = (avg_spatial(&st), avg_spatial(&white3));
-        assert!(blue_spatial < 0.85 * white_spatial);
-        println!("STBN seed={seed}: mean slice low={blue_spatial:.6}, white={white_spatial:.6}");
+        let mut white_slices = analysis::SliceAnalyzer::new(&white3, true);
+        let mut blue_slices = analysis::SliceAnalyzer::new(&st, true);
+        let mut worst_sampled_ratio = 0.0f64;
+        let mut worst_expected_ratio = 0.0f64;
+        let mut mean_blue = 0.0f64;
+        let mut mean_white = 0.0f64;
+        let expected_white = white_low_frequency_ratio(st.width());
+        for layer in 0..st.layers() {
+            let blue = blue_slices.slice(layer).metrics;
+            let white = white_slices.slice(layer).metrics;
+            let ratio = blue.low_frequency_energy_ratio / expected_white;
+            worst_sampled_ratio = worst_sampled_ratio
+                .max(blue.low_frequency_energy_ratio / white.low_frequency_energy_ratio);
+            worst_expected_ratio = worst_expected_ratio.max(ratio);
+            mean_blue += blue.low_frequency_energy_ratio;
+            mean_white += white.low_frequency_energy_ratio;
+            // Each independently shuffled white realization fluctuates; the
+            // uniform rank-permutation ensemble has a known exact AC expectation.
+            assert!(
+                ratio < 0.50,
+                "STBN seed={seed} layer={layer}: low/expected_white={ratio}"
+            );
+            assert!(
+                blue.angular_anisotropy < 0.20,
+                "STBN seed={seed} layer={layer}"
+            );
+        }
+        // Retain original cross-stack mean comparison with the shipped White.
+        assert!(mean_blue < 0.85 * mean_white);
+        println!("STBN seed={seed}: worst individual low/expected_white={worst_expected_ratio:.6}, low/sampled_white={worst_sampled_ratio:.6}, expected_white={expected_white:.6}");
         let blue = temporal_low(&st);
         let white = temporal_low(&white3);
         let seam = seams(&st);
@@ -224,6 +235,117 @@ fn blue_noise_quantitative_conformance() {
         println!("STBN seed={seed}: temporal_low={blue:.5} white={white:.5} seams={seam:?}");
         assert!(blue < white * 0.85);
         assert!(seam.iter().all(|v| (0.70..1.30).contains(v)));
+    }
+}
+
+/// For an exchangeable random permutation of fixed ranks, Parseval fixes
+/// total AC power while every non-DC bin has equal expected power. No need to
+/// rely on a lucky/unlucky random reference for a strict per-layer test.
+fn white_low_frequency_ratio(n: usize) -> f64 {
+    let inside = (0..n * n)
+        .filter(|&i| {
+            let x = i % n;
+            let y = i / n;
+            let r2 = x.min(n - x).pow(2) + y.min(n - y).pow(2);
+            r2 > 0 && r2 * 100 < n * n
+        })
+        .count();
+    inside as f64 / (n * n - 1) as f64
+}
+
+#[test]
+fn white_reference_counts_only_non_dc_modes_in_the_low_band() {
+    // At N=32 the integer disk r^2<10.24 has 36 non-DC sites;
+    // at N=64, r^2<40.96 has 128. Axis/diagonal Nyquist modes are
+    // outside both disks but remain in the full AC denominator.
+    assert_eq!(white_low_frequency_ratio(32), 36.0 / 1023.0);
+    assert_eq!(white_low_frequency_ratio(64), 128.0 / 4095.0);
+}
+
+/// Check thresholded coverage as used by alpha dithering; grayscale power
+/// alone can hide a poor distribution of ranks at a particular coverage.
+fn check_exported_spectrum(texture: &Texture) {
+    let n = texture.width();
+    let white_low = white_low_frequency_ratio(n);
+    let ranks: Vec<u16> = (0..n * n)
+        .map(|i| {
+            let rank = (i as u64 * 65535 / (n * n - 1) as u64) as u32;
+            match texture.parameters.bit_depth {
+                BitDepth::R8 => (((rank * 255 + 32767) / 65535) * 257) as u16,
+                BitDepth::R16 => rank as u16,
+            }
+        })
+        .collect();
+    let mut worst = 0.0f64;
+    let mut worst_mask = 0.0f64;
+    let mut analyzer = analysis::SliceAnalyzer::new(texture, texture.layers() > 1);
+    for layer in 0..texture.layers() {
+        let mut actual = texture.pixels[layer * n * n..(layer + 1) * n * n].to_vec();
+        actual.sort_unstable();
+        assert_eq!(actual, ranks, "rank histogram changed in layer {layer}");
+        let metrics = analyzer.slice(layer).metrics;
+        let low = metrics.low_frequency_energy_ratio / white_low;
+        worst = worst.max(low);
+        assert!(low < 0.85, "layer={layer} low/white={low}");
+        if texture.parameters.algorithm == Algorithm::Anisotropic {
+            assert!(metrics.angular_anisotropy > 0.2);
+        } else {
+            assert!(metrics.angular_anisotropy < 0.2, "layer={layer}");
+        }
+        for cut in [16384, 32768, 49152] {
+            let mask = Texture {
+                parameters: Parameters {
+                    algorithm: Algorithm::Optimized,
+                    size: n as u32,
+                    ..Default::default()
+                },
+                pixels: texture.pixels[layer * n * n..(layer + 1) * n * n]
+                    .iter()
+                    .map(|&v| if v < cut { u16::MAX } else { 0 })
+                    .collect(),
+            };
+            let ratio = analysis::analyze(&mask).metrics.low_frequency_energy_ratio / white_low;
+            worst_mask = worst_mask.max(ratio);
+            assert!(
+                ratio < 0.90,
+                "layer={layer} threshold={cut} low/white={ratio}"
+            );
+        }
+    }
+    let edges = seams(texture);
+    assert!(
+        edges[..2].iter().all(|v| (0.55..1.55).contains(v)),
+        "seams={edges:?}"
+    );
+    if texture.layers() > 1 {
+        assert!((0.7..1.3).contains(&edges[2]), "temporal seam={}", edges[2]);
+        // Global centering keeps bias at DC; folded temporal low band includes
+        // k=0 and all signed bins strictly below T/8.
+        let white_temporal = (1 + 2 * (texture.layers() / 8 - 1)) as f64 / texture.layers() as f64;
+        assert!(temporal_low(texture) < 0.85 * white_temporal);
+    }
+    println!("{:?} {:?} {}x{}x{} worst LF/white={worst:.4} binary LF/white={worst_mask:.4} seams={edges:?}",
+        texture.parameters.algorithm, texture.parameters.bit_depth, n, n, texture.layers());
+}
+
+#[test]
+fn r8_rank_thresholds_survive_export() {
+    for a in [
+        Algorithm::Classic,
+        Algorithm::Optimized,
+        Algorithm::Spatiotemporal,
+    ] {
+        let p = Parameters {
+            bit_depth: BitDepth::R8,
+            ..params(a, 64, 37)
+        };
+        let t = generated(&p);
+        let reopened = codec::decode_ktx2(&codec::encode_ktx2(&t).unwrap()).unwrap();
+        assert_eq!(reopened.pixels, t.pixels);
+        check_exported_spectrum(&Texture {
+            parameters: t.parameters,
+            pixels: reopened.pixels,
+        });
     }
 }
 
@@ -522,9 +644,92 @@ fn blue_noise_hardware_spectral_and_runtime() {
             assert_eq!(x, y);
         }
     }
+    // Validate the quantized, serialized samples, not the pre-export f64 projection.
+    for a in [
+        Algorithm::Optimized,
+        Algorithm::Perceptual,
+        Algorithm::Anisotropic,
+        Algorithm::Multiscale,
+        Algorithm::Spatiotemporal,
+    ] {
+        for bit_depth in [BitDepth::R8, BitDepth::R16] {
+            let p = Parameters {
+                bit_depth,
+                ..params(a, 64, 37)
+            };
+            let (source, timing) = generate_backend(&p, Some((&d, &q)), |_| {}, || false).unwrap();
+            assert_eq!(timing.backend, GenerationBackend::GpuFourier);
+            let exported = codec::decode_ktx2(&codec::encode_ktx2(&source).unwrap()).unwrap();
+            assert_eq!(source.pixels, exported.pixels);
+            check_exported_spectrum(&Texture {
+                parameters: source.parameters,
+                pixels: exported.pixels,
+            });
+        }
+    }
     scalar_roundtrip(&d, &q);
     probe_mip_tail(&d, &q);
 }
+/// Matched A/B for the editor's complete spatial analysis, including creation
+/// of each plan. Same existing exported pixels, no generation, I/O or temporal
+/// FFT in the timed region. The standalone path deliberately creates a plan
+/// per slice to separate the benefit of cross-slice reuse from generation time.
+#[test]
+#[ignore = "timing benchmark for all STBN editor preview slices"]
+fn blue_noise_editor_slice_analysis_bench() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/blue_noise_acceptance/stbn128x64.ktx2");
+    let tex = codec::import(&path).unwrap();
+    let mut measurements = [Vec::new(), Vec::new()];
+    let run = |reuse: bool| {
+        let start = Instant::now();
+        let all: Vec<_> = if reuse {
+            let mut analyzer = analysis::SliceAnalyzer::new(&tex, true);
+            (0..tex.layers()).map(|i| analyzer.slice(i)).collect()
+        } else {
+            (0..tex.layers())
+                .map(|i| analysis::analyze_slice(&tex, i))
+                .collect()
+        };
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        (all, ms)
+    };
+    for pass in 0..6 {
+        let modes = if pass % 2 == 0 {
+            [false, true]
+        } else {
+            [true, false]
+        };
+        let (a, t0) = run(modes[0]);
+        let (b, t1) = run(modes[1]);
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x.fft, y.fft);
+            assert_eq!(x.radial, y.radial);
+            assert_eq!(x.target_radial, y.target_radial);
+            assert_eq!(x.metrics.spectral_peak, y.metrics.spectral_peak);
+            assert_eq!(
+                x.metrics.perceptual_error_score,
+                y.metrics.perceptual_error_score
+            );
+        }
+        if pass > 0 {
+            measurements[modes[0] as usize].push(t0);
+            measurements[modes[1] as usize].push(t1);
+            println!(
+                "spatial_analysis,128,64,{pass},{},{t0:.3},{},{t1:.3}",
+                modes[0], modes[1]
+            );
+        }
+    }
+    for values in &mut measurements {
+        values.sort_by(f64::total_cmp);
+    }
+    println!(
+        "spatial_analysis_median,128,64,standalone={:.3},reused={:.3}",
+        measurements[0][2], measurements[1][2]
+    );
+}
+
 /// Run the shipped free compute graph through the real frame scheduler, not a bespoke WGSL probe.
 #[test]
 #[ignore = "real hardware, full frame renderer"]
@@ -532,6 +737,8 @@ fn blue_noise_render_graph_samples_8_array_slices() {
     use graphon_render::snapshot::FreeGraphSnapshot;
     let (d, q) = hardware();
     let mut p = params(Algorithm::Spatiotemporal, 16, 37);
+    // The distributed KTX2 is a legacy recipe, not a v2 regeneration.
+    p.generation_version = 1;
     p.layers = 8;
     let t = generated(&p);
     let rel = "textures/blue_noise_stbn.ktx2";
