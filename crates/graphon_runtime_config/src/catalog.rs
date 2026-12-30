@@ -90,6 +90,7 @@ catalog! {
     DitherDense => ("GRAPHON_DITHER_DENSE_REFERENCE", Light, Restart, SWITCH, Value::Bool(false), "Плотный эталон дизеринга", "Принудительный плотный путь для сравнения со sparse; может стоить дороже."),
     DitherSparse => ("GRAPHON_DITHER_NATIVE_SPARSE", Light, Restart, SWITCH, Value::Bool(false), "Нативный sparse-дизеринг", "Запрос экспериментального native sparse-пути при поддержке GPU."),
     Sss => ("GRAPHON_SSS", Light, Restart, SWITCH, Value::Bool(true), "Подповерхностное рассеяние (SSS)", "Разрешает стадии SSS для подходящих материалов."),
+    SsrRayDistance => ("GRAPHON_SSR_RAY_DISTANCE", Light, Hot, float(0.0, 10000.0), Value::Float(0.0), "Дальность луча SSR, м", "Верхняя граница пути от отражающей поверхности, в метрах. Ограничивает экранный поиск и поиск по BVH. Если попадания нет, используются пробы или окружение. 0 сохраняет прежнюю дальность. На зеркальную камеру Planar Reflection не влияет."),
     SsrHiz => ("GRAPHON_SSR_HIZ", Light, Restart, SWITCH, Value::Bool(true), "Иерархический Z для SSR", "Выбирает Hi-Z при маршировании отражённого луча. Отключение меняет shader-вариант."),
     SsrVndf => ("GRAPHON_SSR_VNDF", Light, Restart, SWITCH, Value::Bool(true), "Выборка VNDF для SSR", "Использовать распределение видимых микрограней для отражений."),
     SsrIndirect => ("GRAPHON_SSR_INDIRECT", Light, Restart, SWITCH, Value::Bool(true), "GPU DispatchIndirect для SSR", "Запускать BVH fallback по числу GPU-промахов. Отключите для сравнения с прямым dispatch."),

@@ -8,6 +8,7 @@ mod ibl_bake;
 mod post_chain_acceptance;
 mod proxy_bvh;
 mod smaa;
+mod ssr_ray_distance_screen_gpu;
 mod transparency_debug;
 mod ycocg_switch;
 
@@ -520,6 +521,7 @@ mod pt_scene_tests {
             ssr_enabled: true,
             ssr_temporal_enabled: true,
             ssr_roughness_threshold: crate::stage::DEFAULT_SSR_ROUGHNESS_THRESHOLD,
+            ssr_ray_distance: 0.0,
             env_spec_enabled: true,
             planar: Default::default(),
             reflection_planes: Vec::new(),
@@ -1327,6 +1329,47 @@ mod pt_scene_tests {
         assert_eq!(off[idx], 0.0, "temporal выкл → кап истории 0");
         assert_eq!(off[idx + 3], 0.0, "temporal выкл → σ-тест выключен");
         assert_eq!(off[idx + 1], 0.0);
+    }
+
+    #[test]
+    fn ssr_distance_uses_validated_frame_value_and_invalidates_only_reflection_history() {
+        let mut s = snap_with_cube(Mat4::IDENTITY);
+        let key = |s: &RenderSnapshot| super::super::ssr_acc_scene_key(s, true, (96, 64));
+        let baseline = key(&s);
+        for (raw, expected) in [
+            (0.0, 0.0),
+            (-1.0, 0.0),
+            (f32::NAN, 0.0),
+            (1.25, 1.25),
+            (10001.0, 10000.0),
+        ] {
+            s.ssr_ray_distance = raw;
+            let u = super::super::build_frame_uniform(
+                &s,
+                &[],
+                0,
+                1.0,
+                &s.camera.view_proj,
+                &s.camera.inv_view_proj,
+                &s.camera.view_proj,
+                1.0,
+                (96, 64),
+                (96, 64),
+                true,
+                false,
+                0,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+            );
+            assert_eq!(u[4 * 16 + 3], expected, "frame trace distance: {raw}");
+            assert_eq!(key(&s) == baseline, expected == 0.0);
+        }
     }
 
     /// output.z — порог SSR/BVH-трассировки; существующий резерв uniform

@@ -1117,7 +1117,7 @@ fn ssr_fallback_preserves_roughness_lobe() {
         fallback.contains("let r_base = reflect(-v, n);")
             && fallback.contains("r = select(r_base, r_sample, valid_dir);")
             && fallback.contains(
-                "if (trace_enabled && (!SSR_VNDF || valid_dir)) {\n        let hit = hit_proxies"
+                "let walk = trace_enabled && (!SSR_VNDF || valid_dir) && ray_limit > 0.0;"
             ),
         "fallback: идеальный луч допустим только для префильтрованного неба при невалидном сэмпле"
     );
@@ -1153,7 +1153,7 @@ fn ssr_roughness_threshold_gates_primary_and_fallback() {
     for marker in [
         "let trace_enabled = ssr_receiver_enabled(g2) && rough <= frame.output.z;",
         "r = select(r_base, r_sample, valid_dir);",
-        "if (trace_enabled && (!SSR_VNDF || valid_dir)) {\n        let hit = hit_proxies",
+        "let walk = trace_enabled && (!SSR_VNDF || valid_dir) && ray_limit > 0.0;",
         "environment_miss(world, r_base, rough, pcode)",
     ] {
         assert!(fallback.contains(marker), "fallback: нет `{marker}`");

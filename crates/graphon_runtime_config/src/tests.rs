@@ -287,3 +287,35 @@ fn planar_capture_settings_are_hot_validated_and_persisted() {
     assert_eq!(launch.current(budget).source, Source::Environment);
     assert_eq!(launch.current(dirty).value, Value::Bool(false));
 }
+
+#[test]
+fn ssr_ray_distance_is_hot_validated_and_persisted() {
+    let env = "GRAPHON_SSR_RAY_DISTANCE";
+    let key = Key::ALL.iter().copied().find(|k| k.spec().env == env)
+        .expect("SSR geometric ray range must be a configurable setting");
+    let mut prefs = Overrides::default();
+    let running = state(&prefs, &[]);
+    assert_eq!(key.spec().category, Category::Light);
+    assert_eq!(key.spec().apply, Apply::Hot);
+    assert_eq!(running.current(key).value, Value::Float(0.0));
+
+    prefs.set(key, Value::Float(7.5)).unwrap();
+    assert!(running.apply_live(key, &prefs));
+    assert_eq!(running.current(key).value, Value::Float(7.5));
+    let yaml = serde_yaml_ng::to_string(&prefs).unwrap();
+    let reloaded = serde_yaml_ng::from_str(&yaml).unwrap();
+    assert_eq!(state(&reloaded, &[]).current(key).value, Value::Float(7.5));
+    let locked = state(&reloaded, &[(env, "4.25")]);
+    assert_eq!(locked.current(key).source, Source::Environment);
+    assert!(!locked.apply_live(key, &prefs));
+    assert_eq!(locked.current(key).value, Value::Float(4.25));
+    assert!(state(&reloaded, &[(env, "NaN")]).invalid_environment(key));
+
+    assert!(prefs.set(key, Value::Float(f32::INFINITY)).is_err());
+    prefs.set(key, Value::Float(30000.0)).unwrap();
+    assert_eq!(prefs.get(key), Some(Value::Float(10000.0)));
+    prefs.set(key, Value::Float(-1.0)).unwrap();
+    assert!(prefs.get(key).is_none());
+    assert!(running.apply_live(key, &prefs));
+    assert_eq!(running.current(key).value, Value::Float(0.0));
+}

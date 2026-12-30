@@ -115,6 +115,162 @@ fn sample_ggx_vndf(n: vec3f, v: vec3f, alpha: f32, xi: vec2f) -> vec3f {
     return normalize(t * hl.x + b * hl.y + n * hl.z);
 }
 
+// Keep the legacy projection for unrestricted traces. For a finite-radius
+// orthographic ray, the projected XY is independent of view depth.
+fn ssr_project(p: vec3f, bounded: bool) -> vec2f {
+    if (bounded && frame.gi_accum.w > 0.5) {
+        return vec2f(0.5) + p.xy * vec2f(0.5 / (frame.fog.z * frame.misc.z), -0.5 / frame.fog.z);
+    }
+    return project_to_uv(p);
+}
+
+// Shared by the fullscreen pass and the numeric GPU depth-plane oracle.
+fn ssr_screen_hit(p_view: vec3f, r_dir: vec3f, rough: f32, dims: vec2u) -> vec2f {
+    let band_gain = 1.0 + rough * 2.0;
+    let range_m = frame.camera_pos.w;
+    let bounded = range_m > 0.0;
+    var hit_uv = vec2f(-1.0);
+    var march = p_view;
+    // Границы бинарного рефайна (view-пространство): lo — над поверхностью,
+    // hi — под ней; каждый мapч их выставляет.
+    var lo = p_view;
+    var hi = p_view;
+    // Hi-Z только для перспективы: обход параметризован дистанцией L(t)
+    // вдоль луча (деление на s = −r_dir.z); орто-лучам s не гарантирован
+    // (r_dir.z ≥ 0 возможен) — там прежний квадратичный мapч.
+    let use_hiz = SSR_HIZ && frame.gi_accum.w < 0.5;
+
+    if (use_hiz) {
+        // L = −view_z — линейная дистанция вдоль луча: L(t) = L0 + s·t.
+        let L0 = -p_view.z;
+        let s = -r_dir.z; // > 0.05 — гейт направления выше
+        let max_mip = textureNumLevels(depth_pyramid) - 1u;
+        // Старт — грубый, но не крошечный мип (HDRP стартует с mip 3–4):
+        // с самого грубого луч рядом с геометрией сразу уходит в цепь
+        // спусков и не прыгает.
+        var mip = min(max_mip, 4u);
+        // Последняя «чистая» дистанция (луч вышел из ячеек над полами) —
+        // нижняя граница рефайна.
+        var t_clear = 0.0;
+        let end_t = select(64.0, min(range_m, 64.0), bounded);
+        var t = min(0.04, end_t); // старт = прежний первый шаг (i=1)
+        for (var iter = 0; iter < 64; iter++) {
+            let pos = p_view + r_dir * t;
+            let uv = project_to_uv(pos);
+            if (uv.x < 0.0 || uv.x >= 1.0 || uv.y < 0.0 || uv.y >= 1.0 || t > end_t) {
+                break; // за кромкой экрана / исчерпан бюджет дистанции
+            }
+            let cell_size = f32(1u << mip);
+            let cf = uv * vec2f(dims);
+            let cl = vec2i(floor(cf / cell_size));
+            let bounds = textureLoad(depth_pyramid, cl, i32(mip)).rg;
+            let L = L0 + s * t;
+            let gs = r_dir.xy * L - pos.xy * s;
+            let bx = (f32(cl.x) + select(0.0, 1.0, gs.x > 0.0)) * cell_size / f32(dims.x);
+            let by = (f32(cl.y) + select(0.0, 1.0, gs.y < 0.0)) * cell_size / f32(dims.y);
+            let ndc_bx = (bx * 2.0 - 1.0) * frame.fog.z * frame.misc.z;
+            let ndc_by = (1.0 - by * 2.0) * frame.fog.z;
+            var t_exit = end_t;
+            let dnx = r_dir.x - ndc_bx * s;
+            if (abs(dnx) > 1e-6) {
+                let tx = (ndc_bx * L0 - p_view.x) / dnx;
+                if (tx > t) { t_exit = min(t_exit, tx); }
+            }
+            let dny = r_dir.y - ndc_by * s;
+            if (abs(dny) > 1e-6) {
+                let ty = (ndc_by * L0 - p_view.y) / dny;
+                if (ty > t) { t_exit = min(t_exit, ty); }
+            }
+            let L_min = linear_depth(bounds.x);
+            let L_max = linear_depth(bounds.y);
+            let band = (0.5 + 0.05 * t_exit) * band_gain;
+            if (bounds.x <= bounds.y && L0 + s * t_exit >= L_min && L <= L_max + band) {
+                if (mip > 0u) {
+                    mip -= 1u;
+                    continue;
+                }
+                let t_floor = (L_min - L0) / s;
+                if (max(L - L_min, 0.0) < (0.5 + 0.05 * t) * band_gain) {
+                    hit_uv = uv;
+                    lo = p_view + r_dir * t_clear;
+                    hi = p_view + r_dir * max(t, clamp(t_floor, t_clear, t_exit));
+                    march = hi;
+                    break;
+                }
+            }
+            t_clear = t_exit;
+            t = t_exit + max(t_exit * 1e-4, 1e-5);
+            mip = min(mip + 1u, max_mip);
+        }
+    } else {
+        // Прежний мapч: квадратичный шаг (GRAPHON_SSR_HIZ=0 / ортокамера).
+        let end_t = select(40.96, min(range_m, 40.96), bounded);
+        var prev_t = 0.0;
+        for (var i = 1; i <= 32; i++) {
+            // Visit the clipped final (possibly fractional) step exactly once,
+            // including when it contains sky and continues to the next iteration.
+            if (prev_t >= end_t) { break; }
+            let t = min(0.04 * f32(i * i), end_t);
+            prev_t = t;
+            let prev = march;
+            march = p_view + r_dir * t;
+            let uv = ssr_project(march, bounded);
+            if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+                break;
+            }
+            let sp = vec2i(uv * vec2f(dims));
+            let sd = textureLoad(g_depth, sp, 0);
+            if (sd >= 1.0) {
+                continue;
+            }
+            let sz = view_pos(uv, sd).z;
+            // Пересечение: луч перешёл через поверхность (знак разности
+            // сменился), не улетев дальше полосы толщины.
+            let band = (0.5 + 0.05 * t) * band_gain;
+            let crossed = (prev.z - sz) * (march.z - sz) < 0.0;
+            let at_endpoint = bounded && t == end_t && prev.z > sz && march.z == sz;
+            if ((crossed || at_endpoint) && abs(march.z - sz) < band) {
+                hit_uv = uv;
+                hi = march;
+                break;
+            }
+        }
+        lo = p_view;
+    }
+
+    // Бинарный рефайн: 5 итераций между последней «чистой» точкой и
+    // касанием поверхности.
+    if (hit_uv.x >= 0.0) {
+        for (var i = 0; i < 5; i++) {
+            let mid = (lo + hi) * 0.5;
+            let uv = ssr_project(mid, bounded);
+            let sp = vec2i(uv * vec2f(dims));
+            let sd = textureLoad(g_depth, sp, 0);
+            var sz = -1e5;
+            if (sd < 1.0) {
+                sz = view_pos(uv, sd).z;
+            }
+            if (mid.z > sz) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        hit_uv = ssr_project((lo + hi) * 0.5, bounded);
+        // Thickness tests reason about the ray interval, not the sampled
+        // surface. A depth discontinuity can move that surface beyond range.
+        if (bounded) {
+            let sd = textureLoad(g_depth, vec2i(hit_uv * vec2f(dims)), 0);
+            let delta = view_pos(hit_uv, sd) - p_view;
+            if (sd >= 1.0 || dot(delta, delta) > range_m * range_m) {
+                hit_uv = vec2f(-1.0);
+            }
+        }
+    }
+
+    return hit_uv;
+}
+
 @fragment
 fn fs_ssr(in: VsOut) -> SsOut {
     var out: SsOut;
@@ -196,128 +352,7 @@ fn fs_ssr(in: VsOut) -> SsOut {
     // === Мапч ===
     // Толщина полосы попадания растёт с дистанцией и с rough (след конуса:
     // грубый луч «промахивается» мимо тонких граней, полоса покрывает).
-    let band_gain = 1.0 + rough * 2.0;
-    var hit_uv = vec2f(-1.0);
-    var march = p_view;
-    // Границы бинарного рефайна (view-пространство): lo — над поверхностью,
-    // hi — под ней; каждый мapч их выставляет.
-    var lo = p_view;
-    var hi = p_view;
-    // Hi-Z только для перспективы: обход параметризован дистанцией L(t)
-    // вдоль луча (деление на s = −r_dir.z); орто-лучам s не гарантирован
-    // (r_dir.z ≥ 0 возможен) — там прежний квадратичный мapч.
-    let use_hiz = SSR_HIZ && frame.gi_accum.w < 0.5;
-
-    if (use_hiz) {
-        // L = −view_z — линейная дистанция вдоль луча: L(t) = L0 + s·t.
-        let L0 = -p_view.z;
-        let s = -r_dir.z; // > 0.05 — гейт направления выше
-        let max_mip = textureNumLevels(depth_pyramid) - 1u;
-        // Старт — грубый, но не крошечный мип (HDRP стартует с mip 3–4):
-        // с самого грубого луч рядом с геометрией сразу уходит в цепь
-        // спусков и не прыгает.
-        var mip = min(max_mip, 4u);
-        // Последняя «чистая» дистанция (луч вышел из ячеек над полами) —
-        // нижняя граница рефайна.
-        var t_clear = 0.0;
-        var t = 0.04; // старт = прежний первый шаг (i=1)
-        for (var iter = 0; iter < 64; iter++) {
-            let pos = p_view + r_dir * t;
-            let uv = project_to_uv(pos);
-            if (uv.x < 0.0 || uv.x >= 1.0 || uv.y < 0.0 || uv.y >= 1.0 || t > 64.0) {
-                break; // за кромкой экрана / исчерпан бюджет дистанции
-            }
-            let cell_size = f32(1u << mip);
-            let cf = uv * vec2f(dims);
-            let cl = vec2i(floor(cf / cell_size));
-            let bounds = textureLoad(depth_pyramid, cl, i32(mip)).rg;
-            let L = L0 + s * t;
-            let gs = r_dir.xy * L - pos.xy * s;
-            let bx = (f32(cl.x) + select(0.0, 1.0, gs.x > 0.0)) * cell_size / f32(dims.x);
-            let by = (f32(cl.y) + select(0.0, 1.0, gs.y < 0.0)) * cell_size / f32(dims.y);
-            let ndc_bx = (bx * 2.0 - 1.0) * frame.fog.z * frame.misc.z;
-            let ndc_by = (1.0 - by * 2.0) * frame.fog.z;
-            var t_exit = 64.0;
-            let dnx = r_dir.x - ndc_bx * s;
-            if (abs(dnx) > 1e-6) {
-                let tx = (ndc_bx * L0 - p_view.x) / dnx;
-                if (tx > t) { t_exit = min(t_exit, tx); }
-            }
-            let dny = r_dir.y - ndc_by * s;
-            if (abs(dny) > 1e-6) {
-                let ty = (ndc_by * L0 - p_view.y) / dny;
-                if (ty > t) { t_exit = min(t_exit, ty); }
-            }
-            let L_min = linear_depth(bounds.x);
-            let L_max = linear_depth(bounds.y);
-            let band = (0.5 + 0.05 * t_exit) * band_gain;
-            if (bounds.x <= bounds.y && L0 + s * t_exit >= L_min && L <= L_max + band) {
-                if (mip > 0u) {
-                    mip -= 1u;
-                    continue;
-                }
-                let t_floor = (L_min - L0) / s;
-                if (max(L - L_min, 0.0) < (0.5 + 0.05 * t) * band_gain) {
-                    hit_uv = uv;
-                    lo = p_view + r_dir * t_clear;
-                    hi = p_view + r_dir * max(t, clamp(t_floor, t_clear, t_exit));
-                    march = hi;
-                    break;
-                }
-            }
-            t_clear = t_exit;
-            t = t_exit + max(t_exit * 1e-4, 1e-5);
-            mip = min(mip + 1u, max_mip);
-        }
-    } else {
-        // Прежний мapч: квадратичный шаг (GRAPHON_SSR_HIZ=0 / ортокамера).
-        for (var i = 1; i <= 32; i++) {
-            let t = 0.04 * f32(i * i);
-            let prev = march;
-            march = p_view + r_dir * t;
-            let uv = project_to_uv(march);
-            if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-                break;
-            }
-            let sp = vec2i(uv * vec2f(dims));
-            let sd = textureLoad(g_depth, sp, 0);
-            if (sd >= 1.0) {
-                continue;
-            }
-            let sz = view_pos(uv, sd).z;
-            // Пересечение: луч перешёл через поверхность (знак разности
-            // сменился), не улетев дальше полосы толщины.
-            let band = (0.5 + 0.05 * t) * band_gain;
-            if ((prev.z - sz) * (march.z - sz) < 0.0 && abs(march.z - sz) < band) {
-                hit_uv = uv;
-                hi = march;
-                break;
-            }
-        }
-        lo = p_view;
-    }
-
-    // Бинарный рефайн: 5 итераций между последней «чистой» точкой и
-    // касанием поверхности.
-    if (hit_uv.x >= 0.0) {
-        for (var i = 0; i < 5; i++) {
-            let mid = (lo + hi) * 0.5;
-            let uv = project_to_uv(mid);
-            let sp = vec2i(uv * vec2f(dims));
-            let sd = textureLoad(g_depth, sp, 0);
-            var sz = -1e5;
-            if (sd < 1.0) {
-                sz = view_pos(uv, sd).z;
-            }
-            if (mid.z > sz) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        hit_uv = project_to_uv((lo + hi) * 0.5);
-    }
-
+    let hit_uv = ssr_screen_hit(p_view, r_dir, rough, dims);
     var reflection = vec3f(0.0);
     out.miss = 1.0; // марч не нашёл попадание — фолбэк разберётся
     if (hit_uv.x >= 0.0) {

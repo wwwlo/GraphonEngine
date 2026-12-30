@@ -782,7 +782,14 @@ fn panel_ui(
         .max_height(ui.available_height().min(170.0))
         .show(ui, |ui| {
             match panel.selected {
-                Some(NodeRef::Pass(i)) => pass_details(ui, world, topo, i, panel.report.as_ref()),
+                Some(NodeRef::Pass(i)) => pass_details(
+                    ui,
+                    world,
+                    topo,
+                    i,
+                    panel.report.as_ref(),
+                    &mut session.runtime_settings.overrides,
+                ),
                 Some(NodeRef::Res(i)) => {
                     let ctx = ui.ctx().clone();
                     res_details(ui, world, topo, i, panel, rt_preview, &ctx);
@@ -947,6 +954,7 @@ fn pass_details(
     topo: &Topology,
     pass: usize,
     report: Option<&FrameReport>,
+    runtime_prefs: &mut graphon_runtime_config::Overrides,
 ) {
     let node = &topo.passes[pass];
     ui.horizontal(|ui| {
@@ -982,6 +990,39 @@ fn pass_details(
         }
     }
     pass_toggles(ui, world, node.name);
+    if node.name == "ssr" {
+        ssr_ray_distance_control(ui, runtime_prefs);
+    }
+}
+
+/// Compact view of the same hot setting as Settings → Advanced, not scene state.
+fn ssr_ray_distance_control(ui: &mut egui::Ui, prefs: &mut graphon_runtime_config::Overrides) {
+    use graphon_runtime_config::{Key, Kind, Source, Value};
+
+    let key = Key::SsrRayDistance;
+    let spec = key.spec();
+    let effective = key.current();
+    let (Value::Float(mut metres), Kind::Float { min, max }) = (effective.value, spec.kind) else {
+        return;
+    };
+    ui.label(spec.label).on_hover_text(spec.explanation);
+    let response = ui.add_enabled(
+        effective.source != Source::Environment,
+        egui::DragValue::new(&mut metres)
+            .range(min..=max)
+            .speed(0.25)
+            .suffix(" м"),
+    );
+    if response
+        .on_disabled_hover_text("Значение задано GRAPHON_SSR_RAY_DISTANCE при запуске.")
+        .on_hover_text(spec.explanation)
+        .changed()
+        && prefs.set(key, Value::Float(metres)).is_ok()
+    {
+        if let Some(config) = graphon_runtime_config::editor_runtime() {
+            config.apply_live(key, prefs);
+        }
+    }
 }
 
 /// Тогглы пассов на уже существующих флагах `World` (без новых настроек
@@ -1596,6 +1637,44 @@ mod tests {
                 "слайдер порога SSR пропал из floating {size:?}: {:?}",
                 texts_of(&full.shapes)
             );
+        }
+    }
+
+    #[test]
+    fn ssr_distance_visible_in_pass_details_narrow_dock_and_floating() {
+        let topo = topology();
+        let pass = topo.passes.iter().position(|node| node.name == "ssr").unwrap();
+        let mut world = World::new();
+        let mut prefs = graphon_runtime_config::Overrides::default();
+        for floating in [false, true] {
+            let ctx = egui::Context::default();
+            let mut shown = false;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0))),
+                    ..Default::default()
+                };
+                let mut full = ctx.run_ui(input, |ui| {
+                    let content = |ui: &mut egui::Ui| {
+                        pass_details(ui, &mut world, topo, pass, None, &mut prefs);
+                    };
+                    if floating {
+                        egui::Window::new("SSR").default_size([330.0, 420.0]).show(ui.ctx(), content);
+                    } else {
+                        egui::Panel::right("SSR").exact_size(315.0).show(ui, content);
+                    }
+                });
+                full.textures_delta.clear();
+                shown = full.shapes.iter().any(|shape| match &shape.shape {
+                    egui::Shape::Text(t) => {
+                        t.galley.job.text.contains("Дальность луча SSR")
+                            && Rect::from_min_size(t.pos, t.galley.size())
+                                .intersect(shape.clip_rect).is_positive()
+                    }
+                    _ => false,
+                });
+            }
+            assert!(shown, "SSR distance control clipped (floating={floating})");
         }
     }
 

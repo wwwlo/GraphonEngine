@@ -249,11 +249,16 @@ fn trace_miss(i: u32, dims: vec2u) {
     // miss uses prefiltered radiance along the unjittered reflection vector.
     var reflection = vec3f(0.0);
     var geometric_hit = false;
-    if (trace_enabled && (!SSR_VNDF || valid_dir) && rt_enabled()) {
+    // Distance is measured from the reflecting surface, not the offset
+    // origin: charge the bias conservatively (triangle inequality).
+    let range_m = frame.camera_pos.w;
+    let ray_limit = select(1e30, max(range_m - 0.02, 0.0), range_m > 0.0);
+    let walk = trace_enabled && (!SSR_VNDF || valid_dir) && ray_limit > 0.0;
+    if (walk && rt_enabled()) {
         let origin = world + n * 0.02;
         let projection = frame.view_proj * frame.inv_view;
         let spread = 1.0 / max(1.0,abs(projection[1].y)*frame.viewport.y);
-        var ray = rt_ray(origin,r,1e30,RT_GEOMETRY_MASK);
+        var ray = rt_ray(origin,r,ray_limit,RT_GEOMETRY_MASK);
         ray.cone_width = abs((frame.view*vec4f(world,1.0)).z)*spread;
         ray.cone_spread = spread;
         let triangle = trace_surface(ray);
@@ -263,8 +268,8 @@ fn trace_miss(i: u32, dims: vec2u) {
             // to the camera. Shade the actual hit, never an unrelated pixel.
             reflection = rt_direct_light(triangle,origin+r*triangle.t);
         }
-    } else if (trace_enabled && (!SSR_VNDF || valid_dir)) {
-        let hit = hit_proxies(world + n * 0.02, r);
+    } else if (walk) {
+        let hit = hit_proxies_bounded(world + n * 0.02, r, ray_limit);
         if (hit.t > 0.0) {
             geometric_hit = true;
             // Точка попадания — от СМЕЩЁННОГО начала луча (n·0.02 против acne).

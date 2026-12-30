@@ -131,6 +131,7 @@
 | `GRAPHON_DITHER_DENSE_REFERENCE` | bool (0/1) | выкл. | перезапуск | render/dither_spatial.rs | Принудительный плотный путь для сравнения со sparse; может стоить дороже. |
 | `GRAPHON_DITHER_NATIVE_SPARSE` | bool (0/1) | выкл. | перезапуск | render/dither_spatial.rs | Запрос экспериментального native sparse-пути при поддержке GPU. |
 | `GRAPHON_SSS` | bool (0/1) | вкл. | перезапуск | render/sss.rs | Разрешает стадии SSS для подходящих материалов. |
+| `GRAPHON_SSR_RAY_DISTANCE` | метры (0…10 000) | 0 | сразу | app/world/extract; render/SSR | Дальность от отражающей поверхности для экранного луча и BVH. 0 сохраняет прежнее поведение (Hi-Z до 64 м, квадратичный поиск до 40,96 м; BVH без пользовательского ограничения). При положительном значении экранный поиск не выходит за прежний горизонт. При промахе остаются пробы/IBL. Доступно также в **Конвейер → SSR → Дальность луча SSR, м**. Planar Reflection не затрагивается. |
 | `GRAPHON_SSR_HIZ` | bool (0/1) | вкл. | перезапуск | render/frame_init.rs | Выбирает Hi-Z при маршировании отражённого луча. Отключение меняет shader-вариант. |
 | `GRAPHON_SSR_VNDF` | bool (0/1) | вкл. | перезапуск | render/frame_init.rs | Использовать распределение видимых микрограней для отражений. |
 | `GRAPHON_SSR_INDIRECT` | bool (0/1) | вкл. | перезапуск | render/frame_init.rs | BVH fallback SSR запускается по числу GPU-промахов. 0 возвращает прямой dispatch. |

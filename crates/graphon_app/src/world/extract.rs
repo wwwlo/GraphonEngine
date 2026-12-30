@@ -1519,6 +1519,7 @@ impl World {
             ssr_enabled: self.ssr_enabled,
             ssr_temporal_enabled: self.ssr_temporal_enabled,
             ssr_roughness_threshold: self.ssr_roughness_threshold,
+            ssr_ray_distance: RuntimeKey::SsrRayDistance.number().expect("SSR ray distance"),
             // Ноды иерархии, видимые + по важности (Unity Importance;
             // при переполнении бюджета MAX_REFLECTION_PROBES рендер режет
             // хвост). Список посчитан выше — его же читает резолв якорей.

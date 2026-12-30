@@ -854,7 +854,19 @@ pub(crate) fn build_frame_uniform(
     mat(&mut u, &cam.view);
     mat(&mut u, &cam.inv_view);
 
-    v4(&mut u, cam.position.x, cam.position.y, cam.position.z, 0.0);
+    // camera_pos.w was zero padding (all camera consumers read xyz). The
+    // main SSR fragment and indirect fallback both read this same frame UBO.
+    v4(
+        &mut u,
+        cam.position.x,
+        cam.position.y,
+        cam.position.z,
+        if mirror.is_none() {
+            snapshot.ssr_trace_distance()
+        } else {
+            0.0
+        },
+    );
     // params: time, debug_view, exposure, num_point_lights
     v4(
         &mut u,

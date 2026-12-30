@@ -15,7 +15,7 @@ struct Frame {
     inv_view_proj: mat4x4f,
     view: mat4x4f,
     inv_view: mat4x4f,
-    camera_pos: vec4f,  // xyz = позиция камеры
+    camera_pos: vec4f,  // xyz = eye; w = SSR ray limit in metres (0 = legacy)
     params: vec4f,      // time, debug_view, exposure, num_point_lights
     misc: vec4f,        // near, far, aspect, shadow_debug
     sun_dir: vec4f,     // xyz = к солнцу (to-light), w = интенсивность

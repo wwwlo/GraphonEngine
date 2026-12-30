@@ -453,8 +453,8 @@ mod tests {
     }
 
     #[test]
-    fn planar_runtime_settings_visible_narrow_and_hot() {
-        for key in [Key::PlanarCaptureBudget, Key::PlanarDirtyReuse, Key::PlanarGpuCull] {
+    fn reflection_runtime_settings_visible_narrow_and_hot() {
+        for key in [Key::SsrRayDistance, Key::PlanarCaptureBudget, Key::PlanarDirtyReuse, Key::PlanarGpuCull] {
             for floating in [false, true] {
                 let ctx = egui::Context::default();
                 let mut state = State::default();
@@ -469,7 +469,7 @@ mod tests {
                     let mut full = ctx.run_ui(input, |ui| {
                         let draw = |ui: &mut egui::Ui| settings(ui, &mut state, Some(&config), |k| k.spec().default.clone());
                         if floating {
-                            egui::Window::new("Planar settings").default_size([330.0, 630.0]).show(ui.ctx(), draw);
+                            egui::Window::new("Reflection settings").default_size([330.0, 630.0]).show(ui.ctx(), draw);
                         } else {
                             egui::Panel::right("engine settings").exact_size(315.0).show(ui, draw);
                         }

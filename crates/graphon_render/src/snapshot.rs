@@ -2133,6 +2133,8 @@ pub struct RenderSnapshot {
     /// только префильтрованное окружение и reflection-пробы; 1.0 не
     /// отключает даже максимально шероховатые материалы.
     pub ssr_roughness_threshold: f32,
+    /// Maximum SSR geometric ray length in world metres. Zero preserves legacy horizons.
+    pub ssr_ray_distance: f32,
     /// Reflection-пробы кадра (план «аналог HDRP», Этап 4): список
     /// активных проб (рендер режет сверхку до MAX_REFLECTION_PROBES,
     /// слот cube-array = индекс). Вклад — остаток веса после SSR в
@@ -2318,6 +2320,15 @@ pub struct RenderSnapshot {
 }
 
 impl RenderSnapshot {
+    /// Canonical frame value shared by screen/geometry traversal and history invalidation.
+    pub(crate) fn ssr_trace_distance(&self) -> f32 {
+        if self.ssr_ray_distance.is_finite() && self.ssr_ray_distance > 0.0 {
+            self.ssr_ray_distance.min(10_000.0)
+        } else {
+            0.0
+        }
+    }
+
     pub fn planar_slots(&self) -> PlanarSlotMap {
         PlanarSlotMap::resolve(self.planar, &self.reflection_planes)
     }

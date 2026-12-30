@@ -45,6 +45,7 @@ pub(crate) fn ssr_acc_scene_key(
     mix(&mut h, snapshot.debug_view.scene_view().mode() as u64);
     mix(&mut h, snapshot.scene_version);
     mix(&mut h, snapshot.ssr_enabled as u64);
+    mix(&mut h, u64::from(snapshot.ssr_trace_distance().to_bits()));
     mix(&mut h, snapshot.ray_backend.uses_triangles() as u64);
     mix(&mut h, temporal as u64);
     mix(&mut h, internal_size.0 as u64);

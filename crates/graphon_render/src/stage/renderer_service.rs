@@ -190,6 +190,7 @@ pub struct Renderer {
     /// Camera-to-world orientation, separate from the existing culling/lighting heuristics.
     pub(crate) previous_motion_basis: Option<glam::Mat3>,
     pub(crate) prev_pre_taa_signature: u64,
+    prev_ssr_trace_distance: f32,
     /// Позиция камеры прошлого кадра: окклюзионный тест считает глубину
     /// передней точки сферы (самоокклюзия иначе неизбежна на близких
     /// дистанциях — см. cull.wgsl).
@@ -679,6 +680,7 @@ impl Renderer {
             previous_jitter_ndc: [0.0; 2],
             previous_motion_basis: None,
             prev_pre_taa_signature: 0,
+            prev_ssr_trace_distance: 0.0,
             prev_camera_pos: None,
             prev_cam_near: None,
             prev_cam_far: None,
@@ -1741,6 +1743,7 @@ impl Renderer {
             ssr_enabled: false,
             ssr_temporal_enabled: false,
             ssr_roughness_threshold: crate::stage::DEFAULT_SSR_ROUGHNESS_THRESHOLD,
+            ssr_ray_distance: 0.0,
             env_spec_enabled: false,
             planar: Default::default(),
             reflection_planes: Vec::new(),
@@ -2362,7 +2365,17 @@ impl Renderer {
             &self.stages,
             &plan.skips,
         );
-        let reset_post_history = pre_taa_signature != self.prev_pre_taa_signature;
+        // The post chain accumulates reflected radiance as well as SSR's own history.
+        // Ignore edits while the SSR pass is disabled/skipped.
+        let ssr_distance = snapshot.ssr_trace_distance();
+        let range_edit = self.prev_ssr_trace_distance != ssr_distance
+            && snapshot.ssr_enabled
+            && self
+                .stages
+                .iter()
+                .zip(&plan.skips)
+                .any(|(s, skip)| s.name == "ssr" && skip.is_none());
+        let reset_post_history = pre_taa_signature != self.prev_pre_taa_signature || range_edit;
         let dither_active = snapshot.shadows.dithering.strict_camera()
             && self
                 .stages
@@ -2748,6 +2761,7 @@ impl Renderer {
         self.previous_jitter_ndc = self.current_jitter_ndc;
         self.previous_motion_basis = Some(glam::Mat3::from_mat4(snapshot.camera.inv_view));
         self.prev_pre_taa_signature = pre_taa_signature;
+        self.prev_ssr_trace_distance = ssr_distance;
         self.prev_camera_pos = Some(snapshot.camera.position);
         self.prev_cam_near = Some(snapshot.camera.near);
         self.prev_cam_far = Some(snapshot.camera.far);

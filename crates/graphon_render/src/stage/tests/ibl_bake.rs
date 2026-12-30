@@ -1549,3 +1549,6 @@ fn time_of_day_override_below_horizon_skips_shadow_march() {
 mod planar_publication_gpu;
 #[path = "planar_capture_p0.rs"]
 mod planar_capture_p0;
+
+#[path = "ssr_distance_geometry_gpu.rs"]
+mod ssr_distance_geometry_gpu;
