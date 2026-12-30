@@ -156,6 +156,11 @@ fn witnesses(h: &mut Harness, s: &RenderSnapshot, target: &str) -> [[f32; 3]; 2]
         let cb = h.record(s);
         h.q.submit(cb);
     }
+    read_witnesses(h, target)
+}
+
+// P2 needs to observe a single specified frame without encoding another.
+fn read_witnesses(h: &Harness, target: &str) -> [[f32; 3]; 2] {
     let (t, fmt, size) = h.r.readback_source(target).unwrap();
     assert_eq!(fmt, wgpu::TextureFormat::Rgba16Float);
     let bytes = gpu_read(&h.d, &h.q, &t, fmt, size);
@@ -218,7 +223,7 @@ fn planar_p1_two_planes_one_shader_binding_and_lifetime_gpu() {
     check(&mut h, &s, "scene reorder, stable ids", [0, 1]);
     s.reflection_planes[0].capture.scale = 0.5;
     check(&mut h, &s, "resize B only", [0, 1]);
-    let active = h.r.resources.planar_frame_sizes;
+    let active = h.r.resources.planar_resident_sizes;
     assert_eq!(active[1], Some((96, 64)), "A retained full resolution");
     assert_eq!(
         active[2],
@@ -338,6 +343,8 @@ fn planar_p1_each_mirror_controls_its_own_mini_csm_gpu() {
         sun_size: 0.,
     });
     for (a, b) in [(true, false), (false, true), (true, true), (false, false)] {
+        // Compare identical cold captures; a clean cached plane intentionally has no shadow pass.
+        s.scene_serial += 1;
         s.reflection_planes[0].capture.shadows = a;
         s.reflection_planes[1].capture.shadows = b;
         let cb = h.record(&s);
@@ -356,4 +363,8 @@ fn planar_p1_each_mirror_controls_its_own_mini_csm_gpu() {
         assert_eq!(cascades, 2 * (usize::from(a) + usize::from(b)));
         println!("mini-CSM A={a} B={b}: per-plane counts {counts:?}; actual cascades={cascades}");
     }
+}
+
+mod p2_acceptance {
+    include!("planar_p2_acceptance.rs");
 }

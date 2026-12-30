@@ -44,6 +44,7 @@ pub struct FrameSample {
     upload_bytes: [u64; 2],
     pub cloth: graphon_render::render_graph::ClothProfile,
     pub queue_observation: Option<graphon_render::render_graph::GpuQueueObservation>,
+    pub planar: Option<graphon_render::render_graph::PlanarFrameStats>,
     pub simulation_dt_ms: f32,
     pub render_present_interval_ms: Option<f32>,
     /// Номер кадра рендер-потока (из отчёта).
@@ -103,6 +104,7 @@ impl FrameSample {
             upload_bytes: [report.upload_belt_bytes, report.upload_direct_bytes],
             cloth: report.cloth,
             queue_observation: report.queue_observation,
+            planar: report.planar,
             simulation_dt_ms: dt_ms,
             render_present_interval_ms: report.render_present_interval_ms,
             frame_index: report.frame_index,
@@ -1713,6 +1715,27 @@ const VULKAN_ACQUIRE_COLUMNS: [&str; 3] = [
     "acquire_win32_fence_wait_ms",
 ];
 
+const PLANAR_COLUMNS: [&str; 12] = [
+    "planar_scheduled", "planar_resident", "planar_reused_clean", "planar_dirty_deferred",
+    "planar_invalid_no_published", "planar_capture_budget", "planar_capture_bytes",
+    "planar_publication_bytes", "planar_atlas_bytes", "planar_buffer_bytes",
+    "planar_dummy_bytes", "planar_total_bytes",
+];
+
+fn append_planar_csv(out: &mut String, stats: Option<graphon_render::render_graph::PlanarFrameStats>) {
+    use std::fmt::Write as _;
+    if let Some(s) = stats {
+        for value in [s.scheduled as u64, s.resident as u64, s.reused_clean as u64,
+            s.dirty_deferred as u64, s.invalid_no_published as u64, s.budget as u64,
+            s.capture_bytes, s.publication_bytes, s.atlas_bytes, s.buffer_bytes,
+            s.dummy_bytes, s.total_bytes()] {
+            let _ = write!(out, ";{value}");
+        }
+    } else {
+        for _ in PLANAR_COLUMNS { out.push(';'); }
+    }
+}
+
 pub fn csv_of(history: &ProfilerHistory) -> String {
     let topo = graphon_render::render_graph::topology();
     let mut out = String::from(
@@ -1746,7 +1769,7 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
     {
         out.push_str(&format!(";encoder_range_{i}_finish_ms"));
     }
-    for &column in VULKAN_ACQUIRE_COLUMNS.iter().chain(ui_layout::COLUMNS) {
+    for &column in VULKAN_ACQUIRE_COLUMNS.iter().chain(ui_layout::COLUMNS).chain(&PLANAR_COLUMNS) {
         out.push(';');
         out.push_str(column);
     }
@@ -2033,6 +2056,7 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             }
         }
         ui_layout::csv(&mut out, s.layout);
+        append_planar_csv(&mut out, s.planar);
         out.push('\n');
     }
     out
@@ -2671,6 +2695,21 @@ mod tests {
     }
 
     #[test]
+    fn planar_csv_preserves_metrics_and_missing_samples() {
+        use graphon_render::render_graph::PlanarFrameStats;
+        let mut row = String::new();
+        append_planar_csv(&mut row, None);
+        assert_eq!(row, ";".repeat(PLANAR_COLUMNS.len()));
+        row.clear();
+        append_planar_csv(&mut row, Some(PlanarFrameStats {
+            scheduled: 1, resident: 3, reused_clean: 1, dirty_deferred: 1,
+            invalid_no_published: 0, budget: 1, capture_bytes: 20,
+            publication_bytes: 30, atlas_bytes: 40, buffer_bytes: 50, dummy_bytes: 4,
+        }));
+        assert_eq!(row, ";1;3;1;1;0;1;20;30;40;50;4;144");
+    }
+
+    #[test]
     fn csv_export_format() {
         let mut h = ProfilerHistory::new(4);
         h.set_capacity(4);
@@ -2725,7 +2764,7 @@ mod tests {
                     .encoder_range_finish_ms
                     .len()
                 + VULKAN_ACQUIRE_COLUMNS.len()
-                + ui_layout::COLUMNS.len(),
+                + ui_layout::COLUMNS.len() + PLANAR_COLUMNS.len(),
             "колонки CPU и GPU на каждую стадию"
         );
         for (i, pass) in topo.passes.iter().enumerate() {
@@ -2758,14 +2797,16 @@ mod tests {
             &header[encode_start..encode_start + ENCODER_DETAIL_COLUMNS.len()],
             &ENCODER_DETAIL_COLUMNS
         );
-        let layout_start = header.len() - ui_layout::COLUMNS.len();
+        let planar_start = header.len() - PLANAR_COLUMNS.len();
+        let layout_start = planar_start - ui_layout::COLUMNS.len();
         let acquire_start = layout_start - VULKAN_ACQUIRE_COLUMNS.len();
         assert_eq!(header[acquire_start - 1], "encoder_range_7_finish_ms");
         assert_eq!(
             &header[acquire_start..layout_start],
             &VULKAN_ACQUIRE_COLUMNS
         );
-        assert_eq!(&header[layout_start..], ui_layout::COLUMNS);
+        assert_eq!(&header[layout_start..planar_start], ui_layout::COLUMNS);
+        assert_eq!(&header[planar_start..], &PLANAR_COLUMNS);
         assert!(first[layout_start..].iter().all(|cell| cell.is_empty()));
         let field = |name| first[header.iter().position(|&n| n == name).unwrap()];
         assert_eq!(field("encode_ranges"), "2");

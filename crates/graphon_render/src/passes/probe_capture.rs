@@ -66,7 +66,7 @@ pub fn run(ctx: &mut FrameContext) {
             // Non-sectioned PBR lives in viewport-culled GPU regions rather
             // than graph_draws. The capture list is camera-independent.
             if let Some(base) = &ctx.resources.probe_base {
-                base.draw(&mut pass, ctx.resources, ctx.snapshot, false);
+                base.draw(&mut pass, ctx.resources, ctx.snapshot, None);
             }
             // Те же CPU-бакеты, что main-кадр рисует в gbuffer и forward_lit
             // (спайк-решение planar: без перекулла — лишний овердроу принят).

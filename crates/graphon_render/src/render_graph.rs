@@ -2301,12 +2301,35 @@ pub struct GpuQueueObservation {
     pub saturated: bool,
 }
 
+/// Per-frame CPU scheduling and live nominal planar resource bytes (not driver residency).
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlanarFrameStats {
+    pub scheduled: usize,
+    pub resident: usize,
+    pub reused_clean: usize,
+    pub dirty_deferred: usize,
+    pub invalid_no_published: usize,
+    pub budget: usize,
+    pub capture_bytes: u64,
+    pub publication_bytes: u64,
+    pub atlas_bytes: u64,
+    pub buffer_bytes: u64,
+    pub dummy_bytes: u64,
+}
+
+impl PlanarFrameStats {
+    pub fn total_bytes(self) -> u64 {
+        self.capture_bytes + self.publication_bytes + self.atlas_bytes + self.buffer_bytes + self.dummy_bytes
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct FrameReport {
     /// Effective scene order; stage IDs in reports and the resource inventory stay stable.
     pub post_effect_order: crate::snapshot::PostEffectOrder,
     /// A named GPU sample (possibly from an earlier frame); never used to route rendering.
     pub transparency_status: Option<String>,
+    pub planar: Option<PlanarFrameStats>,
     pub profiler_stream_id: u64,
     pub webray_context: Option<crate::profiler_export::WebRayContext>,
     pub resolved_profiler_gpu: Option<crate::profiler_export::ResolvedProfilerGpu>,
@@ -2373,6 +2396,7 @@ impl FrameReport {
         FrameReport {
             post_effect_order: Default::default(),
             transparency_status: None,
+            planar: None,
             profiler_stream_id: 0,
             webray_context: None,
             resolved_profiler_gpu: None,

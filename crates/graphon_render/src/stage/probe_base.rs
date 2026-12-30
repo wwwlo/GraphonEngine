@@ -10,11 +10,11 @@ use std::{ops::Range, sync::Arc};
 use wgpu::{BindGroup, Buffer, BufferDescriptor, BufferUsages, Device};
 
 pub(crate) struct Batches {
-    ids: Buffer,
+    pub(super) ids: Buffer,
     sources: Vec<(u32, usize, bool, Arc<Vec<u32>>)>,
     backing: [Buffer; 3],
     pub group: BindGroup,
-    draws: Vec<(MeshId, usize, bool, Range<u32>)>,
+    pub(super) draws: Vec<(MeshId, usize, bool, Range<u32>)>,
 }
 
 impl Batches {
@@ -26,13 +26,18 @@ impl Batches {
         pass: &mut wgpu::RenderPass<'_>,
         resources: &FrameResources,
         snapshot: &crate::snapshot::RenderSnapshot,
-        only_canonical: bool,
+        mirror_slot: Option<usize>,
     ) {
-        for (mesh, variant, also_grouped, indices) in &self.draws {
-            if only_canonical && *also_grouped {
-                continue;
-            }
-            let cull = crate::resources::stock_pbr_cull(*variant).expect("stock capture bucket");
+        let only_canonical = mirror_slot.is_some();
+        let cull = mirror_slot.and_then(|slot| resources.planar_cull.as_ref()?.slot(slot));
+        for (draw_index, (mesh, variant, _, indices)) in self
+            .draws
+            .iter()
+            .filter(|(_, _, also_grouped, _)| !only_canonical || !also_grouped)
+            .enumerate()
+        {
+            let cull_mode =
+                crate::resources::stock_pbr_cull(*variant).expect("stock capture bucket");
             let reverse = !crate::resources::stock_pbr_mirrored(*variant);
             let gpu = resources.mesh(*mesh);
             let flat = &resources.planar_lit_pipeline;
@@ -52,14 +57,18 @@ impl Batches {
                     (&tess.vertex_buffer, &tess.index_buffer)
                 };
                 let count = (tess.tris * 3 * tess.effective_n2).min(u32::MAX as u64) as u32;
-                pass.set_pipeline(flat.select(cull, reverse));
+                pass.set_pipeline(flat.select(cull_mode, reverse));
                 (vb, ib, Some((0, count)))
             } else {
                 if let Some(skin) = &gpu.skin_buffer {
-                    pass.set_pipeline(resources.planar_lit_skinned_pipeline.select(cull, reverse));
+                    pass.set_pipeline(
+                        resources
+                            .planar_lit_skinned_pipeline
+                            .select(cull_mode, reverse),
+                    );
                     pass.set_vertex_buffer(1, skin.slice(..));
                 } else {
-                    pass.set_pipeline(flat.select(cull, reverse));
+                    pass.set_pipeline(flat.select(cull_mode, reverse));
                 }
                 // A topology-changing deformable replaces BOTH buffers. Its index range
                 // can be larger or smaller than the original asset's baked LOD0 range.
@@ -72,10 +81,18 @@ impl Batches {
             let Some((first, count)) = range else {
                 continue;
             };
-            pass.set_bind_group(2, &self.group, &[0]);
+            if let Some((gpu, slot)) = cull {
+                pass.set_bind_group(2, &gpu.stock, &[slot.offset(draw_index)]);
+            } else {
+                pass.set_bind_group(2, &self.group, &[0]);
+            }
             pass.set_vertex_buffer(0, vertex.slice(..));
             pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(first..first + count, 0, indices.clone());
+            if let Some((_, slot)) = cull {
+                slot.draw(pass, draw_index);
+            } else {
+                pass.draw_indexed(first..first + count, 0, indices.clone());
+            }
         }
     }
 }

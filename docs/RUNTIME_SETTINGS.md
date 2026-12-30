@@ -134,6 +134,9 @@
 | `GRAPHON_SSR_HIZ` | bool (0/1) | вкл. | перезапуск | render/frame_init.rs | Выбирает Hi-Z при маршировании отражённого луча. Отключение меняет shader-вариант. |
 | `GRAPHON_SSR_VNDF` | bool (0/1) | вкл. | перезапуск | render/frame_init.rs | Использовать распределение видимых микрограней для отражений. |
 | `GRAPHON_SSR_INDIRECT` | bool (0/1) | вкл. | перезапуск | render/frame_init.rs | BVH fallback SSR запускается по числу GPU-промахов. 0 возвращает прямой dispatch. |
+| `GRAPHON_PLANAR_CAPTURE_BUDGET` | integer (1–4) | 4 | горячо | render/planar scheduler | Максимум обновляемых зеркальных захватов за кадр. |
+| `GRAPHON_PLANAR_DIRTY_REUSE` | bool (0/1) | вкл. | горячо | render/planar scheduler | Повторное использование только валидных неизменных захватов; 0 для A/B. |
+| `GRAPHON_PLANAR_GPU_CULL` | bool (0/1) | вкл. | горячо | render/planar culling | Независимый GPU culling зеркальной камеры; 0 для консервативного полного обхода. |
 | `GRAPHON_FORWARD_EXACT_DEPTH` | bool (0/1) | выкл. | перезапуск | render/frame_init.rs | Экспериментальный Equal для Forward Lit с подтверждённой глубиной Fill. 0 оставляет LessEqual и не создаёт дополнительный pipeline. |
 | `GRAPHON_FORWARD_FILL_REUSE` | bool (0/1) | выкл. | перезапуск | render/passes/forward_lit.rs | Записывать полный HDR-цвет совместимых непрозрачных Forward Unlit/Custom в Fill, без повторного рисования в Forward Lit. Для PBR, позднего света, SSS и неоднозначного порядка слоёв остаётся обычный путь. |
 | `GRAPHON_OIT_DEFER_HDR_MIPS` | bool (0/1) | вкл. | перезапуск | render/passes/forward_hdr_mips.rs | Пропускает старшие HDR mip-уровни для доказанно экранно-независимого Weighted OIT. Копия mip 0 обязательна. Выключение восстанавливает старое построение обеих цепочек; VRAM не меняется. |

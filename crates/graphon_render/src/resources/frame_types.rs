@@ -748,6 +748,9 @@ pub struct FrameResources {
     pub(crate) frame_two_phase: bool,
     /// Shared by preparation and encoding; never reuse an atlas from an earlier frame.
     pub(crate) frame_planar_shadow_cascades: usize,
+    pub(crate) planar_updates: crate::stage::planar_updates::PlanarUpdateScheduler,
+    pub(crate) planar_resident_sizes: crate::stage::planar_updates::Sizes,
+    pub(crate) planar_frame_params: crate::stage::planar_updates::Params,
     pub(crate) planar_resolved: crate::snapshot::PlanarSlotMap,
     pub(crate) planar_frame_sizes: [Option<(u32,u32)>; crate::snapshot::MAX_PLANAR_CAPTURES],
     pub(crate) planar_slot_upload: [Option<Buffer>; crate::snapshot::MAX_PLANAR_CAPTURES],
@@ -1104,6 +1107,12 @@ pub struct FrameResources {
     /// Array view consumed by receiver shaders; aliases the legacy texture for one plane.
     pub(crate) planar_sample_view: TextureView,
     pub(crate) planar_debug_slot: usize,
+    pub(crate) planar_debug_black: Texture,
+    pub(crate) planar_target_layout: [Option<(u32, u32)>; crate::snapshot::MAX_PLANAR_CAPTURES],
+    /// Dedicated frame + light-cluster buffers exist only for admitted captures.
+    pub(crate) planar_scratch_resident: bool,
+    /// Changes when a published atlas/layer layout is replaced, even if a slot ID is reused.
+    pub(crate) planar_publication_generation: u64,
     pub(crate) planar_white_array: TextureView,
     pub(crate) planar_output_array: Option<Texture>,
     pub(crate) planar_extra_targets: [Option<super::planar_targets::PlaneTarget>; 3],
@@ -1229,6 +1238,7 @@ pub struct FrameResources {
     /// захвата нет). Пишет prepare, читает probe_capture/probe_prefilter.
     pub(crate) probe_capture_slot: i32,
     pub(crate) probe_base: Option<crate::stage::probe_base::Batches>,
+    pub(crate) planar_cull: Option<crate::stage::planar_cull::MirrorCull>,
     /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
     /// (нечётный), 2 = post_a, 3 = post_b. Ресайз/рост массива — пересборка.
     pub(crate) post_groups: [BindGroup; 8],

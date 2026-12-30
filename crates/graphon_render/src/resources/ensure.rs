@@ -425,20 +425,7 @@ impl FrameResources {
         // Planar reflections (Этап 5): зеркальный свет-набор биндит
         // point_atlas (b8) и мини-атлас теней зеркала (b15, Э4) —
         // пересборка вместе со свет-парами.
-        self.planar_fwd_group = Self::build_planar_fwd_group(
-            device,
-            &self.bgl_forward_light,
-            &self.linear_sampler,
-            &self.comparison_sampler,
-            &self.planar_white_view,
-            &self.point_shadow_atlas_view,
-            &self.planar_shadow_atlas_view,
-            &self.probe_meta_buffer,
-            &self.probe_sh_buffer,
-            &self.env_spec_view,
-            &self.brdf_lut_view,
-            "planar fwd light group",
-        );
+        self.rebind_planar_fwd_light(device);
         // Световой набор захвата проб — тот же набор с МАИН-атласом солнца.
         self.probe_fwd_group = Self::build_planar_fwd_group(
             device,
@@ -649,8 +636,8 @@ impl FrameResources {
     /// Тени зеркала (Э4 плана снятия ограничений): sel/list/args под меши
     /// растут с библиотекой — пересоздание буферов и пересборка vp-групп
     /// (биндят sel/list). Зовётся из ensure_cull_capacity той же ёмкостью.
-    fn ensure_planar_shadow_capacity(&mut self, device: &Device, capacity: u64) {
-        if capacity <= self.planar_shadow_mesh_capacity {
+    pub(super) fn set_planar_shadow_capacity(&mut self, device: &Device, capacity: u64) {
+        if capacity == self.planar_shadow_mesh_capacity {
             return;
         }
         log::info!(
@@ -908,7 +895,9 @@ impl FrameResources {
         // атласа) биндят cull-буфер — пересборка вместе с ростом.
         self.rebuild_geometry_sg_group(device);
         // Тени зеркала (Э4): sel/list/args под меши — та же ёмкость.
-        self.ensure_planar_shadow_capacity(device, capacity);
+        if self.planar_shadow_atlas.width() > 1 {
+            self.set_planar_shadow_capacity(device, capacity);
+        }
         self.cull_group = Self::build_cull_group(
             device,
             &self.bgl_cull_compute,

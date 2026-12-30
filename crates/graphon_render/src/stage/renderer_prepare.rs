@@ -1002,11 +1002,13 @@ impl Renderer {
         let slots = self.resources.planar_resolved;
         self.resources.frame_planar_shadow_cascades = 0;
         self.resources.planar_slot_shadows.fill(0);
-        let mut table = [[0f32; 24]; crate::snapshot::MAX_PLANAR_CAPTURES];
+        let mut table = self.resources.planar_updates.published_params();
         self.resources.planar_clear_clusters = false;
         for (slot, plane) in slots.captures.iter().copied().enumerate() {
             let Some(size) = self.resources.planar_frame_sizes[slot] else {
-                self.resources.planar_slot_upload[slot] = None;
+                if self.resources.planar_resident_sizes[slot].is_none() {
+                    self.resources.planar_slot_upload[slot] = None;
+                }
                 continue;
             };
             let Some(plane) = plane else { continue; };
@@ -1140,6 +1142,7 @@ impl Renderer {
             self.resources.planar_clear_clusters = self.resources.planar_clusters_had_lights && num_lights == 0;
             self.resources.planar_clusters_had_lights = num_lights > 0;
         }
+        self.resources.planar_frame_params = table;
         uploads.write_buffer(&self.resources.planar_params_buffer, 0,
             frame_uniform_as_bytes(table.as_flattened()));
         // Reflection-пробы (Этап 4 плана «аналог HDRP»): rolling-слот

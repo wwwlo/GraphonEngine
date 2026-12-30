@@ -453,6 +453,37 @@ mod tests {
     }
 
     #[test]
+    fn planar_runtime_settings_visible_narrow_and_hot() {
+        for key in [Key::PlanarCaptureBudget, Key::PlanarDirtyReuse, Key::PlanarGpuCull] {
+            for floating in [false, true] {
+                let ctx = egui::Context::default();
+                let mut state = State::default();
+                state.search = key.spec().env.into();
+                let config = RuntimeConfig::with_env(&state.overrides, |_| None);
+                let mut found = Vec::new();
+                for _ in 0..3 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0,720.0))),
+                        ..Default::default()
+                    };
+                    let mut full = ctx.run_ui(input, |ui| {
+                        let draw = |ui: &mut egui::Ui| settings(ui, &mut state, Some(&config), |k| k.spec().default.clone());
+                        if floating {
+                            egui::Window::new("Planar settings").default_size([330.0, 630.0]).show(ui.ctx(), draw);
+                        } else {
+                            egui::Panel::right("engine settings").exact_size(315.0).show(ui, draw);
+                        }
+                    });
+                    full.textures_delta.clear();
+                    found = texts(full);
+                }
+                assert!(found.join(" ").contains(key.spec().env), "{key:?} floating={floating}: {found:?}");
+                assert!(!found.join(" ").contains(RESTART), "{key:?} must be hot");
+            }
+        }
+    }
+
+    #[test]
     fn rayon_checkbox_applies_without_restart_in_dock_and_float() {
         for scale in [1.0, 2.0] {
             for floating in [false, true] {

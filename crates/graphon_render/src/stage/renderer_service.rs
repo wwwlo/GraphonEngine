@@ -411,6 +411,11 @@ const PREVIEW_AMBIENT_SKY: f32 = 0.16;
 pub(crate) const PREVIEW_AMBIENT_GROUND: f32 = 0.06;
 
 impl Renderer {
+    /// Override the runtime capture quota for this renderer (including headless QA).
+    pub fn set_planar_capture_budget(&mut self, captures: usize) {
+        self.resources.planar_updates.budget_override = Some(captures.clamp(1, crate::snapshot::MAX_PLANAR_CAPTURES));
+    }
+
     /// A renderer-local budget; never mutates editor/project preferences.
     pub fn set_hybrid_refraction_budget(&mut self, bytes: u64) {
         self.resources.hybrid.set_budget(bytes);
@@ -451,7 +456,7 @@ impl Renderer {
             // Planar reflections (Этап 5): зеркальный кадр воды.
             (
                 "planar_reflect".into(),
-                self.resources.planar_target(self.resources.planar_debug_slot).color.clone(),
+                self.resources.planar_debug_texture().clone(),
             ),
             // Тени солнца в зеркале (Э4): мини-атлас — диагностика марша.
             (
@@ -725,6 +730,14 @@ impl Renderer {
     /// публикует в ячейку UI-потока. До первого render() — None.
     pub fn take_frame_report(&mut self) -> Option<crate::render_graph::FrameReport> {
         let mut report = self.pending_report.take()?;
+        let (scheduled, resident, reused_clean, dirty_deferred, invalid_no_published, budget) =
+            self.resources.planar_updates.counts();
+        let mem = self.resources.planar_memory_stats();
+        report.planar = Some(crate::render_graph::PlanarFrameStats {
+            scheduled, resident, reused_clean, dirty_deferred, invalid_no_published, budget,
+            capture_bytes: mem.capture_bytes, publication_bytes: mem.publication_bytes,
+            atlas_bytes: mem.atlas_bytes, buffer_bytes: mem.buffer_bytes, dummy_bytes: mem.dummy_bytes,
+        });
         report.transparency_status = Some(
             self.resources
                 .hybrid_status(self.resources.hybrid.requested),
@@ -949,6 +962,7 @@ impl Renderer {
     /// (включая shared-инициализацию) не трогаются: следующий кадр
     /// пересоберёт их сам.
     pub fn abort_frame(&mut self) {
+        self.resources.planar_updates.invalidate();
         // The discarded upload encoder may contain page data/tag publication.
         // Never allow CPU-predicted residency to survive an aborted frame.
         // The discarded upload encoder can contain the changed sky graph's
@@ -2168,7 +2182,33 @@ impl Renderer {
             .map(|p| crate::resources::planar_target_size(internal_size, p.scale)));
         let admitted = crate::resources::FrameResources::admitted_planar_slots(requested);
         self.resources.ensure_planar_slots(device, admitted);
-        self.resources.planar_frame_sizes = admitted;
+        self.resources.planar_resident_sizes = admitted;
+        let mirror_light = plan.planar_shadow_light_with_slots(snapshot, &self.stages, slots);
+        let need_atlas = mirror_light.is_some() && (0..admitted.len()).any(|i| {
+            admitted[i].is_some() && slots.captures[i].is_some_and(|p| p.shadows)
+        });
+        self.resources.ensure_planar_shadow_residency(device, need_atlas);
+        let budget = self.resources.planar_updates.budget_override.unwrap_or_else(||
+            RuntimeKey::PlanarCaptureBudget.integer().unwrap_or(4) as usize);
+        let sky_epoch = if admitted.iter().any(Option::is_some) && snapshot.env_spec_enabled {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            let sky = crate::passes::env_spec::SkyPlan::for_frame(snapshot,&self.resources,self.frame_index);
+            let last = self.resources.sky_plan;
+            (sky.source,sky.env_key,self.resources.env_spec_hash,
+             last.source == sky.source && self.resources.env_spec_hash == Some(last.env_key),
+             self.resources.brdf_lut_ready).hash(&mut h);
+            h.finish()
+        } else {0};
+        let dynamic_gpu = self.resources.deformable_gpu.is_active() || self.resources.deformable_gpu.has_published();
+        let mut updates=std::mem::take(&mut self.resources.planar_updates);
+        self.resources.planar_frame_sizes = updates.begin(snapshot,slots,admitted,&self.resources,
+            self.resources.planar_publication_generation,sky_epoch,dynamic_gpu,mirror_light.is_some(),
+            RuntimeKey::PlanarDirtyReuse.enabled(),budget);
+        self.resources.planar_updates=updates;
+        let params = self.resources.planar_updates.published_params();
+        let valid = std::array::from_fn(|i| self.resources.planar_frame_sizes[i].is_some() || params[i][17] != 0.);
+        self.resources.set_planar_debug_validity(device,valid);
         // Режим кодирования нормалей GBuffer1 (настройка редактора; в игре
         // константа): смена пересоздаёт gbuffer1 и gbuffer-семейство
         // пайплайнов, гасит SG-кеши. История TAA/PT валидна — цветовые цепи
@@ -2369,7 +2409,7 @@ impl Renderer {
         );
         let prepare_start = Instant::now();
         let post = plan.post_for_composite(snapshot.post, &self.stages, snapshot.debug_view);
-        let mirror_light = plan.planar_shadow_light_with_slots(snapshot, &self.stages, self.resources.planar_resolved);
+        // mirror_light was resolved before capture resource admission and scheduling.
         let view_proj = match self.prepare_frame_uniforms(
             device,
             queue,
@@ -2693,6 +2733,7 @@ impl Renderer {
             }
         }
 
+        self.resources.planar_updates.commit(self.resources.planar_frame_params);
         self.frame_index += 1;
         self.prev_decal_models.clear();
         self.prev_decal_models.extend(

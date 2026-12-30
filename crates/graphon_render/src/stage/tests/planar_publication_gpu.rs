@@ -154,3 +154,86 @@ fn planar_p1_npot_publication_mips_edges_and_resize_gpu() {
         2
     );
 }
+
+/// Test the live resource transitions directly, independent of scheduler policy or
+/// WDDM allocation heuristics. FrameResources must release all owned large handles.
+#[test]
+#[ignore = "requires hardware Vulkan"]
+fn planar_p2_lazy_resources_gpu() {
+    let mut h = Harness::new();
+    let r = &mut h.r.resources;
+    let cold = r.planar_memory_stats();
+    assert_eq!(
+        (
+            cold.capture_bytes,
+            cold.publication_bytes,
+            cold.atlas_bytes,
+            cold.dummy_bytes
+        ),
+        (20, 0, 4, 12)
+    );
+    assert!(cold.buffer_bytes < 4096);
+    assert_eq!(r.planar_frame_buffer, r.frame_buffer);
+    assert_eq!(r.planar_cluster_buffer, r.cluster_buffer);
+    assert_eq!(r.planar_debug_texture().width(), 1);
+    let initial_generation = r.planar_publication_generation;
+
+    let requested = [None, Some((13, 9)), None, None];
+    assert!(r.ensure_planar_slots(&h.d, requested));
+    let active = r.planar_memory_stats();
+    assert_eq!(
+        (
+            active.capture_bytes,
+            active.publication_bytes,
+            active.atlas_bytes
+        ),
+        (2608, 2368, 4)
+    );
+    assert_eq!(
+        active.buffer_bytes - cold.buffer_bytes,
+        crate::resources::CLUSTER_BUFFER_SIZE + crate::resources::FRAME_UNIFORM_SIZE
+    );
+    assert_ne!(r.planar_frame_buffer, r.frame_buffer);
+    assert_ne!(r.planar_cluster_buffer, r.cluster_buffer);
+    let publication = r.planar_output_array.clone().unwrap();
+    let generation = r.planar_publication_generation;
+    assert_ne!(initial_generation, generation);
+    r.ensure_planar_shadow_residency(&h.d, true);
+    assert_eq!(r.planar_memory_stats().atlas_bytes, 16 << 20);
+    assert_eq!(r.planar_shadow_mesh_capacity, r.cull_capacity);
+    assert_eq!(r.planar_publication_generation, generation);
+    r.ensure_planar_shadow_residency(&h.d, false);
+    assert_eq!(r.planar_memory_stats(), active);
+
+    // In particular, debug validity changes must not allocate a new publication
+    // texture or cast doubt on an already clean layer in the same slot layout.
+    r.set_planar_debug_validity(&h.d, [false; 4]);
+    assert_eq!(r.planar_debug_texture().width(), 1);
+    assert!(!r.ensure_planar_slots(&h.d, requested));
+    r.set_planar_debug_validity(&h.d, [false, true, false, false]);
+    assert_eq!(r.planar_debug_texture().width(), 13);
+    assert_eq!(r.planar_output_array.as_ref(), Some(&publication));
+    assert_eq!(r.planar_publication_generation, generation);
+    assert!(r.ensure_planar_slots(&h.d, [None, Some((19, 11)), None, None]));
+    assert_ne!(r.planar_output_array.as_ref(), Some(&publication));
+    assert_ne!(r.planar_publication_generation, generation);
+    drop(publication);
+    // 0.5 scale in a 2560x1440 viewport. Exercise four real textures/layers, not just a budget formula.
+    assert!(r.ensure_planar_slots(&h.d, [Some((1280, 720)); 4]));
+    r.ensure_planar_shadow_residency(&h.d, true);
+    let hd = r.planar_memory_stats();
+    assert_eq!(hd.capture_bytes, 4 * (9_830_096 + 1280 * 720 * 12));
+    assert_eq!(hd.publication_bytes, 4 * 9_830_096);
+    assert_eq!(hd.atlas_bytes, 16 << 20);
+    println!("planar four half-size 1440p captures: {hd:?}");
+    r.ensure_planar_shadow_residency(&h.d, false);
+    assert!(r.ensure_planar_slots(&h.d, [None; 4]));
+    assert_eq!(r.planar_memory_stats(), cold);
+    assert_eq!(r.planar_frame_buffer, r.frame_buffer);
+    assert_eq!(r.planar_cluster_buffer, r.cluster_buffer);
+    assert!(r.planar_output_array.is_none());
+    println!(
+        "planar cold={cold:?}, active={active:?}, released={:?}",
+        r.planar_memory_stats()
+    );
+}

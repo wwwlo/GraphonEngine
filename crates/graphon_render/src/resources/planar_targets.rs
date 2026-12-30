@@ -6,7 +6,54 @@ use super::*;
 type Size = (u32, u32);
 type Slots = [Option<Size>; 4];
 
+pub(super) const NO_DEBUG_SLOT: usize = usize::MAX;
+
 const PLANAR_TARGET_BUDGET: u64 = 256 << 20;
+
+/// Nominal bytes in live GPU resources, not adapter heap usage or CPU allocations.
+/// The published legacy view and inactive frame/cluster aliases own no extra memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanarMemoryStats {
+    pub capture_bytes: u64,
+    pub publication_bytes: u64,
+    pub atlas_bytes: u64,
+    pub buffer_bytes: u64,
+    pub dummy_bytes: u64,
+}
+
+impl PlanarMemoryStats {
+    pub fn total_bytes(&self) -> u64 {
+        self.capture_bytes
+            + self.publication_bytes
+            + self.atlas_bytes
+            + self.buffer_bytes
+            + self.dummy_bytes
+    }
+}
+
+pub(super) fn make_shadow_atlas(device: &Device, resident: bool) -> Texture {
+    let edge = if resident {
+        PLANAR_SHADOW_ATLAS_SIZE
+    } else {
+        1
+    };
+    device.create_texture(&TextureDescriptor {
+        label: Some("planar shadow atlas"),
+        size: Extent3d {
+            width: edge,
+            height: edge,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: gbuffer_spec::DEPTH_FORMAT,
+        usage: TextureUsages::RENDER_ATTACHMENT
+            | TextureUsages::TEXTURE_BINDING
+            | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
 
 pub(super) fn sample_array_view(texture: &Texture) -> TextureView {
     texture.create_view(&TextureViewDescriptor {
@@ -139,6 +186,114 @@ fn target_bytes(slots: Slots) -> u64 {
 }
 
 impl FrameResources {
+    pub fn planar_memory_stats(&self) -> PlanarMemoryStats {
+        fn capture(size: Size) -> u64 {
+            color_bytes(size) + u64::from(size.0) * u64::from(size.1) * 12
+        }
+        let texels = |t: &Texture| u64::from(t.width()) * u64::from(t.height());
+        let scratch_bytes = if self.planar_scratch_resident {
+            self.planar_cluster_buffer.size() + self.planar_frame_buffer.size()
+        } else {
+            0
+        };
+        PlanarMemoryStats {
+            capture_bytes: capture(self.planar_size)
+                + self
+                    .planar_extra_targets
+                    .iter()
+                    .flatten()
+                    .map(|t| capture(t.size))
+                    .sum::<u64>(),
+            publication_bytes: self.planar_output_array.as_ref().map_or(0, |t| {
+                color_bytes((t.width(), t.height())) * u64::from(t.depth_or_array_layers())
+            }),
+            atlas_bytes: texels(&self.planar_shadow_atlas) * 4,
+            buffer_bytes: self.planar_params_buffer.size()
+                + self.planar_zero_params_buffer.size()
+                + self.planar_shadow_vp_buffer.size()
+                + self.planar_shadow_args.size()
+                + self.planar_shadow_list.size()
+                + self.planar_shadow_sel.size()
+                + self
+                    .planar_slot_upload
+                    .iter()
+                    .flatten()
+                    .map(Buffer::size)
+                    .sum::<u64>()
+                + scratch_bytes
+                + self
+                    .planar_cull
+                    .as_ref()
+                    .map_or(0, |cull| cull.allocated_bytes()),
+            dummy_bytes: texels(&self.planar_white_tex) * 4 + texels(&self.planar_debug_black) * 8,
+        }
+    }
+
+    fn set_planar_scratch_residency(&mut self, device: &Device, resident: bool) {
+        if self.planar_scratch_resident == resident {
+            return;
+        }
+        self.planar_scratch_resident = resident;
+        self.planar_clusters_had_lights = false;
+        self.planar_clear_clusters = false;
+        if resident {
+            self.planar_frame_buffer =
+                uniform_buffer(device, "planar frame uniform", FRAME_UNIFORM_SIZE);
+            self.planar_cluster_buffer = device.create_buffer(&BufferDescriptor {
+                label: Some("planar light clusters"),
+                size: CLUSTER_BUFFER_SIZE,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        } else {
+            // Keep shared bind layouts valid. No mirror upload/dispatch is allowed without a resident target.
+            self.planar_frame_buffer = self.frame_buffer.clone();
+            self.planar_cluster_buffer = self.cluster_buffer.clone();
+            self.planar_slot_upload.fill(None);
+        }
+        self.planar_frame_group = Self::build_frame_group(
+            &self.cloud_shadow_view,
+            device,
+            &self.bgl_frame,
+            &self.planar_frame_buffer,
+            &self.lights_buffer,
+            &self.planar_cluster_buffer,
+            &self.material_sampler,
+            &self.post_params_buffer,
+            &self.material_sampler_clamp,
+            &self.gpu_texture_descriptors,
+        );
+    }
+
+    pub(super) fn rebind_planar_fwd_light(&mut self, device: &Device) {
+        self.planar_fwd_group = Self::build_planar_fwd_group(
+            device,
+            &self.bgl_forward_light,
+            &self.linear_sampler,
+            &self.comparison_sampler,
+            &self.planar_white_view,
+            &self.point_shadow_atlas_view,
+            &self.planar_shadow_atlas_view,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+            &self.env_spec_view,
+            &self.brdf_lut_view,
+            "planar fwd light group",
+        );
+    }
+
+    /// Keep a full-size mini-CSM only while any admitted plane needs shadows.
+    /// This scratch transition does not invalidate already published reflection images.
+    pub(crate) fn ensure_planar_shadow_residency(&mut self, device: &Device, needed: bool) {
+        if (self.planar_shadow_atlas.width() > 1) != needed {
+            self.planar_shadow_atlas = make_shadow_atlas(device, needed);
+            self.planar_shadow_atlas_view =
+                self.planar_shadow_atlas.create_view(&Default::default());
+            self.rebind_planar_fwd_light(device);
+        }
+        self.set_planar_shadow_capacity(device, if needed { self.cull_capacity.max(1) } else { 1 });
+    }
+
     /// Input dimensions already come from the validated viewport and a scale <= 1.
     /// Keep a larger legacy-only capture intact; reject excess explicit planes
     /// in reverse slot order instead of silently rescaling or aliasing them.
@@ -159,15 +314,16 @@ impl FrameResources {
 
     pub(crate) fn ensure_planar_slots(&mut self, device: &Device, requested: Slots) -> bool {
         let admitted = Self::admitted_planar_slots(requested);
-        let debug_slot = admitted.iter().position(Option::is_some).unwrap_or(0);
+        self.set_planar_scratch_residency(device, admitted.iter().any(Option::is_some));
+        let debug_slot = admitted
+            .iter()
+            .position(Option::is_some)
+            .unwrap_or(NO_DEBUG_SLOT);
         let legacy = admitted[0].unwrap_or((1, 1));
-        if self.planar_debug_slot == debug_slot
-            && self.planar_size == legacy
-            && (1..4)
-                .all(|s| self.planar_extra_targets[s - 1].as_ref().map(|t| t.size) == admitted[s])
-        {
+        if self.planar_target_layout == admitted {
             return false;
         }
+        self.planar_target_layout = admitted;
         self.resize_legacy_planar_target(device, legacy);
         for (i, size) in admitted[1..].iter().copied().enumerate() {
             if self.planar_extra_targets[i].as_ref().map(|t| t.size) != size {
@@ -193,11 +349,9 @@ impl FrameResources {
                 view_formats: &[],
             })
         });
+        self.planar_publication_generation = self.planar_publication_generation.wrapping_add(1);
         self.planar_debug_slot = debug_slot;
-        self.planar_reflect_view = self
-            .planar_target(debug_slot)
-            .color
-            .create_view(&Default::default());
+        self.planar_reflect_view = self.planar_debug_texture().create_view(&Default::default());
         self.planar_sample_view = sample_array_view(
             self.planar_output_array
                 .as_ref()
@@ -206,6 +360,29 @@ impl FrameResources {
         self.rebuild_geometry_sg_group(device);
         self.rebuild_rt_groups(device);
         true
+    }
+
+    pub(crate) fn planar_debug_texture(&self) -> &Texture {
+        if self.planar_debug_slot == NO_DEBUG_SLOT {
+            &self.planar_debug_black
+        } else {
+            self.planar_target(self.planar_debug_slot).color
+        }
+    }
+
+    /// The debug compositor samples a direct D2 view, not the material validity table.
+    /// Never expose another owner's stale layer while the capture budget defers publication.
+    pub(crate) fn set_planar_debug_validity(&mut self, device: &Device, valid: [bool; 4]) {
+        let next = valid
+            .iter()
+            .enumerate()
+            .position(|(slot, &ok)| ok && self.planar_target_layout[slot].is_some())
+            .unwrap_or(NO_DEBUG_SLOT);
+        if self.planar_debug_slot != next {
+            self.planar_debug_slot = next;
+            self.planar_reflect_view = self.planar_debug_texture().create_view(&Default::default());
+            self.rebuild_rt_groups(device);
+        }
     }
 
     pub fn ensure_planar_size(&mut self, device: &Device, size: Size) -> bool {

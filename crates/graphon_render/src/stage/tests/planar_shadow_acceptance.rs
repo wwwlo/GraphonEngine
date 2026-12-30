@@ -129,7 +129,6 @@ fn planar_p0_shadow_passes_follow_the_mirror_capture_gpu() {
             .iter()
             .position(|stage| stage.name == "planar_reflection")
             .unwrap();
-    let probe = UniformProbe::new(&g, &fx.r.resources.planar_frame_buffer);
     let mut observed = Vec::new();
     let mut uniform = Vec::new();
     for (enabled, shadows, has_sun, global_shadows, view, reversed, split) in [
@@ -169,7 +168,7 @@ fn planar_p0_shadow_passes_follow_the_mirror_capture_gpu() {
             .count();
         observed.push(cascades);
         if enabled {
-            uniform.push(probe.read(&g));
+            uniform.push(UniformProbe::new(&g, &fx.r.resources.planar_frame_buffer).read(&g));
         }
         if reversed {
             fx.r.stages.swap(shadow_index, mirror_index);
@@ -208,7 +207,7 @@ fn planar_p0_shadow_passes_follow_the_mirror_capture_gpu() {
                 .flat_map(|stage| &stage.sub_passes)
                 .filter(|label| label.starts_with("planar shadow cascade "))
                 .count();
-        let flags = probe.read(&g);
+        let flags = UniformProbe::new(&g, &fx.r.resources.planar_frame_buffer).read(&g);
         println!("requested={requested} encoded={count} mirror_uniform={flags:?}");
         assert_eq!(count, fitted);
         assert_eq!(flags, [1.0, 1.0, fitted as f32]);

@@ -62,6 +62,7 @@ pub fn run(ctx: &mut FrameContext) {
         if slot != first && ctx.resources.planar_slot_shadows[slot] != 0 {
             super::planar_shadow::capture_shadows(ctx, slot);
         }
+        crate::stage::planar_cull::dispatch(ctx, slot);
         capture(ctx, slot);
     }
 }
@@ -70,6 +71,7 @@ fn capture(ctx: &mut FrameContext, slot: usize) {
     let stamp = if slot == 0 { ctx.gpu_stamp("planar reflection") } else { ctx.gpu_stamp(format!("planar reflection {slot}")) };
     let r = ctx.resources;
     let target = r.planar_target(slot);
+    let culled = r.planar_cull.as_ref().and_then(|gpu| gpu.slot(slot));
     {
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("planar reflection"),
@@ -112,11 +114,11 @@ fn capture(ctx: &mut FrameContext, slot: usize) {
         // таргета пасса (иначе валидация wgpu: attachment + sampled разом).
         let (geometry, _) = ctx.resources.geometry(0, 0);
         if let Some(base) = &ctx.resources.probe_base {
-            base.draw(&mut pass, ctx.resources, ctx.snapshot, true);
+            base.draw(&mut pass, ctx.resources, ctx.snapshot, Some(slot));
         }
         let draws_a = ctx.resources.graph_draws();
         let draws_b = ctx.resources.forward_graph_draws();
-        for gd in draws_a.iter().chain(draws_b.iter()) {
+        for (i, gd) in draws_a.iter().chain(draws_b.iter()).enumerate() {
             let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
             let default_section = gd.pbr_cull().is_some();
             let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
@@ -168,20 +170,22 @@ fn capture(ctx: &mut FrameContext, slot: usize) {
                     pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 }
             }
-            if sg_ok {
-                pass.set_bind_group(
-                    2,
-                    &ctx.resources.planar_geometry_sg_group,
-                    &[gd.byte_offset, gd.params_offset],
-                );
+            if let Some((cull, commands)) = culled {
+                let j = commands.graph_start + i;
+                if sg_ok {
+                    pass.set_bind_group(2, &cull.sg, &[commands.offset(j), gd.params_offset]);
+                } else {
+                    pass.set_bind_group(2, &cull.stock, &[commands.offset(j)]);
+                }
+                commands.draw(&mut pass, j);
             } else {
-                pass.set_bind_group(2, geometry, &[gd.byte_offset]);
+                if sg_ok {
+                    pass.set_bind_group(2, &r.planar_geometry_sg_group, &[gd.byte_offset, gd.params_offset]);
+                } else {
+                    pass.set_bind_group(2, geometry, &[gd.byte_offset]);
+                }
+                pass.draw_indexed(gd.first_index..gd.first_index + gd.index_count, 0, 0..gd.count);
             }
-            pass.draw_indexed(
-                gd.first_index..gd.first_index + gd.index_count,
-                0,
-                0..gd.count,
-            );
         }
     }
 
@@ -244,7 +248,7 @@ fn capture(ctx: &mut FrameContext, slot: usize) {
     });
     pass.set_pipeline(&ctx.resources.planar_glass_pipeline);
     pass.set_bind_group(0, &ctx.resources.planar_frame_group, &[]);
-    for &gd in glass {
+    for (i, &gd) in glass.iter().enumerate() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
         let tess = (gd.lod == 0)
             .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
@@ -271,11 +275,13 @@ fn capture(ctx: &mut FrameContext, slot: usize) {
                 pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             }
         }
-        pass.set_bind_group(1, target.glass_group, &[gd.byte_offset]);
-        pass.draw_indexed(
-            gd.first_index..gd.first_index + gd.index_count,
-            0,
-            0..gd.count,
-        );
+        if let Some((_, commands)) = culled {
+            let j = commands.glass_start + i;
+            pass.set_bind_group(1, &commands.glass, &[commands.offset(j)]);
+            commands.draw(&mut pass, j);
+        } else {
+            pass.set_bind_group(1, target.glass_group, &[gd.byte_offset]);
+            pass.draw_indexed(gd.first_index..gd.first_index + gd.index_count, 0, 0..gd.count);
+        }
     }
 }

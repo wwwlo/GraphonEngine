@@ -253,3 +253,37 @@ fn proxy_segment_group_persists_without_enabling_masks_and_only_applies_at_launc
     prefs.set(key, group("4")).unwrap();
     assert!(prefs.get(key).is_none());
 }
+
+#[test]
+fn planar_capture_settings_are_hot_validated_and_persisted() {
+    let budget = Key::PlanarCaptureBudget;
+    let dirty = Key::PlanarDirtyReuse;
+    let cull = Key::PlanarGpuCull;
+    let mut prefs = Overrides::default();
+    let running = state(&prefs, &[]);
+    assert_eq!(running.current(budget).value, Value::Integer(4));
+    assert_eq!(running.current(dirty).value, Value::Bool(true));
+    assert_eq!(running.current(cull).value, Value::Bool(true));
+    for key in [budget, dirty, cull] {
+        assert_eq!(key.spec().apply, Apply::Hot);
+        assert_eq!(key.spec().category, Category::Light);
+    }
+    prefs.set(budget, Value::Integer(0)).unwrap();
+    assert_eq!(prefs.get(budget), Some(Value::Integer(1)));
+    prefs.set(budget, Value::Integer(5)).unwrap();
+    assert!(prefs.get(budget).is_none());
+    prefs.set(budget, Value::Integer(1)).unwrap();
+    prefs.set(dirty, Value::Bool(false)).unwrap();
+    prefs.set(cull, Value::Bool(false)).unwrap();
+    for key in [budget, dirty, cull] {
+        assert!(running.apply_live(key, &prefs));
+    }
+    assert_eq!(running.current(budget).value, Value::Integer(1));
+    assert_eq!(running.current(dirty).value, Value::Bool(false));
+    assert_eq!(running.current(cull).value, Value::Bool(false));
+    let restored = serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&prefs).unwrap()).unwrap();
+    let launch = state(&restored, &[(budget.spec().env, "3")]);
+    assert_eq!(launch.current(budget).value, Value::Integer(3));
+    assert_eq!(launch.current(budget).source, Source::Environment);
+    assert_eq!(launch.current(dirty).value, Value::Bool(false));
+}

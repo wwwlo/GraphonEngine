@@ -3176,6 +3176,10 @@ impl Renderer {
                     .join(" ")
             );
         }
+        super::planar_cull::prepare(
+            &mut self.resources, device, uploads, snapshot,
+            eligibility_offset / 4, cpu_instance_slots, safe_graphs,
+        );
         Ok(())
     }
 

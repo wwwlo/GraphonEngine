@@ -286,10 +286,8 @@ impl FrameResources {
         // зеркальной камеры, белая 1×1 для ssao/sao/shadow_vis зеркала
         // (экранные буферы главной камеры ему не принадлежат) и буфер
         // PlanarParams (зеркальный VP + плоскость — читает нода воды).
-        let planar_size = crate::resources::planar_target_size(
-            size,
-            crate::resources::PLANAR_REFLECTION_DEFAULT_SCALE,
-        );
+        // Keep valid render/sample bindings at startup without allocating a viewport-sized mirror.
+        let planar_size = (1u32, 1u32);
         // Capture mip0 plus roughness mip chain. The auxiliary reflection
         // format matches the shared probe/planar PSOs even when the main
         // camera operates in adapter-selected R11G11B10.
@@ -353,6 +351,15 @@ impl FrameResources {
 
         let planar_white_array = super::planar_targets::sample_array_view(&planar_white_tex);
         let planar_sample_view = super::planar_targets::sample_array_view(&planar_reflect_tex);
+        // Keep a separate zero image: a valid 1x1 capture may be rendered in direct resource tests.
+        let planar_debug_black = device.create_texture(&TextureDescriptor {
+            label: Some("planar debug invalid"),
+            size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
+            format: REFLECTION_CAPTURE_FORMAT,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
         let planar_params_buffer = uniform_buffer(device, "planar params", PLANAR_TABLE_BYTES);
         // Параметры темпорального накопителя SSR (Этап 3 плана «аналог
         // HDRP»): copy-режим (сброс/выкл), базовый α, speed rejection.
@@ -565,24 +572,7 @@ impl FrameResources {
         // depth-атлас (2 каскада по 1024² — верхний ряд общей 2×2-сетки
         // марша) + vp-буфер каскадов + свои sel/list/args под CPU-списки
         // инстансов (без cs_shadow_cull; рост — ensure_cull_capacity).
-        let planar_shadow_atlas = device.create_texture(&TextureDescriptor {
-            label: Some("planar shadow atlas"),
-            size: Extent3d {
-                width: PLANAR_SHADOW_ATLAS_SIZE,
-                height: PLANAR_SHADOW_ATLAS_SIZE,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: gbuffer_spec::DEPTH_FORMAT,
-            // TEXTURE_BINDING — атлас-марш зеркала в световом наборе (Э4);
-            // COPY_SRC — debug-дампы (debug_dump_targets).
-            usage: TextureUsages::RENDER_ATTACHMENT
-                | TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+        let planar_shadow_atlas = super::planar_targets::make_shadow_atlas(device, false);
         let planar_shadow_atlas_view =
             planar_shadow_atlas.create_view(&TextureViewDescriptor::default());
         let planar_shadow_vp_buffer = uniform_buffer(
@@ -592,19 +582,19 @@ impl FrameResources {
         );
         let planar_shadow_sel = device.create_buffer(&BufferDescriptor {
             label: Some("planar shadow sel"),
-            size: INITIAL_MESH_CAPACITY * UNIFORM_SLOT_BYTES,
+            size: UNIFORM_SLOT_BYTES,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let planar_shadow_list = device.create_buffer(&BufferDescriptor {
             label: Some("planar shadow list"),
-            size: INITIAL_MESH_CAPACITY * PLANAR_SHADOW_LIST_STRIDE,
+            size: PLANAR_SHADOW_LIST_STRIDE,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let planar_shadow_args = device.create_buffer(&BufferDescriptor {
             label: Some("planar shadow args"),
-            size: INITIAL_MESH_CAPACITY * 32,
+            size: 32,
             usage: BufferUsages::INDIRECT | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1257,6 +1247,9 @@ impl FrameResources {
             frame_disable_sided_pbr: false,
             frame_two_phase: false,
             frame_planar_shadow_cascades: 0,
+            planar_updates: Default::default(),
+            planar_resident_sizes: [None; crate::snapshot::MAX_PLANAR_CAPTURES],
+            planar_frame_params: [[0.;24]; crate::snapshot::MAX_PLANAR_CAPTURES],
             planar_resolved: Default::default(),
             planar_frame_sizes: [None; crate::snapshot::MAX_PLANAR_CAPTURES],
             planar_slot_upload: std::array::from_fn(|_| None),
@@ -1433,7 +1426,12 @@ impl FrameResources {
             planar_reflect_view,
             planar_white_array,
             planar_sample_view,
-            planar_debug_slot: 0,
+            // Debug remains black until at least one plane has a publishable capture.
+            planar_debug_slot: super::planar_targets::NO_DEBUG_SLOT,
+            planar_debug_black,
+            planar_target_layout: [None; crate::snapshot::MAX_PLANAR_CAPTURES],
+            planar_scratch_resident: false,
+            planar_publication_generation: 0,
             planar_extra_targets: [None, None, None],
             planar_output_array: None,
             planar_reflect_mips,
@@ -1452,7 +1450,7 @@ impl FrameResources {
             planar_shadow_sel,
             planar_shadow_list,
             planar_shadow_args,
-            planar_shadow_mesh_capacity: INITIAL_MESH_CAPACITY,
+            planar_shadow_mesh_capacity: 1,
             planar_frame_buffer,
             planar_frame_group,
             planar_white_tex,
@@ -1482,6 +1480,7 @@ impl FrameResources {
             probe_fwd_group,
             probe_capture_slot,
             probe_base: None,
+            planar_cull: None,
             material_data_tex_version: 0,
             physical_texture_pools: PhysicalTexturePools::default(),
             gpu_texture_descriptors,
@@ -2682,7 +2681,7 @@ impl FrameResources {
             })
         };
         let cluster_buffer = light_cluster_buffer("light clusters");
-        let planar_cluster_buffer = light_cluster_buffer("planar light clusters");
+        let planar_cluster_buffer = cluster_buffer.clone(); // inactive binding; never written by a mirror pass
         let gi_proxy_buffer = graphon_gfx::create_buffer_with_sharing(
             device,
             &BufferDescriptor {
@@ -3070,8 +3069,7 @@ impl FrameResources {
         );
         // Planar reflections (Etap 5): zerkalnyj frame-uniform i gruppa
         // (tot zhe nabor, chto u frame group; buffer zerkalnyj).
-        let planar_frame_buffer =
-            uniform_buffer(device, "planar frame uniform", FRAME_UNIFORM_SIZE);
+        let planar_frame_buffer = frame_buffer.clone(); // allocate dedicated scratch on first consumer
 
         let planar_frame_group = Self::build_frame_group(
             &cloud_shadow_view,

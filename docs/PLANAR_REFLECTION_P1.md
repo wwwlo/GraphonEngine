@@ -16,6 +16,8 @@
 
 Tested on RTX 4070 Ti, Vulkan, NVIDIA 581.80. Renderer suite: 1295 passed, 0 failed, 179 ignored. Hardware: 10 Planar tests (P0 and P1), 1 Water test (50 checks), and 6 targeted regression tests (sky/probes, PBR/SSR and transparency). Two-plane HDR witnesses sampled independent red and green values of 0.7998047; swapping bindings changed both samples, missing/disabled plane yielded blue authored fallback without changing the other plane. Reordering, resizing, cap pressure, legacy coexistence, and Glass were exercised. Independent shadow flags yielded 2/2/4/0 passes for left/right/both/neither; NPOT sampling checked 72 readbacks. Scene roundtrip, hierarchy, prefab, duplicate/delete/undo, additive ownership, material extraction and inspector visibility tests passed.
 
+For later GPU culling, capture scheduling and lazy residency improvements see [Planar Reflection P2](PLANAR_REFLECTION_P2.md).
+
 ## Remaining limits
 
 This P1 does not implement unrestricted plane counts, receiver visibility scheduling, automatic update cadence, per-plane recursion, sky/fog capture, or full main-renderer OIT/SSS/SG Glass parity. Capture cost scales with active planes and their resolution; no frame-time improvement is asserted without a matched benchmark. The original P0 parity fixes remain in effect.
