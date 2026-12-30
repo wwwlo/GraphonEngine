@@ -1,4 +1,4 @@
-version: 2
+version: 3
 kind: surface
 name: example_water_surface
 consts:
@@ -31,7 +31,7 @@ nodes:
   - 280.0
   kind: function-call
   name: value_noise
-  uid: 4971567977942538003
+  uid: 11733531931852934513
   path: shader_graphs/functions/value_noise.gsf
   args:
   - name: p
@@ -72,9 +72,7 @@ nodes:
   pos:
   - 40.0
   - 520.0
-  kind: normalize
-  defaults:
-    x: (frame.camera_pos.xyz - in.world)
+  kind: view-direction
 - id: 9
   pos:
   - 240.0

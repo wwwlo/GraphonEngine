@@ -264,6 +264,10 @@ pub(crate) fn empty_menu(
         session.add_reflection_probe(world, at_px);
         *chosen = true;
     }
+    if ui.button("Плоскость отражения").clicked() {
+        session.add_reflection_plane(world, at_px);
+        *chosen = true;
+    }
     if ui.button("Частицы").clicked() {
         let win = session.browser.win_px;
         session.spawn_particles_at(world, at_px, (win.0.max(1.0) as u32, win.1.max(1.0) as u32));
@@ -436,6 +440,10 @@ pub(crate) fn empty_menu(
         }
         if ui.button("Fog Volume").clicked() {
             session.add_fog_volume(world, at_px);
+            *chosen = true;
+        }
+        if ui.button("Reflection Plane").clicked() {
+            session.add_reflection_plane(world, at_px);
             *chosen = true;
         }
         if ui.button("Reflection Probe").clicked() {

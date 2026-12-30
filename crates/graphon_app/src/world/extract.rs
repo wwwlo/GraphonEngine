@@ -714,9 +714,10 @@ impl World {
         // Резолв шейдера снапшота (SG3/SG8/SG11b): класс — по прозрачности
         // снапшота, тёплые ключи страницы/статиков. Один и тот же для
         // объекта и поверхностей (41c).
-        let resolve_shader = |material: &mut graphon_render::snapshot::MaterialSnapshot,
+        let resolve_shader = |owner: u64, material: &mut graphon_render::snapshot::MaterialSnapshot,
                               sg_params: &BTreeMap<String, SgParamValue>,
                               transparent: bool| {
+            material.planar_plane_id = self.planar_binding_for(owner, material.material_asset);
             if !material.base_pass {
                 // Материал полностью задан pass-list'ом: базовый gbuffer/
                 // glass-проход не рисуется (depth/цвет дают проходы).
@@ -845,7 +846,7 @@ impl World {
                         o.instance.transparent,
                     ),
                 };
-            resolve_shader(&mut object_material, &object_sg, object_transparent);
+            resolve_shader(o.id, &mut object_material, &object_sg, object_transparent);
             // A scene-owned carrier supplies the frozen basis and fallback material,
             // never a base draw (or an index into skin/motion arrays).
             if i < self.instances.len() {
@@ -985,7 +986,7 @@ impl World {
                                     sm.transparent,
                                 ),
                             };
-                                resolve_shader(&mut material, &sm_sg, transparent);
+                                resolve_shader(o.id, &mut material, &sm_sg, transparent);
                                 // Все секции кастуют (пер-section тени): каждая
                                 // рисует свой диапазон со своими материалами.
                                 push(
@@ -1138,7 +1139,7 @@ impl World {
                                     }
                                 },
                             };
-                            resolve_shader(&mut m, &sg, transp);
+                            resolve_shader(o.id, &mut m, &sg, transp);
                             (v.mesh, m, transp)
                         })
                         .collect();
@@ -1226,6 +1227,17 @@ impl World {
             }
         }
 
+        let reflection_planes = self.reflection_plane_snapshots();
+        let planar = graphon_render::snapshot::PlanarSnapshot {
+                enabled: self.planar_reflections_enabled,
+                // Плоскость normal·p = offset: при нормали вверх offset —
+                // прежняя высота plane_y (поле мира сохранено, YAML тоже).
+                offset: self.planar_plane_y,
+                normal: self.planar_plane_normal,
+                scale: self.planar_reflection_scale,
+                shadows: self.planar_shadows_enabled,
+            };
+        let slots = graphon_render::snapshot::PlanarSlotMap::resolve(planar, &reflection_planes);
         let (instance_snaps, mut snapshot_stats) = instance_snaps.finish();
         let foliage = graphon_render::snapshot::FoliageSnapshot::new(
             &instance_snaps,
@@ -1236,7 +1248,7 @@ impl World {
             std::mem::take(&mut snapshot_stats.instance_changes),
         )
         .with_procedural_scatter(std::sync::Arc::new(
-            self.procedural_scatter_snapshot(&draw_order),
+            self.procedural_scatter_snapshot(&draw_order, &slots),
         ));
         {
             let mut cache = self.scatter_model_cache.borrow_mut();
@@ -1512,15 +1524,8 @@ impl World {
             reflection_probes: active_probes.iter().map(|(_, snap)| snap.clone()).collect(),
             reflection_probes_enabled: self.reflection_probes_enabled,
             env_spec_enabled: self.env_spec_enabled,
-            planar: graphon_render::snapshot::PlanarSnapshot {
-                enabled: self.planar_reflections_enabled,
-                // Плоскость normal·p = offset: при нормали вверх offset —
-                // прежняя высота plane_y (поле мира сохранено, YAML тоже).
-                offset: self.planar_plane_y,
-                normal: self.planar_plane_normal,
-                scale: self.planar_reflection_scale,
-                shadows: self.planar_shadows_enabled,
-            },
+            reflection_planes,
+            planar,
             cas_enabled: self.cas_enabled,
             shadow_taa_enabled: self.shadow_taa_enabled,
             shadows: self.shadows.validated(),

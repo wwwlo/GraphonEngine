@@ -915,6 +915,11 @@ fn tab_create(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession)
         {
             session.add_reflection_probe(world, at);
         }
+        if rib_item(ui, editable, false, RibIcon::Plane, "зеркало",
+            &tip_for(editable, "Плоскость отражения (Reflection Plane)", BLOCK_PLAY)).clicked()
+        {
+            session.add_reflection_plane(world, at);
+        }
     });
     rib_group(ui, "Звук и префаб", |ui| {
         let r = rib_item(
@@ -1998,6 +2003,10 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                         }
                         if ui.button("Fog Volume").clicked() {
                             session.add_fog_volume(world, at);
+                            chosen = true;
+                        }
+                        if ui.button("Reflection Plane").clicked() {
+                            session.add_reflection_plane(world, at);
                             chosen = true;
                         }
                         if ui.button("Reflection Probe").clicked() {

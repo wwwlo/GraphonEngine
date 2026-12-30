@@ -624,6 +624,7 @@ impl SceneData {
             atmosphere: Default::default(),
             weather: Default::default(),
             time_of_day: Default::default(),
+            planar_material_bindings: Default::default(),
             probe_volumes: Vec::new(),
             reflection_probes: Vec::new(),
             cloud_thickness_map: None,

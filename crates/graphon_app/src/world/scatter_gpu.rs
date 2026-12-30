@@ -5,12 +5,12 @@
 use super::World;
 use glam::Mat4;
 use graphon_render::procedural_scatter::{
-    pack_object_template, ScatterScene, ScatterTile, ScatterVariant,
+    pack_planar_object_template, ScatterScene, ScatterTile, ScatterVariant,
 };
 use graphon_render::snapshot::InstanceSnapshot;
 
 impl World {
-    pub(crate) fn procedural_scatter_snapshot(&self, order: &[(usize, usize)]) -> ScatterScene {
+    pub(crate) fn procedural_scatter_snapshot(&self, order: &[(usize, usize)], slots: &graphon_render::snapshot::PlanarSlotMap) -> ScatterScene {
         let mut scene = ScatterScene::default();
         let mut offset = 0u32;
         for (key, object) in self.ordered_render_sources(order) {
@@ -89,7 +89,7 @@ impl World {
                         .expect("scatter template database exceeds u32");
                     scene
                         .templates
-                        .push(pack_object_template(&prototype, &self.meshes));
+                        .push(pack_planar_object_template(&prototype, &self.meshes, slots.for_material(self.planar_binding_for(object.id, material.material_asset))));
                     prototypes.push((index, material.shader));
                 }
                 let weights: Vec<f64> = (0..kind.variants.len())

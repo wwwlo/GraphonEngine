@@ -290,15 +290,14 @@ impl FrameResources {
             size,
             crate::resources::PLANAR_REFLECTION_DEFAULT_SCALE,
         );
-        // Мип-цепочка (Э5 плана снятия ограничений): базовое вью — вся
-        // цепочка (сэмплинг с LOD по шероховатости), [0] — single-mip
-        // attachment пасса. Формат — как у экранных цепочек: даунсэмпл
-        // идёт общим mip_blit (дефолт Rgba16Float, паритет Э1–Э4).
+        // Capture mip0 plus roughness mip chain. The auxiliary reflection
+        // format matches the shared probe/planar PSOs even when the main
+        // camera operates in adapter-selected R11G11B10.
         let (planar_reflect_tex, planar_reflect_view, planar_reflect_mips) =
             super::render_targets::rt_texture_mips(
                 device,
                 "planar reflection",
-                crate::passes::gbuffer::light_buffer_format(),
+                REFLECTION_CAPTURE_FORMAT,
                 planar_size,
                 TextureUsages::COPY_SRC,
             );
@@ -314,7 +313,7 @@ impl FrameResources {
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: crate::passes::gbuffer::light_buffer_format(),
+            format: REFLECTION_CAPTURE_FORMAT,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -352,7 +351,9 @@ impl FrameResources {
         });
         let planar_white_view = planar_white_tex.create_view(&TextureViewDescriptor::default());
 
-        let planar_params_buffer = uniform_buffer(device, "planar params", PLANAR_PARAMS_SIZE);
+        let planar_white_array = super::planar_targets::sample_array_view(&planar_white_tex);
+        let planar_sample_view = super::planar_targets::sample_array_view(&planar_reflect_tex);
+        let planar_params_buffer = uniform_buffer(device, "planar params", PLANAR_TABLE_BYTES);
         // Параметры темпорального накопителя SSR (Этап 3 плана «аналог
         // HDRP»): copy-режим (сброс/выкл), базовый α, speed rejection.
         // Пишется prepare'ем каждый кадр (как planar params).
@@ -363,7 +364,7 @@ impl FrameResources {
         // «пасс выключен» и не сэмплит таргет пасса (feedback-ошибка).
         // Свежий wgpu-буфер нулевой — записи не требуется.
         let planar_zero_params_buffer =
-            uniform_buffer(device, "planar zero params", PLANAR_PARAMS_SIZE);
+            uniform_buffer(device, "planar zero params", PLANAR_TABLE_BYTES);
         // ─── Reflection-пробы (Этап 4 плана «аналог HDRP») ───
         // Кэш кубмап: фиксированный размер (PROBE_CUBE_SIZE, мипы
         // PROBE_CUBE_MIPS — паритет env_spec), слои под
@@ -383,7 +384,7 @@ impl FrameResources {
             mip_level_count: PROBE_CUBE_MIPS,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba16Float,
+            format: REFLECTION_CAPTURE_FORMAT,
             usage: TextureUsages::RENDER_ATTACHMENT
                 | TextureUsages::STORAGE_BINDING
                 | TextureUsages::TEXTURE_BINDING
@@ -409,7 +410,7 @@ impl FrameResources {
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba16Float,
+            format: REFLECTION_CAPTURE_FORMAT,
             usage: TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -453,7 +454,7 @@ impl FrameResources {
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba16Float,
+            format: REFLECTION_CAPTURE_FORMAT,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -549,7 +550,7 @@ impl FrameResources {
                 entry_point: Some("fs_probe_face_blit"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: TextureFormat::Rgba16Float,
+                    format: REFLECTION_CAPTURE_FORMAT,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -623,9 +624,11 @@ impl FrameResources {
             &gi_stbn_view,
             &sg_env_view,
             &planar_white_view,
+            &planar_white_array,
             &planar_params_buffer,
             &planar_zero_params_buffer,
             &planar_reflect_view,
+            &planar_sample_view,
             &ssr_acc_params,
             &planar_shadow_atlas_view,
             &fog_noise_view,
@@ -778,7 +781,9 @@ impl FrameResources {
             indirect_apply_pipeline,
             scene_color_copy_pipeline,
             mip_blit_pipeline,
+            planar_mip_blit_pipeline,
             glass_pipeline,
+            planar_glass_pipeline,
             glass_motion_pipeline,
             glass_deform_motion_pipeline,
             glass_deform_motion_reset_pipeline,
@@ -830,6 +835,7 @@ impl FrameResources {
             fog_params_buffer,
             exposure_buffer,
             cluster_buffer,
+            planar_cluster_buffer,
             gi_proxy_buffer,
             skin_palette_buffer,
             prev_skin_palette_buffer,
@@ -1019,7 +1025,7 @@ impl FrameResources {
             &planar_reflect_depth,
             &linear_sampler,
             &planar_zero_params_buffer,
-            &planar_white_view,
+            &planar_white_array,
             &sky_env_view,
         );
         // Световой набор захвата проб: как зеркальный (белая 1×1 вместо
@@ -1250,6 +1256,14 @@ impl FrameResources {
             frame_has_sided_pbr: false,
             frame_disable_sided_pbr: false,
             frame_two_phase: false,
+            frame_planar_shadow_cascades: 0,
+            planar_resolved: Default::default(),
+            planar_frame_sizes: [None; crate::snapshot::MAX_PLANAR_CAPTURES],
+            planar_slot_upload: std::array::from_fn(|_| None),
+            planar_slot_shadows: [0; crate::snapshot::MAX_PLANAR_CAPTURES],
+            planar_slot_glass: std::array::from_fn(|_| Vec::new()),
+            planar_capture_scheduled: false,
+            planar_clear_clusters: false,
             frame_history_hiz_scheduled: false,
             forward_exact_depth_enabled: RuntimeKey::ForwardExactDepth.enabled(),
             forward_fill_reuse_enabled: RuntimeKey::ForwardFillReuse.enabled(),
@@ -1278,12 +1292,14 @@ impl FrameResources {
             indirect_apply_pipeline,
             hybrid_default,
             glass_pipeline,
+            planar_glass_pipeline,
             glass_motion_pipeline,
             glass_deform_motion_pipeline,
             glass_deform_motion_reset_pipeline,
             glass_depth_pipeline,
             scene_color_copy_pipeline,
             mip_blit_pipeline,
+            planar_mip_blit_pipeline,
             particle_pipeline,
             particle_depth_pipeline,
             particle_merged_depth_pipeline,
@@ -1301,7 +1317,9 @@ impl FrameResources {
             fog_params_buffer,
             exposure_buffer,
             cluster_buffer,
+            planar_cluster_buffer,
             gi_proxy_buffer,
+            planar_clusters_had_lights: false,
             gi_proxy_capacity: GI_PROXY_BUFFER_SIZE,
             terrain_sdf_published: false,
             ssrtgi_hybrid: Default::default(),
@@ -1413,6 +1431,11 @@ impl FrameResources {
             indirect_frame_sky: None,
             planar_reflect_tex,
             planar_reflect_view,
+            planar_white_array,
+            planar_sample_view,
+            planar_debug_slot: 0,
+            planar_extra_targets: [None, None, None],
+            planar_output_array: None,
             planar_reflect_mips,
             planar_reflect_mip_groups,
             planar_scene_tex,
@@ -2547,7 +2570,9 @@ impl FrameResources {
             indirect_apply_pipeline: light.indirect_apply_pipeline,
             scene_color_copy_pipeline: light.scene_color_copy_pipeline,
             mip_blit_pipeline: light.mip_blit_pipeline,
+            planar_mip_blit_pipeline: light.planar_mip_blit_pipeline,
             glass_pipeline: geometry.glass_pipeline,
+            planar_glass_pipeline: geometry.planar_glass_pipeline,
             glass_motion_pipeline: geometry.glass_motion_pipeline,
             glass_deform_motion_pipeline: geometry.glass_deform_motion_pipeline,
             glass_deform_motion_reset_pipeline: geometry.glass_deform_motion_reset_pipeline,
@@ -2648,12 +2673,16 @@ impl FrameResources {
             mapped_at_creation: true,
         });
         exposure_buffer_mapped_init(&exposure_buffer);
-        let cluster_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("light clusters"),
-            size: CLUSTER_BUFFER_SIZE,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let light_cluster_buffer = |label| {
+            device.create_buffer(&BufferDescriptor {
+                label: Some(label),
+                size: CLUSTER_BUFFER_SIZE,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let cluster_buffer = light_cluster_buffer("light clusters");
+        let planar_cluster_buffer = light_cluster_buffer("planar light clusters");
         let gi_proxy_buffer = graphon_gfx::create_buffer_with_sharing(
             device,
             &BufferDescriptor {
@@ -3050,7 +3079,7 @@ impl FrameResources {
             &bgl_frame,
             &planar_frame_buffer,
             &lights_buffer,
-            &cluster_buffer,
+            &planar_cluster_buffer,
             &material_sampler,
             &post_params_buffer,
             &material_sampler_clamp,
@@ -3247,6 +3276,7 @@ impl FrameResources {
             fog_params_buffer,
             exposure_buffer,
             cluster_buffer,
+            planar_cluster_buffer,
             gi_proxy_buffer,
             skin_palette_buffer,
             prev_skin_palette_buffer,

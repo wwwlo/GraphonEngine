@@ -970,6 +970,9 @@ pub(crate) fn material_section(
         } else {
             sm.material.shader
         };
+        if sm.material_asset != 0 && session.scene_of_entity(world.instances[idx].id) == Some(session.active_scene()) && matches!(world.shader_kind_of(active_shader), Some(graphon_render::SgKind::Surface | graphon_render::SgKind::Glass)) {
+            planar_material_row(ui, world, session, sm.material_asset);
+        }
         let glass_graph =
             world.shader_kind_of(active_shader) == Some(graphon_render::SgKind::Glass);
         // Как и в extract, назначенный материал определяет тип поверхности.
@@ -1345,6 +1348,39 @@ pub(crate) fn material_section(
 
 /// Кнопка «Открыть» назначенного шейдера в панели шейдер-графа.
 /// `rel` — путь ассета из реестра (world.assets.path_of).
+/// Named material -> scene-owned plane, shared by every draw using that material.
+/// Keep broken refs visible until explicitly cleared (deleting a plane isn't a rebind).
+pub(crate) fn planar_material_row(
+    ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, material: u64,
+) {
+    if material == 0 { return; }
+    let before = world.planar_material_bindings.get(&material).copied();
+    let mut after = before;
+    let owner = session.active_scene();
+    let belongs = |id| session.scene_of_entity(id) == Some(owner);
+    let name = before.map(|id| world.groups.iter().find(|g| g.id == id && belongs(g.id) && g.reflection_plane.is_some())
+        .map_or_else(|| format!("Отсутствует: #{id}"), |g| g.name.clone()))
+        .unwrap_or_else(|| "Глобальная".to_owned());
+    let editable = session.can_switch_active_scene(world) && !crate::editor::save_prompt::pending(session);
+    ui.add_enabled_ui(editable, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Плоскость отражения").on_hover_text("Привязка этого материала в активной сцене. Ассет .gmat не меняется.");
+            egui::ComboBox::from_id_salt(("material_planar_plane", owner, material))
+                .selected_text(crate::sg_blackboard::clip_middle(&name, 26))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut after, None, "Глобальная");
+                    for g in world.groups.iter().filter(|g| belongs(g.id) && g.reflection_plane.is_some()) {
+                        ui.selectable_value(&mut after, Some(g.id), format!("{} · #{}", g.name, g.id));
+                    }
+                });
+        });
+    });
+    if after != before {
+        world.set_planar_material_binding(material, after);
+        session.push(crate::editor::undo::Command::PlanarMaterialBinding { owner, material, before, after });
+    }
+}
+
 pub(crate) fn open_shader_button_ui(ui: &mut egui::Ui, session: &mut EditorSession, rel: &str) {
     if rel == "<не в реестре>" {
         return;

@@ -233,20 +233,30 @@ struct TestFrame {{
     gi_accum: vec4f,
     fog: vec4f,
     viewport: vec4f,
+    view: mat4x4f,
+    inv_view: mat4x4f,
+    view_proj: mat4x4f,
+    inv_view_proj: mat4x4f,
 }}
+const ident = mat4x4f(vec4f(1,0,0,0), vec4f(0,1,0,0), vec4f(0,0,1,0), vec4f(0,0,0,1));
+// Oblique near-plane example: depth varies with both projected X and Y.
+const proj = mat4x4f(vec4f(1,0,0.4,0), vec4f(0,1,0.15,0), vec4f(0,0,-1,-1), vec4f(0,0,-0.1,0));
+const iproj = mat4x4f(vec4f(1,0,0,4), vec4f(0,1,0,1.5), vec4f(0,0,0,-10), vec4f(0,0,-1,10));
 const frame = TestFrame(vec4f(0.1, 10.1, 1.0, 0.0), vec4f(0.0, 0.0, 0.0, 1.0),
-    vec4f(0.0, 0.0, 1.0, 0.0), vec4f(4.0, 4.0, 0.25, 0.25));
+    vec4f(0.0, 0.0, 1.0, 0.0), vec4f(4.0, 4.0, 0.25, 0.25), ident, ident, proj, iproj);
 @group(0) @binding(0) var g_depth: texture_depth_2d;
 @group(0) @binding(1) var<storage, read_write> result: array<f32>;
 const SG_PROBE_DEPTH_BIAS: f32 = 0.001;
 {reconstruction}
+fn project_to_uv(p: vec3f) -> vec2f {{ return vec2f(0.5) + p.xy / -p.z * vec2f(0.5, -0.5); }}
 {helpers}
 {probe_helpers}
 @compute @workgroup_size(1) fn cs_main() {{
     let n = vec3f(0.0, 1.0, 0.0);
     let above = vec3f(0.0, -1.0, 0.0);
     let below = -above;
-    let tir = vec3f(sqrt(0.75), 0.5, 0.0);
+    // Keep this analytic input constant through Naga override specialization.
+    const tir = vec3f(sqrt(0.75), 0.5, 0.0);
     let subcritical = vec3f(0.5, sqrt(0.75), 0.0);
     result[0] = glass_dielectric_fresnel(above, n, 1.33, false);
     result[1] = glass_dielectric_fresnel(below, n, 1.33, true);
@@ -294,6 +304,20 @@ const SG_PROBE_DEPTH_BIAS: f32 = 0.001;
     result[40] = glass_probe_distance(original, p);
     result[41] = glass_probe_distance(vec2f(-1.0), p);
 }}
+@compute @workgroup_size(1) fn cs_mirror() {{
+    let a = vec2f(0.25, 0.5);
+    let b = vec2f(0.75, 0.5);
+    result[42] = glass_view_depth(a, 0.75);
+    result[43] = glass_view_depth(b, 0.75);
+    let uv_b = glass_project_to_uv(glass_view_position(b, 0.75));
+    result[44] = uv_b.x; result[45] = uv_b.y;
+    // At right taps raw 0.8 is actually IN FRONT of raw 0.75 at the left.
+    let frag = vec4f(1.5, 1.5, 0.75, 1.0);
+    let blocked = glass_safe_scene_uv(vec2f(0.82, 0.375), frag);
+    result[46] = blocked.x; result[47] = blocked.y;
+    let clear = glass_safe_scene_uv(vec2f(0.875, 0.875), frag);
+    result[48] = clear.x; result[49] = clear.y;
+}}
 "#
     );
     let compute_shader = device.create_shader_module(ShaderModuleDescriptor {
@@ -308,32 +332,47 @@ const SG_PROBE_DEPTH_BIAS: f32 = 0.001;
         compilation_options: Default::default(),
         cache: None,
     });
+    let mirror_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+        label: Some("planar optical depth and refraction guard"),
+        layout: None,
+        module: &compute_shader,
+        entry_point: Some("cs_mirror"),
+        compilation_options: PipelineCompilationOptions {
+            constants: &[("GLASS_MIRROR_PROJECTION", 1.0)],
+            ..Default::default()
+        },
+        cache: None,
+    });
     let output = device.create_buffer(&BufferDescriptor {
         label: Some("water P0 outputs"),
-        size: 42 * 4,
+        size: 50 * 4,
         usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
     let readback = device.create_buffer(&BufferDescriptor {
         label: Some("water P0 readback"),
-        size: 42 * 4,
+        size: 50 * 4,
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let group = device.create_bind_group(&BindGroupDescriptor {
-        label: Some("water numeric test resources"),
-        layout: &compute_pipeline.get_bind_group_layout(0),
-        entries: &[
-            BindGroupEntry {
-                binding: 0,
-                resource: BindingResource::TextureView(&depth_view),
-            },
-            BindGroupEntry {
-                binding: 1,
-                resource: output.as_entire_binding(),
-            },
-        ],
-    });
+    let make_group = |pipeline: &ComputePipeline| {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("water numeric test resources"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&depth_view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: output.as_entire_binding(),
+                },
+            ],
+        })
+    };
+    let group = make_group(&compute_pipeline);
+    let mirror_group = make_group(&mirror_pipeline);
     let mut encoder = device.create_command_encoder(&Default::default());
     {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -359,10 +398,15 @@ const SG_PROBE_DEPTH_BIAS: f32 = 0.001;
         pass.set_pipeline(&compute_pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(&mirror_pipeline);
+        pass.set_bind_group(0, &mirror_group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
     }
-    encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 42 * 4);
+    encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 50 * 4);
     queue.submit([encoder.finish()]);
-    assert!(block_on(scope.pop()).is_none(), "water pipeline validation");
+    if let Some(error) = block_on(scope.pop()) {
+        panic!("water pipeline validation: {error}");
+    }
     let slice = readback.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(MapMode::Read, move |r| tx.send(r).unwrap());
@@ -414,6 +458,15 @@ const SG_PROBE_DEPTH_BIAS: f32 = 0.001;
     close(33, (-0.35f32).exp());
     close(34, (-0.35f32 * 12.0).exp());
     close(35, 0.0);
+    // z = .1 / (1 + .4*x_ndc + .15*y_ndc - storedDepth).
+    close(42, 2.);
+    close(43, 2. / 9.);
+    close(44, 0.75);
+    close(45, 0.5);
+    close(46, 0.375);
+    close(47, 0.375);
+    close(48, 0.875);
+    close(49, 0.875);
     close(36, (-0.35f32 * 3.0).exp());
     close(37, 1.0);
     close(38, 1.0);

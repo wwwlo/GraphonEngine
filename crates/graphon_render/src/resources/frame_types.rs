@@ -746,6 +746,15 @@ pub struct FrameResources {
     pub(crate) frame_has_sided_pbr: bool,
     pub(crate) frame_disable_sided_pbr: bool,
     pub(crate) frame_two_phase: bool,
+    /// Shared by preparation and encoding; never reuse an atlas from an earlier frame.
+    pub(crate) frame_planar_shadow_cascades: usize,
+    pub(crate) planar_resolved: crate::snapshot::PlanarSlotMap,
+    pub(crate) planar_frame_sizes: [Option<(u32,u32)>; crate::snapshot::MAX_PLANAR_CAPTURES],
+    pub(crate) planar_slot_upload: [Option<Buffer>; crate::snapshot::MAX_PLANAR_CAPTURES],
+    pub(crate) planar_slot_shadows: [usize; crate::snapshot::MAX_PLANAR_CAPTURES],
+    pub(crate) planar_slot_glass: [Vec<GraphDraw>; crate::snapshot::MAX_PLANAR_CAPTURES],
+    pub(crate) planar_capture_scheduled: bool,
+    pub(crate) planar_clear_clusters: bool,
     pub(crate) frame_history_hiz_scheduled: bool,
     /// Restart-only rollout flag. Leave the extra PSO unbuilt by default.
     pub(crate) forward_exact_depth_enabled: bool,
@@ -777,6 +786,7 @@ pub struct FrameResources {
     /// Непрямое освещение (фаза 5e): аддитивное применение к LightBuffer.
     pub indirect_apply_pipeline: RenderPipeline,
     pub glass_pipeline: RenderPipeline,
+    pub(crate) planar_glass_pipeline: RenderPipeline,
     pub glass_motion_pipeline: RenderPipeline,
     pub glass_deform_motion_pipeline: RenderPipeline,
     pub glass_deform_motion_reset_pipeline: RenderPipeline,
@@ -784,6 +794,7 @@ pub struct FrameResources {
     pub scene_color_copy_pipeline: RenderPipeline,
     /// Даунсэмпл мип-цепочек scene_color/gi_applied (размытие проб стекла).
     pub mip_blit_pipeline: RenderPipeline,
+    pub planar_mip_blit_pipeline: RenderPipeline,
     /// Частицы: premultiplied color, opt-in depth/motion и hot-air pass.
     pub particle_pipeline: RenderPipeline,
     pub particle_depth_pipeline: RenderPipeline,
@@ -815,6 +826,9 @@ pub struct FrameResources {
     pub(crate) fog_fields: super::fog_media::Fields,
     pub exposure_buffer: Buffer,
     pub cluster_buffer: Buffer,
+    /// Per-view light lists. Light records remain shared in world space.
+    pub(crate) planar_cluster_buffer: Buffer,
+    pub(crate) planar_clusters_had_lights: bool,
     pub gi_proxy_buffer: Buffer,
     pub(crate) native_rt: Option<crate::raytracing::hardware::LiveHardwareScene>,
     /// Вместимость gi_proxy_buffer (байт); растёт по требованию.
@@ -1087,6 +1101,12 @@ pub struct FrameResources {
     /// «Планарное отражение» берёт уровень по шероховатости, Э5 плана
     /// снятия ограничений; textureNumLevels должен видеть все уровни).
     pub(crate) planar_reflect_view: TextureView,
+    /// Array view consumed by receiver shaders; aliases the legacy texture for one plane.
+    pub(crate) planar_sample_view: TextureView,
+    pub(crate) planar_debug_slot: usize,
+    pub(crate) planar_white_array: TextureView,
+    pub(crate) planar_output_array: Option<Texture>,
+    pub(crate) planar_extra_targets: [Option<super::planar_targets::PlaneTarget>; 3],
     /// Вью на каждый уровень цепочки ([0] — single-mip: attachment пасса
     /// planar_reflection; [l+1] — цель рендер-блита даунсэмпла planar_mips).
     pub(crate) planar_reflect_mips: Vec<TextureView>,
@@ -1524,7 +1544,9 @@ pub(crate) struct FramePipelines {
     pub(crate) indirect_apply_pipeline: RenderPipeline,
     pub(crate) scene_color_copy_pipeline: RenderPipeline,
     pub(crate) mip_blit_pipeline: RenderPipeline,
+    pub(crate) planar_mip_blit_pipeline: RenderPipeline,
     pub(crate) glass_pipeline: RenderPipeline,
+    pub(crate) planar_glass_pipeline: RenderPipeline,
     pub(crate) glass_motion_pipeline: RenderPipeline,
     pub(crate) glass_deform_motion_pipeline: RenderPipeline,
     pub(crate) glass_deform_motion_reset_pipeline: RenderPipeline,
@@ -1584,6 +1606,7 @@ pub(crate) struct FrameBuffers {
     pub(crate) fog_params_buffer: Buffer,
     pub(crate) exposure_buffer: Buffer,
     pub(crate) cluster_buffer: Buffer,
+    pub(crate) planar_cluster_buffer: Buffer,
     pub(crate) gi_proxy_buffer: Buffer,
     pub(crate) skin_palette_buffer: Buffer,
     pub(crate) prev_skin_palette_buffer: Buffer,

@@ -91,6 +91,8 @@ pub(crate) fn inspect_group(
     let mut dirty_canvas = false;
     let mut spline = before.spline.clone();
     let mut dirty_spline = false;
+    let mut reflection_plane = before.reflection_plane.clone();
+    let mut dirty_plane = false;
 
     // Сущность префаб-инстанса: бейдж + revert (тот же механизм, что у
     // объектов — слоты обобщены).
@@ -118,7 +120,9 @@ pub(crate) fn inspect_group(
     dirty_name |= name_edit_ui(ui, &mut name_edit);
     type_id_rows_ui(
         ui,
-        if before.spline.is_some() {
+        if before.reflection_plane.is_some() {
+            "Плоскость отражения"
+        } else if before.spline.is_some() {
             "Сплайн"
         } else if before.canvas.is_some() {
             "Канвас"
@@ -143,12 +147,24 @@ pub(crate) fn inspect_group(
         }
     }
 
+    if let Some(plane) = &mut reflection_plane {
+        section_ui(ui, "grp_reflection_plane", "Планарное отражение", |ui| {
+            dirty_plane |= ui.checkbox(&mut plane.enabled, "Захват включён").changed();
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Масштаб захвата");
+                dirty_plane |= ui.add(egui::DragValue::new(&mut plane.scale)
+                    .range(0.25..=1.0).speed(0.01)).changed();
+            });
+            dirty_plane |= ui.checkbox(&mut plane.shadows, "Тени в отражении").changed();
+            ui.weak("Поверхность лежит в локальной плоскости XZ. Нормаль направлена вдоль +Y.");
+        });
+    }
     node_script_section_ui(ui, world, session, EntitySlot::Group(gi));
     deformable_section_ui(ui, world, session, before.id);
     if before.canvas.is_some() {
         canvas_section_ui(ui, world, &mut canvas, &mut dirty_canvas);
     }
-    if spline.is_none()
+    if reflection_plane.is_none() && spline.is_none()
         && ui
             .button("＋ Добавить компонент «Сплайн»")
             .on_hover_text("Преобразовать пустышку в scene-level spline, сохранив hierarchy")
@@ -178,10 +194,11 @@ pub(crate) fn inspect_group(
     }
     dirty_tags = tags_edit_section(ui, world, &mut tags);
 
-    if !dirty_name && !dirty_transform && !dirty_tags && !dirty_canvas && !dirty_spline {
+    if !dirty_name && !dirty_transform && !dirty_tags && !dirty_canvas && !dirty_spline && !dirty_plane {
         return;
     }
     let mut after = before.clone();
+    if dirty_plane { after.reflection_plane = reflection_plane; }
     if dirty_name {
         after.name = name_edit;
     }

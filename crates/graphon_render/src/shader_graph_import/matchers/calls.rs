@@ -481,7 +481,7 @@ fn planar_shape_p(r: &Rhs) -> bool {
         return false;
     };
     op == "*"
-        && raw_is(l, "planar_params.view_proj")
+        && (raw_is(l, "planar_params.view_proj") || l.render() == "sg_planar_vp(object)")
         && matches!(&**rr, Rhs::Ctor(name, args) if name == "vec4f"
             && args.len() == 2
             && raw_is(&args[0], "in.world")
@@ -530,9 +530,16 @@ fn planar_shape_uv_base(id: u64, r: &Rhs) -> bool {
     if op != "+" || !half(rr) {
         return false;
     }
+    // Current top-left viewport convention; also recognize older exports,
+    // whose texture-space conversion used a positive scale on both axes.
+    let scale = |r: &Rhs| {
+        half(r)
+            || matches!(r, Rhs::Ctor(name, args) if name == "vec2f"
+            && args.len() == 2 && args[0].render() == "0.5" && args[1].render() == "-0.5")
+    };
     let div = format!("sg{id}_p.xy");
     let div_w = format!("sg{id}_p.w");
-    matches!(&**l, Rhs::Bin(op2, l2, r2) if op2 == "*" && half(r2)
+    matches!(&**l, Rhs::Bin(op2, l2, r2) if op2 == "*" && scale(r2)
         && matches!(&**l2, Rhs::Bin(op3, l3, r3) if op3 == "/"
             && raw_is(l3, &div) && raw_is(r3, &div_w)))
 }
@@ -580,7 +587,8 @@ fn planar_shape_ok(id: u64, r: &Rhs) -> Result<(), String> {
     };
     let checks: [(bool, &str); 4] = [
         (
-            cmp_lit(conds[0], "planar_params.enabled", ">", "0.5"),
+            cmp_lit(conds[0], "planar_params.enabled", ">", "0.5")
+                || matches!(conds[0], Rhs::Bin(op,l,r) if op == ">" && l.render() == "sg_planar_enabled(object)" && r.render() == "0.5"),
             "enabled > 0.5",
         ),
         (cmp_lit(conds[1], &p_w, ">", "0.0"), "p.w > 0.0"),
@@ -622,6 +630,9 @@ fn planar_shape_final(id: u64, r: &Rhs) -> bool {
         return false;
     };
     let uv = format!("sg{id}_uv");
+    if sn == "sg_planar_sample" {
+        return sa.len() == 3 && raw_is(&sa[0], "object") && raw_is(&sa[1], &uv);
+    }
     if sn != "textureSampleLevel"
         || sa.len() != 4
         || !raw_is(&sa[0], "planar_reflect_tex")
@@ -659,6 +670,9 @@ fn planar_rough_term(id: u64, r: &Rhs) -> Option<Rhs> {
         return None;
     };
     let uv = format!("sg{id}_uv");
+    if sn == "sg_planar_sample" && sa.len() == 3 && raw_is(&sa[0], "object") && raw_is(&sa[1], &uv) {
+        return (sa[2].render() != "0.0").then(|| sa[2].clone());
+    }
     if sn != "textureSampleLevel" || sa.len() != 4 || !raw_is(&sa[2], &uv) {
         return None;
     }

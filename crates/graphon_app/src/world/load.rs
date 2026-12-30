@@ -497,6 +497,7 @@ impl World {
                             script_params: g.script_params.clone(),
                             canvas: g.canvas.clone(),
                             spline: g.spline.clone(),
+                            reflection_plane: g.reflection_plane.clone(),
                         }
                     })
                     .collect();
@@ -891,6 +892,8 @@ impl World {
             ui: std::cell::RefCell::new(None),
             ui_src: std::collections::BTreeMap::new(),
             ui_input_mode: super::UiInputMode::default(),
+            planar_material_bindings: scene.planar_material_bindings.clone(),
+            inactive_planar_bindings: Default::default(),
             probe_volumes: scene
                 .probe_volumes
                 .iter()

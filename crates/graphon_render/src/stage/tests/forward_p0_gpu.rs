@@ -623,3 +623,6 @@ mod late_decal;
 
 #[path = "forward_p1_parity.rs"]
 mod p1_parity;
+
+#[path = "planar_cluster_gpu.rs"]
+mod planar_cluster_gpu;

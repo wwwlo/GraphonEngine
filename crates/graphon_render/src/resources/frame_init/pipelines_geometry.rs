@@ -34,6 +34,7 @@ pub(crate) struct GeometryPipelines {
     pub(crate) debug_overdraw_skinned_pipeline: PbrCullPipeline,
     pub(crate) decal_pipeline: RenderPipeline,
     pub(crate) glass_pipeline: RenderPipeline,
+    pub(crate) planar_glass_pipeline: RenderPipeline,
     pub(crate) glass_motion_pipeline: RenderPipeline,
     pub(crate) glass_deform_motion_pipeline: RenderPipeline,
     pub(crate) glass_deform_motion_reset_pipeline: RenderPipeline,
@@ -668,7 +669,7 @@ impl GeometryPipelines {
         // треугольников перевёрнута, cull флипаем. Таргет — Rgba16Float
         // планарного буфера.
         let planar_targets = &[Some(ColorTargetState {
-            format: TextureFormat::Rgba16Float,
+            format: REFLECTION_CAPTURE_FORMAT,
             blend: None,
             write_mask: ColorWrites::ALL,
         })];
@@ -997,40 +998,69 @@ impl GeometryPipelines {
 
         // Стекло (webray-диэлектрик в реальном времени): forward-пасс поверх
         // LightBuffer, depth read-only, цвет — replace (фон внутри рефракции).
-        let glass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("glass forward"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_glass)],
-            )),
-            vertex: VertexState {
-                module: &glass_shader,
-                entry_point: Some("vs_glass"),
-                buffers: &[Some(vertex_layout())],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(FragmentState {
-                module: &glass_shader,
-                entry_point: Some("fs_glass"),
-                targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::light_buffer_format(),
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        // The reflection reverses winding. Even with culling disabled, the
+        // physical Glass dielectric relies on front_facing to distinguish
+        // entry from exit, including total internal reflection.
+        let make_glass = |label, front_face, format| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_glass)],
+                )),
+                vertex: VertexState {
+                    module: &glass_shader,
+                    entry_point: Some("vs_glass"),
+                    buffers: &[Some(vertex_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &glass_shader,
+                    entry_point: Some("fs_glass"),
+                    targets: &[Some(ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[(
+                            "GLASS_MIRROR_PROJECTION",
+                            if front_face == wgpu::FrontFace::Cw {
+                                1.0
+                            } else {
+                                0.0
+                            },
+                        )],
+                        ..Default::default()
+                    },
+                }),
+                primitive: PrimitiveState {
+                    front_face,
+                    ..Default::default()
+                },
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let glass_pipeline = make_glass(
+            "glass forward",
+            wgpu::FrontFace::Ccw,
+            gbuffer_spec::light_buffer_format(),
+        );
+        let planar_glass_pipeline = make_glass(
+            "planar glass forward",
+            wgpu::FrontFace::Cw,
+            REFLECTION_CAPTURE_FORMAT,
+        );
 
         // Transparent velocity keeps its own premultiplied RGBA16F surface:
         // the final resolve composites it over opaque motion before TAA.
@@ -1239,6 +1269,7 @@ impl GeometryPipelines {
             debug_overdraw_skinned_pipeline,
             decal_pipeline,
             glass_pipeline,
+            planar_glass_pipeline,
             glass_motion_pipeline,
             glass_deform_motion_pipeline,
             glass_deform_motion_reset_pipeline,

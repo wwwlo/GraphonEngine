@@ -217,6 +217,7 @@ impl World {
                 .extend(kids);
         }
 
+        self.store_inactive_planar_bindings(&ids, &additive.planar_material_bindings);
         self.recompute_hierarchy();
         self.touch();
         ids
@@ -228,6 +229,7 @@ impl World {
     /// коллекции чистятся, джойнты/аниматоры/префаб-связи/игровая камера
     /// следуют за выжившими; иерархия пересобирается.
     pub fn remove_entities_by_ids(&mut self, ids: &std::collections::HashSet<u64>) {
+        self.inactive_planar_bindings.retain(|id,_| !ids.contains(id));
         self.instances.retain(|o| !ids.contains(&o.id));
         self.scene_scatter.retain(|f| !ids.contains(&f.owner.id));
         self.groups.retain(|g| !ids.contains(&g.id));

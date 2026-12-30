@@ -5489,6 +5489,8 @@ impl World {
             emitters: self.emitters.clone(),
             particles: self.particles.clone(),
             decals: self.decals.clone(),
+            planar_material_bindings: self.planar_material_bindings.clone(),
+            inactive_planar_bindings: self.inactive_planar_bindings.clone(),
             post_volumes: self.post_volumes.clone(),
             animators: self.animators.clone(),
             fog_volume_nodes: self.fog_volume_nodes.clone(),
@@ -5537,6 +5539,8 @@ impl World {
         self.emitters = s.emitters;
         self.particles = s.particles;
         self.decals = s.decals;
+        self.planar_material_bindings = s.planar_material_bindings;
+        self.inactive_planar_bindings = s.inactive_planar_bindings;
         self.post_volumes = s.post_volumes;
         self.animators = s.animators;
         self.fog_volume_nodes = s.fog_volume_nodes;

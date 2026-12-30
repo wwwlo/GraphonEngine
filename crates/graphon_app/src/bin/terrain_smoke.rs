@@ -65,6 +65,7 @@ fn main() {
         script_params: Default::default(),
         canvas: None,
         spline: None,
+        reflection_plane: None,
     });
     let material = SceneMaterial {
         albedo: [0.42, 0.47, 0.32],

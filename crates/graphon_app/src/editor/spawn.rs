@@ -30,6 +30,7 @@ impl EditorSession {
             script_params: Default::default(),
             canvas: None,
             spline: None,
+            reflection_plane: None,
         };
         let idx = world.groups.len();
         world.groups.push(node.clone());
@@ -213,6 +214,19 @@ impl EditorSession {
         world.touch();
     }
 
+    /// A mirror gets the same persistent identity, parent transform and undo entry as any group.
+    pub fn add_reflection_plane(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_group(world, at_px);
+        let idx = world.groups.len() - 1;
+        let group = &mut world.groups[idx];
+        group.name = format!("Reflection Plane {}", self.spawned);
+        group.reflection_plane = Some(crate::scene::SceneReflectionPlane::default());
+        if let Some(Command::GroupAdd { idx: add_idx, node }) = self.undo.last_mut() {
+            if *add_idx == idx { *node = group.clone(); }
+        }
+        world.touch();
+    }
+
     /// Универсальный scene-level spline. Компонент живёт на GroupNode:
     /// hierarchy/transform/tags/Behavior работают тем же путём, что у
     /// обычной пустышки, а points хранятся локально.
@@ -252,6 +266,7 @@ impl EditorSession {
             script_params: Default::default(),
             canvas: Some(crate::scene::SceneCanvas::default()),
             spline: None,
+            reflection_plane: None,
         };
         let idx = world.groups.len();
         world.groups.push(node.clone());
@@ -1227,12 +1242,14 @@ impl EditorSession {
     /// assets/prefabs/<имя>.gesp + meta-uid. Мутации мира нет — команда
     /// undo не нужна (как импорт ассета).
     pub fn create_prefab_from_selected(&mut self, world: &mut World, name: &str) {
-        let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
+        let root = self.selected.and_then(|i| world.instances.get(i).map(|o| o.id))
+            .or_else(|| self.selected_group.and_then(|i| world.groups.get(i).map(|g| g.id)));
+        let Some(root) = root else {
             log::info!("создать префаб нечего — нет выделения");
             self.add_toast(Kind::Warn, "Создать префаб нечего — нет выделения");
             return;
         };
-        match world.create_prefab_from(idx, name) {
+        match world.create_node_prefab(root, name) {
             Ok(rel) => {
                 log::info!("готово: {rel} (спавн — из Content Browser)");
                 self.add_toast(Kind::Success, format!("Префаб сохранён: {rel}"));

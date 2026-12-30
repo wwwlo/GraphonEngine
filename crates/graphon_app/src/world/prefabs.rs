@@ -456,8 +456,12 @@ impl World {
                 script_params: g.script_params.clone(),
                 canvas: g.canvas.clone(),
                 spline: g.spline.clone(),
+                reflection_plane: g.reflection_plane.clone(),
             });
         }
+        // A standalone mirror is a valid prefab even when it contains no mesh at all.
+        let root_entity = root_entity.or_else(|| content.groups.iter()
+            .find(|g| g.parent.is_none()).map(|g| id_map[&g.id]));
         let root_entity = match root_entity {
             Some(r) => r,
             None => {
@@ -840,26 +844,21 @@ impl World {
         else {
             return Mat4::IDENTITY;
         };
-        let Some(root) = self.instances.iter().find(|o| o.id == inst.root_entity) else {
-            return Mat4::IDENTITY;
-        };
-        let root_local = inst
-            .template
-            .objects
-            .iter()
-            .find(|o| {
-                o.parent.is_none()
-                    && crate::scene::derived_id(inst.instance_id, o.id) == inst.root_entity
-            })
-            .map(|t| {
-                trs(
-                    vec3(t.pos[0], t.pos[1], t.pos[2]),
-                    vec3(t.rot_x, t.rot_y, t.rot_z),
-                    vec3(t.scale[0], t.scale[1], t.scale[2]),
-                )
-            })
-            .unwrap_or(Mat4::IDENTITY);
-        root.instance.transform * root_local.inverse()
+        let root_world = self.instances.iter().find(|o| o.id == inst.root_entity)
+            .map(|o| o.instance.transform)
+            .or_else(|| self.groups.iter().find(|g| g.id == inst.root_entity).map(|g| g.transform));
+        let Some(root_world) = root_world else { return Mat4::IDENTITY; };
+        let template_id = self.prefab_links.get(&inst.root_entity).map(|link| link.template_id);
+        let is_root = |id| template_id.map_or_else(
+            || crate::scene::derived_id(instance_id, id) == inst.root_entity,
+            |template| template == id,
+        );
+        let root_trs = inst.template.objects.iter().find(|n| is_root(n.id))
+            .map(|n| (n.pos, [n.rot_x,n.rot_y,n.rot_z], n.scale))
+            .or_else(|| inst.template.groups.iter().find(|n| is_root(n.id))
+                .map(|n| (n.pos, [n.rot_x,n.rot_y,n.rot_z], n.scale)));
+        let local = root_trs.map_or(Mat4::IDENTITY, |(p,r,s)| trs(p.into(),r.into(),s.into()));
+        root_world * local.inverse()
     }
 
     /// Слоты и значения живых сущностей по списку scene-id (для undo-
@@ -1189,6 +1188,7 @@ impl World {
                 script_params: t.script_params.clone(),
                 canvas: t.canvas.clone(),
                 spline: t.spline.clone(),
+                reflection_plane: t.reflection_plane.clone(),
             }));
         }
         if let Some(t) = inst
@@ -1506,6 +1506,10 @@ impl World {
     /// meta-uid. Возвращает путь относительно assets/.
     pub fn create_prefab_from(&mut self, root_idx: usize, name: &str) -> Result<String, String> {
         let root_id = self.instances.get(root_idx).ok_or("индекс вне сцены")?.id;
+        self.create_node_prefab(root_id, name)
+    }
+
+    pub(crate) fn create_node_prefab(&mut self, root_id: u64, name: &str) -> Result<String, String> {
         // Поддерево: корень + потомки в порядке дерева (родители раньше
         // детей — файл читается рекурсивно, порядок важен).
         let mut ids = vec![root_id];
@@ -1537,7 +1541,7 @@ impl World {
             .filter_map(|id| self.groups.iter().position(|g| g.id == *id))
             .filter_map(|i| crate::scene::author_group(self, i))
             .collect();
-        if objects.is_empty() {
+        if objects.is_empty() && groups.is_empty() {
             return Err("поддерево не авторовалось".into());
         }
         let scene = crate::scene::content_scene(

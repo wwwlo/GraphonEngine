@@ -1016,6 +1016,11 @@ pub(crate) fn material_body_ui(
         .shader
         .as_ref()
         .is_some_and(|g| g.uid != 0 || !g.path.is_empty());
+    if matches!(root_uid.and_then(|id| world.shader_kind_of(id)), Some(SgKind::Surface | SgKind::Glass)) {
+        if let Some(material) = world.material_asset_uid_of(rel) {
+            crate::editor::inspector::planar_material_row(ui, world, session, material);
+        }
+    }
     let mut dirty = crate::editor::inspector::surface_type_row_ui(ui, &mut mat.transparent);
     dirty |=
         crate::editor::inspector::glass_depth_row_ui(ui, mat.transparent, &mut mat.glass_depth);

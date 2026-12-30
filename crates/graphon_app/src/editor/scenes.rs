@@ -146,6 +146,9 @@ impl EditorSession {
         if let Some(next) = self.scene_index(handle) {
             if let Some(current) = self.scene_index(self.active_scene) {
                 self.scenes[current].capture_post(world);
+                let scene = &mut self.scenes[current];
+                scene.source.planar_material_bindings.clone_from(&world.planar_material_bindings);
+                world.store_inactive_planar_bindings(&scene.entity_ids, &scene.source.planar_material_bindings);
                 self.scenes[current]
                     .source
                     .time_of_day
@@ -154,6 +157,11 @@ impl EditorSession {
                     crate::scene::SceneFogSettings::from_world_fog(world);
             }
             self.scenes[next].restore_post(world);
+            let scene = &self.scenes[next];
+            for id in &scene.entity_ids {
+                world.inactive_planar_bindings.remove(id);
+            }
+            world.planar_material_bindings.clone_from(&scene.source.planar_material_bindings);
             world
                 .time_of_day
                 .clone_from(&self.scenes[next].source.time_of_day);

@@ -227,6 +227,7 @@ fn run() -> Result<String, String> {
         script_params: Default::default(),
         canvas: None,
         spline: None,
+        reflection_plane: None,
     });
 
     let material = SceneMaterial {

@@ -1313,9 +1313,18 @@ pub fn pack_object_template(
     instance: &crate::snapshot::InstanceSnapshot,
     meshes: &crate::mesh::MeshLibrary,
 ) -> ScatterTemplate {
+    pack_planar_object_template(instance, meshes, 1)
+}
+
+pub fn pack_planar_object_template(
+    instance: &crate::snapshot::InstanceSnapshot,
+    meshes: &crate::mesh::MeshLibrary,
+    planar_slot: u32,
+) -> ScatterTemplate {
     let mut record = [0.0f32; (SCATTER_RECORD_BYTES / 4) as usize];
     crate::stage::write_instance_record(instance, meshes, 0, false, false, 0.0, false, &mut record);
     // GPU-only scatter is kept double-sided; it has no authored Object membership.
+    record[crate::stage::PLANAR_SLOT_WORD] = planar_slot as f32;
     crate::stage::use_legacy_pbr_routing(instance, &mut record);
     record
 }

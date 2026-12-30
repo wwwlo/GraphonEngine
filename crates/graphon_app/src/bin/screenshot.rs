@@ -26,14 +26,27 @@ fn main() {
     let hardware = info.device_type != wgpu::DeviceType::Cpu;
     log::info!(
         "screenshot hardware_gpu={hardware} adapter={} type={:?} backend={:?} driver={} ({})",
-        info.name, info.device_type, info.backend, info.driver, info.driver_info
+        info.name,
+        info.device_type,
+        info.backend,
+        info.driver,
+        info.driver_info
     );
     if std::env::var("GRAPHON_REQUIRE_HARDWARE").as_deref() == Ok("1") {
         assert!(hardware, "hardware screenshot required; got {info:?}");
     }
+    // Test harness opt-in: match the native editor HDR path without changing
+    // the default screenshot format or any editor/project setting.
+    let mut required_features = graphon_gfx::hybrid_refraction_features(&adapter);
+    if std::env::var("GRAPHON_SCREENSHOT_NATIVE_HDR").as_deref() == Ok("1") {
+        let hdr_format = graphon_gfx::pick_light_buffer_format(&adapter);
+        graphon_render::passes::gbuffer::init_light_buffer_format(hdr_format);
+        required_features |= adapter.features() & wgpu::Features::RG11B10UFLOAT_RENDERABLE;
+        log::info!("screenshot native HDR format={hdr_format:?}");
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("screenshot device"),
-        required_features: graphon_gfx::hybrid_refraction_features(&adapter),
+        required_features,
         // 5-MRT GBuffer — см. комментарий в graphon_gfx::Gfx::new.
         // Лимиты — desktop_limits() (5-MRT GBuffer + текстуры композита).
         required_limits: graphon_gfx::desktop_limits(&adapter),
@@ -276,6 +289,13 @@ fn main() {
         }
         // Доля кадра под таргет зеркала (Э2 плана снятия ограничений):
         // A/B качества planar — GRAPHON_PLANAR_SCALE=0.25…1.0.
+        if let Ok(offset) = std::env::var("GRAPHON_PLANAR_OFFSET") {
+            if let Ok(offset) = offset.parse::<f32>() {
+                if offset.is_finite() {
+                    world.planar_plane_y = offset;
+                }
+            }
+        }
         if let Ok(v) = std::env::var("GRAPHON_PLANAR_SCALE") {
             if let Ok(scale) = v.parse::<f32>() {
                 world.planar_reflection_scale = scale;

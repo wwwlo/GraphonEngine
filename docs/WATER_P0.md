@@ -27,11 +27,11 @@ The GPU regression compiles the actual generated water graph pipeline and execut
 - Material Glass Depth participation defaults to enabled for old assets. It is independent of the graph's forward ZWrite setting. Forward ZWrite uses separate, lazily allocated color and motion replay depth attachments copied from opaque depth, preserving a read-only opaque depth source for optical sampling. Both replays use identical draw order and depth state. Nonstandard depth comparison / ZWrite disables Hybrid/OIT for the frame and uses Sorted, rather than relying on object-center order inside a K-buffer collection. The global Glass Depth switch is persisted.
 - Project settings select the default material for the Water Surface creation command by asset reference. Missing or invalid references produce a warning instead of silently assigning a different material.
 
-The renderer still has a single global planar capture. Multiple independent capture planes require additional capture resources and scheduling; they are not implemented by these changes.
+Water P0 originally had a single global planar capture. Planar Reflection P1 adds independent scene planes and material bindings; see [Planar Reflection P1](PLANAR_REFLECTION_P1.md) for current limits.
 
 ## Required follow-up: Multiple Planar Reflections
 
-**Status: required, not implemented.** Replace the single global planar capture with support for multiple independent reflection planes in the same scene.
+**Status: P1 implemented with bounded slots.** See [Planar Reflection P1](PLANAR_REFLECTION_P1.md). The following original requirements describe the broader follow-up scope.
 
 - Define reflection planes as scene components with independent transforms, resolution, visibility and update settings.
 - Assign independent mirrored cameras, clipping planes and GPU color/depth resources (or array layers) to active captures.

@@ -247,6 +247,9 @@ pub const BRDF_LUT_SIZE: u32 = 64;
 /// фиксированная 960×540 — цена прохода не следовала за render scale).
 /// Снапшот кладёт долю в `PlanarSnapshot::scale`; диапазон клампится.
 pub const PLANAR_REFLECTION_MIN_SCALE: f32 = 0.25;
+/// Shared HDR format for probe and planar capture pipelines. It is independent
+/// of the main camera's adapter-selected HDR format (R11G11B10 or RGBA16F).
+pub const REFLECTION_CAPTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const PLANAR_REFLECTION_MAX_SCALE: f32 = 1.0;
 /// Дефолт доли (узел «Мир»/панель): половина линейного разрешения кадра.
 pub const PLANAR_REFLECTION_DEFAULT_SCALE: f32 = 0.5;
@@ -281,6 +284,7 @@ pub fn planar_target_size(internal: (u32, u32), scale: f32) -> (u32, u32) {
 /// PlanarParams: 16×f32 зеркальный view_proj + plane_y/enabled/inv_res —
 /// 80 Б, слот 96. Пишется prepare'ем каждый кадр при включённой плоскости.
 pub const PLANAR_PARAMS_SIZE: u64 = 96;
+pub const PLANAR_TABLE_BYTES: u64 = 4 * PLANAR_PARAMS_SIZE;
 /// Байт-смещение страницы параметров (выравнивание динамического offset'а
 /// uniform — 256 Б).
 pub fn sg_params_page_offset(page: usize) -> u32 {

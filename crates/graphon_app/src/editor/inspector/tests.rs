@@ -558,6 +558,10 @@ mod material_pass_section_guard {
                     sm.material_asset = if asset { uid } else { 0 };
                     sm.material.shader = if asset { 0 } else { shader_uid };
                     let mut session = crate::editor::test_session();
+                    session.reset_scenes("test.ges".into(), &crate::scene::SceneData::demo(), &world);
+                    if asset {
+                        world.set_planar_material_binding(uid, Some(77));
+                    }
                     session.details.open = true;
                     session.details.docked = docked;
                     session.selected_surface = Some(0);
@@ -574,6 +578,10 @@ mod material_pass_section_guard {
                     let _ = run_details(&ctx, &mut world, &mut session);
                     let _ = run_details(&ctx, &mut world, &mut session);
                     let texts = run_details(&ctx, &mut world, &mut session);
+                    if asset {
+                        assert_visible(&texts, "Плоскость отражения");
+                        assert_visible(&texts, "Отсутствует: #77");
+                    }
                     assert_visible(&texts, "Участие в Glass Depth");
                     assert_visible(&texts, "IOR");
                 }
@@ -1358,3 +1366,35 @@ mod sky_selection_guard;
 
 #[path = "time_of_day_guard.rs"]
 mod time_of_day_guard;
+
+#[test]
+fn reflection_plane_inspector_controls_visible_in_narrow_panel() {
+    let mut world = crate::world::World::from_scene(&crate::scene::SceneData::empty());
+    let mut session = crate::editor::test_session();
+    session.add_reflection_plane(&mut world, (10., 10.));
+    let idx = session.selected_group.unwrap();
+    let ctx = egui::Context::default();
+    let mut visible = Vec::new();
+    for frame in 0..3 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO, egui::vec2(320., 720.),
+            )),
+            time: Some(frame as f64 / 60.0),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| inspect_group(ui, &mut world, idx, &mut session));
+        out.textures_delta.clear();
+        visible = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::epaint::Shape::Text(t)
+                if s.clip_rect.intersects(egui::Rect::from_min_size(t.pos, t.galley.size())) =>
+            {
+                Some(t.galley.job.text.clone())
+            }
+            _ => None,
+        }).collect::<Vec<_>>();
+    }
+    for label in ["Планарное отражение", "Захват включён", "Масштаб захвата", "Тени в отражении"] {
+        assert!(visible.iter().any(|s| s.contains(label)), "missing {label}: {visible:?}");
+    }
+}

@@ -196,7 +196,7 @@ impl FrameResources {
             &self.sg_material_params_buffer,
             &self.sg_env_view,
             &self.planar_params_buffer,
-            &self.planar_reflect_view,
+            &self.planar_sample_view,
             &self.sg_preset_samplers,
             &self.point_shadow_atlas_view,
             &self.probe_meta_buffer,
@@ -221,7 +221,7 @@ impl FrameResources {
             &self.sg_material_params_buffer,
             &self.sg_env_view,
             &self.planar_zero_params_buffer,
-            &self.planar_white_view,
+            &self.planar_white_array,
             &self.sg_preset_samplers,
             &self.point_shadow_atlas_view,
             &self.probe_meta_buffer,
@@ -244,7 +244,7 @@ impl FrameResources {
             &self.sg_material_params_buffer,
             &self.sg_env_view,
             &self.planar_zero_params_buffer,
-            &self.planar_white_view,
+            &self.planar_white_array,
             &self.sg_preset_samplers,
             &self.point_shadow_atlas_view,
             &self.probe_meta_buffer,
@@ -931,8 +931,9 @@ impl FrameResources {
             &self.rt,
             &self.linear_sampler,
             &self.planar_params_buffer,
-            &self.planar_reflect_view,
+            &self.planar_sample_view,
         );
+        self.rebind_planar_capture_groups(device);
         self.rebuild_glass_sg_group(device);
         self.shadow_mesh_ids =
             uniform_buffer(device, "shadow mesh ids", capacity * UNIFORM_SLOT_BYTES);
@@ -1298,7 +1299,7 @@ impl FrameResources {
     /// (боевую и «зеркально-безопасную»), стекольные пары, rt-группы
     /// (композит, debug-вью 50). Пайплайны не трогаем — размер в них не
     /// зашит. Вызывается из render() рядом с ensure_size.
-    pub fn ensure_planar_size(&mut self, device: &Device, size: (u32, u32)) -> bool {
+    pub(super) fn resize_legacy_planar_target(&mut self, device: &Device, size: (u32, u32)) -> bool {
         if self.planar_size == size {
             return false;
         }
@@ -1307,14 +1308,12 @@ impl FrameResources {
             self.planar_size,
             size
         );
-        // Таргет — мип-цепочка (Э5): базовое вью вся цепочка (сэмплинг с
-        // LOD по шероховатости), [0] — single-mip attachment пасса. Формат
-        // как у экранных цепочек (общий mip_blit; дефолт Rgba16Float).
+        // Keep mirror capture format independent of camera HDR, on every resize.
         let (planar_reflect_tex, planar_reflect_view, planar_reflect_mips) =
             super::render_targets::rt_texture_mips(
                 device,
                 "planar reflection",
-                gbuffer_spec::light_buffer_format(),
+                REFLECTION_CAPTURE_FORMAT,
                 size,
                 TextureUsages::COPY_SRC,
             );
@@ -1357,7 +1356,7 @@ impl FrameResources {
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: gbuffer_spec::light_buffer_format(),
+            format: REFLECTION_CAPTURE_FORMAT,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -1372,20 +1371,6 @@ impl FrameResources {
             &self.rt.ui_overlay,
         );
         self.planar_size = size;
-        // Группы с биндингом вью таргета (аргументы — как в ensure_cull_capacity).
-        self.rebuild_geometry_sg_group(device);
-        self.groups.glass = Self::build_glass_group(
-            device,
-            &self.bgl_glass,
-            self.sky_env_binding(),
-            &self.instances_buffer,
-            &self.cull_buffer,
-            &self.rt,
-            &self.linear_sampler,
-            &self.planar_params_buffer,
-            &self.planar_reflect_view,
-        );
-        self.rebuild_rt_groups(device);
         true
     }
 
@@ -1402,25 +1387,14 @@ impl FrameResources {
             &self.linear_sampler,
             &self.graph_params_buffer,
             &self.planar_params_buffer,
-            &self.planar_reflect_view,
+            &self.planar_sample_view,
         );
     }
 
     /// Пересборка всех rt-групп (вынесено из ensure_size): та же операция
     /// нужна при смене размера теневого атласа (ensure_shadow_atlas).
     pub(crate) fn rebuild_rt_groups(&mut self, device: &Device) {
-        self.planar_glass_group = Self::build_planar_glass_group(
-            device,
-            &self.bgl_glass,
-            &self.instances_buffer,
-            &self.cull_buffer,
-            &self.planar_scene_view,
-            &self.planar_reflect_depth,
-            &self.linear_sampler,
-            &self.planar_zero_params_buffer,
-            &self.planar_white_view,
-            self.sky_env_binding(),
-        );
+        self.rebind_planar_capture_groups(device);
         // SG glass samples scene color, depth and applied GI from the current RT.
         // GI quality/mode switches can replace all RTs without resizing the window.
         self.rebuild_glass_sg_group(device);
@@ -1460,6 +1434,7 @@ impl FrameResources {
             &self.fog_noise_view,
             self.fog_fields.views(),
             &self.planar_reflect_view,
+            &self.planar_sample_view,
             &self.planar_params_buffer,
             &self.ssr_acc_params,
             &self.probe_cube_view,
@@ -4991,13 +4966,25 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 source: ShaderSource::Wgsl(source.into()),
             });
             let targets = gbuffer_target_states(self.normals_mode);
-            let pipe = |entry, skinned| mk(fill_module, &shader, &fill_layout,
-                entry, "fs_forward_fill", &targets, fill_depth.clone(), skinned);
+            let pipe = |entry, skinned| {
+                mk(
+                    fill_module,
+                    &shader,
+                    &fill_layout,
+                    entry,
+                    "fs_forward_fill",
+                    &targets,
+                    fill_depth.clone(),
+                    skinned,
+                )
+            };
             let pair = (pipe("vs_mesh", false), pipe("vs_mesh_skinned", true));
             if let Some(error) = captured_validation_error(device, guard) {
                 log::warn!("{label}: Forward prelit Fill unavailable: {error}");
                 None
-            } else { Some(pair) }
+            } else {
+                Some(pair)
+            }
         });
         let mut pipes = crate::resources::SurfaceForwardPipes {
             prelit_fill,
@@ -5203,10 +5190,19 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         )?;
         let prelit_source = (self.forward_fill_reuse_enabled
             && crate::passes::forward_lit::supports_prelit_fill(graph, state))
-            .then(|| fill_src.replace("//%SG_PRELIT_FIELD%", "@location(0) prelit: vec4f,")
-                .replace("//%SG_PRELIT_COLOR%", "out.prelit = vec4f(sg_emissive + sg_custom_diffuse, 1.0);"))
-            .and_then(|source| Self::validated_forward_material_source(device, &source)
-                .inspect_err(|err| log::warn!("{label}: optional Forward prelit source: {err}")).ok());
+        .then(|| {
+            fill_src
+                .replace("//%SG_PRELIT_FIELD%", "@location(0) prelit: vec4f,")
+                .replace(
+                    "//%SG_PRELIT_COLOR%",
+                    "out.prelit = vec4f(sg_emissive + sg_custom_diffuse, 1.0);",
+                )
+        })
+        .and_then(|source| {
+            Self::validated_forward_material_source(device, &source)
+                .inspect_err(|err| log::warn!("{label}: optional Forward prelit source: {err}"))
+                .ok()
+        });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let lit_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} fwd lit")),
@@ -5488,7 +5484,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             immediate_size: 0,
         });
         let targets = [Some(ColorTargetState {
-            format: TextureFormat::Rgba16Float,
+            format: REFLECTION_CAPTURE_FORMAT,
             blend: None,
             write_mask: ColorWrites::ALL,
         })];
@@ -6636,7 +6632,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &self.bgl_frame,
             &self.planar_frame_buffer,
             &self.lights_buffer,
-            &self.cluster_buffer,
+            &self.planar_cluster_buffer,
             &self.material_sampler,
             &self.post_params_buffer,
             &self.material_sampler_clamp,

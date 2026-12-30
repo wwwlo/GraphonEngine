@@ -16,6 +16,7 @@ fn camera_lod_changes_invalidate_only_affected_instance_records() {
     use super::frame_data::{camera_lod_dirty_slots, InstanceRecordInput};
 
     let record = |lod, forced| InstanceRecordInput {
+        planar_slot: 1,
         lod,
         forced,
         moved: false,
@@ -219,6 +220,32 @@ mod pt_scene_tests {
         assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
         assert_eq!(cache.stats().instances, 0);
         assert_eq!(cache.stats().blas_count, 0);
+    }
+
+    #[test]
+    fn planar_node_slot_contract_is_stable_and_fails_closed() {
+        use crate::snapshot::{PlanarSnapshot, ReflectionPlaneSnapshot};
+        let mut scene = snap_with_cube(Mat4::IDENTITY);
+        let plane = |id, enabled| ReflectionPlaneSnapshot {
+            id, capture: PlanarSnapshot { enabled, ..Default::default() },
+        };
+        scene.reflection_planes = vec![
+            plane(9,true), plane(4,true), plane(2,false), plane(1,true), plane(6,true),
+            plane(0,true), plane(3,true), plane(3,false),
+        ];
+        let a = scene.planar_slots();
+        assert_eq!(a.for_material(None), 1);
+        for (id, expected) in [(0,0),(1,2),(2,0),(3,0),(4,3),(6,4),(9,0),(999,0)] {
+            assert_eq!(a.for_material(Some(id)), expected);
+        }
+        scene.reflection_planes.reverse();
+        assert_eq!(a.routing_key(), scene.planar_slots().routing_key());
+        scene.planar.enabled = true;
+        assert_eq!(scene.planar_slots().for_material(None), 1);
+        assert_eq!(a.routing_key(), scene.planar_slots().routing_key());
+        scene.reflection_planes.retain(|p| p.id != 1);
+        assert_eq!(scene.planar_slots().for_material(Some(1)), 0);
+        assert_eq!(scene.planar_slots().for_material(Some(4)), 2);
     }
 
     #[test]
@@ -495,6 +522,7 @@ mod pt_scene_tests {
             ssr_roughness_threshold: crate::stage::DEFAULT_SSR_ROUGHNESS_THRESHOLD,
             env_spec_enabled: true,
             planar: Default::default(),
+            reflection_planes: Vec::new(),
             cas_enabled: true,
             shadow_taa_enabled: true,
             shadows: crate::snapshot::ShadowSettings::default(),
@@ -2452,6 +2480,7 @@ mod tests_41c {
             .collect();
         let inputs: Vec<_> = (0..instances.len())
             .map(|i| InstanceRecordInput {
+                planar_slot: ((i + 1) % 5) as u32,
                 lod: (i % 3) as u8,
                 forced: i % 4 == 0,
                 moved: i % 5 == 0,
@@ -2461,6 +2490,8 @@ mod tests_41c {
                 disable_sided_pbr: false,
             })
             .collect();
+        use super::super::frame_data::PLANAR_SLOT_WORD;
+        assert_eq!(InstanceRecordInput::default().planar_slot, 1);
         let record_floats = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;
         let mut expected_records = vec![f32::NAN; instances.len() * record_floats];
         let mut expected_bounds = vec![[f32::NAN; 4]; instances.len()];
@@ -2475,6 +2506,9 @@ mod tests_41c {
                 input.tess_stage2,
                 &mut expected_records[i * record_floats..(i + 1) * record_floats],
             );
+            let selector = &mut expected_records[i * record_floats + PLANAR_SLOT_WORD];
+            assert_eq!(selector.to_bits(), 1.0f32.to_bits(), "scalar default must be exact");
+            *selector = input.planar_slot as f32;
         }
         let mut records = vec![f32::NAN; instances.len() * record_floats];
         let mut bounds = vec![[f32::NAN; 4]; instances.len()];
@@ -2551,6 +2585,25 @@ mod tests_41c {
             .iter()
             .zip(&records)
             .all(|(a, b)| a.to_bits() == b.to_bits()));
+
+        // A changed plane binding invalidates an otherwise identical record.
+        let mut rebound = inputs[1];
+        rebound.planar_slot = 4;
+        let repacked = write_instance_records_incremental(
+            &instances[1..2],
+            &library,
+            &[rebound],
+            &[true],
+            &instances[1..2],
+            &inputs[1..2],
+            &[generation],
+            &mut optimized,
+            &mut optimized_bounds,
+            &mut optimized_dirty,
+        );
+        assert_eq!(repacked, 1);
+        assert_eq!(optimized[PLANAR_SLOT_WORD], 4.0);
+        assert_eq!(optimized.iter().enumerate().filter(|(i, v)| **v != records[*i]).map(|(i, _)| i).collect::<Vec<_>>(), vec![PLANAR_SLOT_WORD]);
 
         // Camera visibility, mesh generation, and transform invalidate records.
         let mut rejected = inputs[1];

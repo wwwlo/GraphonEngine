@@ -980,6 +980,14 @@ fn draw_node(
                     Stroke::new(1.5, col),
                 );
             }
+            OutNode::Group(gi) if world.groups.get(gi).is_some_and(|g| g.reflection_plane.is_some()) => {
+                let c = ic.center();
+                let points = [vec2(-5.0, 1.0), vec2(1.0, -3.0), vec2(5.0, -1.0), vec2(-1.0, 3.0)];
+                let stroke = Stroke::new(1.5, egui::Color32::from_rgb(0x8e, 0xd8, 0xd2));
+                for (i, p) in points.iter().enumerate() {
+                    ui.painter().line_segment([c + *p, c + points[(i + 1) % points.len()]], stroke);
+                }
+            }
             // Scene-level spline: миниатюрная кривая с контрольными точками.
             OutNode::Group(gi) if world.groups.get(gi).is_some_and(|g| g.spline.is_some()) => {
                 let c = ic.center();
@@ -2652,6 +2660,7 @@ mod tests {
             script_params: Default::default(),
             canvas: None,
             spline: None,
+            reflection_plane: None,
         });
         world.recompute_hierarchy();
     }

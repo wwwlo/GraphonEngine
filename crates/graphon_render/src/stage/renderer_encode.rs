@@ -956,7 +956,7 @@ impl Renderer {
             && self.pbr_slot_population.is_canonical_pbr_only();
         let gpu_lod = (two_phase || canonical_pbr_only)
             && snapshot.lod_enabled
-            && !snapshot.planar.enabled
+            && !self.resources.planar_frame_sizes.iter().any(Option::is_some)
             && self.resources.probe_capture_slot < 0;
         if gpu_lod {
             // Capacity planning only: GPU chooses the actual LOD. Reserve
@@ -1287,7 +1287,7 @@ impl Renderer {
         // остаются — флаги продолжают обновляться, без дребезга.
         let occluded_ids: std::collections::HashSet<u64> = if occl_on
             && !two_phase
-            && !snapshot.planar.enabled
+            && !self.resources.planar_frame_sizes.iter().any(Option::is_some)
             && self.resources.probe_capture_slot < 0
         {
             snapshot
@@ -1312,7 +1312,7 @@ impl Renderer {
         // проб читают эти же бакеты другими камерами — там отсев отключаем.
         let camera_cull = !two_phase
             && RuntimeKey::ScatterCull.enabled()
-            && !snapshot.planar.enabled
+            && !self.resources.planar_frame_sizes.iter().any(Option::is_some)
             && self.resources.probe_capture_slot < 0;
         let camera_frustum = camera_cull
             .then(|| crate::passes::cull::Frustum::from_view_proj(snapshot.camera.view_proj));
@@ -1382,8 +1382,14 @@ impl Renderer {
             trace_mark = Instant::now();
         }
         let bucket_start = Instant::now();
-        let capture_base = snapshot.reflection_probes_enabled
-            && snapshot.reflection_probes.iter().any(|p| p.baked.is_none());
+        let capture_base = (self.resources.planar_frame_sizes.iter().any(Option::is_some)
+            && matches!(
+                snapshot.debug_view.scene_view(),
+                crate::debug_view::DebugView::Final
+                    | crate::debug_view::DebugView::PlanarReflection
+            ))
+            || (snapshot.reflection_probes_enabled
+                && snapshot.reflection_probes.iter().any(|p| p.baked.is_none()));
         let membership_work = self.graph_membership.sync(
             MembershipSchema {
                 capture_base,
@@ -1649,22 +1655,15 @@ impl Renderer {
         self.resources.graph_draws.clear();
         self.resources.glass_graph_draws.clear();
         self.resources.planar_glass_draws.clear();
+        for list in &mut self.resources.planar_slot_glass { list.clear(); }
         self.resources.forward_graph_draws.clear();
         self.resources.shadow_graph_draws.clear();
         self.resources.material_pass_draws.clear();
         // Э6 (стекло в зеркале): бакеты пересортированы под зеркальную
         // камеру — тот же список glass-бакетов, ключ — дистанция² первого
         // инстанса чанка от позиции зеркальной камеры (blend в отражении).
-        let planar_cam = snapshot.planar.enabled.then(|| {
-            let size = self.resources.planar_size;
-            super::frame_data::mirror_camera(
-                &snapshot.camera,
-                snapshot.planar.normal,
-                snapshot.planar.offset,
-                size.0 as f32 / size.1 as f32,
-                true,
-            )
-        });
+        let planar_cams = self.resources.planar_resolved.captures.map(|plane| plane.map(|plane|
+            super::frame_data::mirror_camera(&snapshot.camera, plane.normal, plane.offset, true)));
         // Graph/section transparent draws use CPU instance order. Sort each
         // bucket *before* chunking, otherwise a first-element bucket key can
         // misorder unrelated depths and even report the wrong chunk depth.
@@ -1887,7 +1886,9 @@ impl Renderer {
                     // Э6: glass-бакеты (li == 1) дублируются в зеркальный
                     // список с ключом от зеркальной камеры.
                     if li == 1 {
-                        if let Some(cam) = &planar_cam {
+                        for (slot, cam) in planar_cams.iter().enumerate() {
+                            let Some(cam) = cam else { continue };
+                            if self.resources.planar_frame_sizes[slot].is_none() { continue; }
                             // A mirrored camera has a different depth
                             // ordering. Use the farthest member of THIS chunk
                             // for its draw key, not the first member of the
@@ -1905,9 +1906,9 @@ impl Renderer {
                                     }
                                 })
                                 .fold(f32::NEG_INFINITY, f32::max);
-                            self.resources
-                                .planar_glass_draws
-                                .push(resources::GraphDraw {
+                            let list = if slot == 0 { &mut self.resources.planar_glass_draws }
+                                else { &mut self.resources.planar_slot_glass[slot] };
+                            list.push(resources::GraphDraw {
                                     depth: mirror_depth,
                                     ..gd
                                 });
@@ -2143,6 +2144,9 @@ impl Renderer {
             &mut self.resources.planar_glass_draws,
             glass_priority,
         );
+        for list in &mut self.resources.planar_slot_glass {
+            crate::draw_list::sort_transparent_glass(list, glass_priority);
+        }
         let visible = snapshot.glass_enabled
             && snapshot.debug_view != crate::DebugView::PathTrace
             && !self.resources.glass_graph_draws.is_empty();
@@ -2192,7 +2196,7 @@ impl Renderer {
             &graph_variants,
             &snapshot.fn_graphs,
             &snapshot.custom_params.layout,
-            snapshot.planar.enabled || self.resources.probe_capture_slot >= 0,
+            self.resources.planar_frame_sizes.iter().any(Option::is_some) || self.resources.probe_capture_slot >= 0,
         );
         // Теневые SG-бакеты: слоты за граф-регионом (vs_sg_shadow читает их
         // через cull-биндинг), страницы параметров — за compute-стеком.
@@ -3243,7 +3247,9 @@ impl Renderer {
                     .map(|(stage, _)| stage.name),
             );
         let generation = self.resources.rt_size_generation();
-        self.resources.oit_hdr_mips.begin_frame(generation, defer_pyramids);
+        self.resources
+            .oit_hdr_mips
+            .begin_frame(generation, defer_pyramids);
         // Число граней считает та же чистая функция, что и CPU-запись кадра;
         // пассы читают его из FrameContext (одинаково во всех диапазонах).
         self.shadow_point_faces = point_shadow_selection(snapshot).len() * POINT_FACE_FACES;

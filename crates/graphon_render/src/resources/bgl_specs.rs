@@ -449,7 +449,7 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: BufferSize::new(crate::resources::PLANAR_PARAMS_SIZE),
+                min_binding_size: BufferSize::new(crate::resources::PLANAR_TABLE_BYTES),
             },
             count: None,
         },
@@ -458,7 +458,7 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: TextureSampleType::Float { filterable: true },
-                view_dimension: TextureViewDimension::D2,
+                view_dimension: TextureViewDimension::D2Array,
                 multisampled: false,
             },
             count: None,
@@ -2570,11 +2570,11 @@ pub(super) fn bgl_glass_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: BufferSize::new(crate::resources::PLANAR_PARAMS_SIZE as u64),
+                min_binding_size: BufferSize::new(crate::resources::PLANAR_TABLE_BYTES as u64),
             },
             count: None,
         },
-        color_tex_entry(8, true),
+        float_tex_entry(8, TextureViewDimension::D2Array),
     ]
 }
 /// `bgl glass sg` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -2635,11 +2635,11 @@ pub(super) fn bgl_glass_sg_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: BufferSize::new(crate::resources::PLANAR_PARAMS_SIZE as u64),
+                min_binding_size: BufferSize::new(crate::resources::PLANAR_TABLE_BYTES as u64),
             },
             count: None,
         },
-        color_tex_entry(8, true),
+        float_tex_entry(8, TextureViewDimension::D2Array),
     ]
     .into_iter()
     .chain(sg_preset_entries())

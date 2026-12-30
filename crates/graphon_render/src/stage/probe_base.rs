@@ -11,10 +11,73 @@ use wgpu::{BindGroup, Buffer, BufferDescriptor, BufferUsages, Device};
 
 pub(crate) struct Batches {
     ids: Buffer,
-    sources: Vec<(u32, usize, Arc<Vec<u32>>)>,
+    sources: Vec<(u32, usize, bool, Arc<Vec<u32>>)>,
     backing: [Buffer; 3],
     pub group: BindGroup,
-    pub draws: Vec<(MeshId, usize, Range<u32>)>,
+    draws: Vec<(MeshId, usize, bool, Range<u32>)>,
+}
+
+impl Batches {
+    /// Probes use this camera-independent LOD0 stream for every eligible stock mesh.
+    /// Planar already has correct section/LOD/tessellation draws for sided meshes;
+    /// supplement only the canonical stock bins missing from its graph lists.
+    pub(crate) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        resources: &FrameResources,
+        snapshot: &crate::snapshot::RenderSnapshot,
+        only_canonical: bool,
+    ) {
+        for (mesh, variant, also_grouped, indices) in &self.draws {
+            if only_canonical && *also_grouped {
+                continue;
+            }
+            let cull = crate::resources::stock_pbr_cull(*variant).expect("stock capture bucket");
+            let reverse = !crate::resources::stock_pbr_mirrored(*variant);
+            let gpu = resources.mesh(*mesh);
+            let flat = &resources.planar_lit_pipeline;
+            let (vertex, index, range) = if let Some(tess) = resources
+                .tess_state(*mesh)
+                .filter(|_| only_canonical && gpu.skin_buffer.is_none())
+            {
+                // Capture the actual active tessellation stage, not the source triangle count.
+                let (vb, ib) = if tess.stage2_active {
+                    (
+                        tess.vertex_buffer2
+                            .as_ref()
+                            .expect("active stage2 vertices"),
+                        tess.index_buffer2.as_ref().expect("active stage2 indices"),
+                    )
+                } else {
+                    (&tess.vertex_buffer, &tess.index_buffer)
+                };
+                let count = (tess.tris * 3 * tess.effective_n2).min(u32::MAX as u64) as u32;
+                pass.set_pipeline(flat.select(cull, reverse));
+                (vb, ib, Some((0, count)))
+            } else {
+                if let Some(skin) = &gpu.skin_buffer {
+                    pass.set_pipeline(resources.planar_lit_skinned_pipeline.select(cull, reverse));
+                    pass.set_vertex_buffer(1, skin.slice(..));
+                } else {
+                    pass.set_pipeline(flat.select(cull, reverse));
+                }
+                // A topology-changing deformable replaces BOTH buffers. Its index range
+                // can be larger or smaller than the original asset's baked LOD0 range.
+                let range = resources
+                    .deformable_gpu
+                    .draw_range(*mesh, None)
+                    .or_else(|| snapshot.meshes.asset(*mesh).lod_absolute_range(0));
+                (&gpu.vertex_buffer, &gpu.index_buffer, range)
+            };
+            let Some((first, count)) = range else {
+                continue;
+            };
+            pass.set_bind_group(2, &self.group, &[0]);
+            pass.set_vertex_buffer(0, vertex.slice(..));
+            pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(first..first + count, 0, indices.clone());
+        }
+    }
 }
 
 pub(super) fn prepare(
@@ -41,17 +104,16 @@ pub(super) fn prepare(
     let same = r.probe_base.as_ref().is_some_and(|b| {
         b.backing == backing
             && candidates()
-                .map(|(k, ids)| (k.mesh, k.variant, Arc::as_ptr(ids)))
-                .eq(b
-                    .sources
-                    .iter()
-                    .map(|(mesh, variant, ids)| (*mesh, *variant, Arc::as_ptr(ids))))
+                .map(|(k, ids)| (k.mesh, k.variant, k.probe_base, Arc::as_ptr(ids)))
+                .eq(b.sources.iter().map(|(mesh, variant, also_grouped, ids)| {
+                    (*mesh, *variant, *also_grouped, Arc::as_ptr(ids))
+                }))
     });
     if same {
         return;
     }
     let sources: Vec<_> = candidates()
-        .map(|(k, ids)| (k.mesh, k.variant, ids.clone()))
+        .map(|(k, ids)| (k.mesh, k.variant, k.probe_base, ids.clone()))
         .collect();
     if sources.is_empty() {
         r.probe_base = None;
@@ -59,10 +121,15 @@ pub(super) fn prepare(
     }
     let mut packed = Vec::new();
     let mut draws = Vec::with_capacity(sources.len());
-    for (mesh, variant, members) in &sources {
+    for (mesh, variant, also_grouped, members) in &sources {
         let start = packed.len() as u32;
         packed.extend_from_slice(members);
-        draws.push((MeshId(*mesh), *variant, start..packed.len() as u32));
+        draws.push((
+            MeshId(*mesh),
+            *variant,
+            *also_grouped,
+            start..packed.len() as u32,
+        ));
     }
     let size = r.instances_buffer.size() / INSTANCE_RECORD_SIZE * 4;
     let ids = r

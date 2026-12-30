@@ -275,9 +275,9 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (
                 1,
                 4,
-                Slot::Uniform(Some(crate::resources::PLANAR_PARAMS_SIZE)),
+                Slot::Uniform(Some(crate::resources::PLANAR_TABLE_BYTES)),
             ),
-            (1, 5, Slot::Tex2d),
+            (1, 5, Slot::Tex2dArray),
             (1, 6, Slot::TexDepth),
             (1, 7, Slot::Sampler),
             // Атлас теней точечных (38d) — нода point-shadow-atten.
@@ -317,9 +317,9 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (
                 1,
                 7,
-                Slot::Uniform(Some(crate::resources::PLANAR_PARAMS_SIZE)),
+                Slot::Uniform(Some(crate::resources::PLANAR_TABLE_BYTES)),
             ),
-            (1, 8, Slot::Tex2d),
+            (1, 8, Slot::Tex2dArray),
             (1, 82, Slot::Tex2d),
             (1, 83, Slot::Sampler),
         ],

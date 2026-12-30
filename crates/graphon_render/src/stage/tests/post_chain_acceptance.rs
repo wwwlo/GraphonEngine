@@ -616,3 +616,7 @@ mod motion_scene_acceptance;
 
 #[path = "lens_post_acceptance.rs"]
 mod lens_post_acceptance;
+
+// Uses the same public-frame Vulkan harness.
+#[path = "planar_shadow_acceptance.rs"]
+mod planar_shadow_acceptance;

@@ -26,26 +26,57 @@
 
 use crate::stage::FrameContext;
 
+/// A private COPY_SRC packet per explicit capture. Encoding ordered copies
+/// into the common scratch bindings avoids queue.write_buffer last-writer-wins.
+pub(crate) const SLOT_CLUSTER_OFFSET: u64 = crate::resources::FRAME_UNIFORM_SIZE;
+pub(crate) const SLOT_SHADOW_OFFSET: u64 = SLOT_CLUSTER_OFFSET + crate::resources::CLUSTER_BUFFER_SIZE;
+pub(crate) const SLOT_UPLOAD_BYTES: u64 = SLOT_SHADOW_OFFSET +
+    crate::resources::PLANAR_SHADOW_CASCADES as u64 * crate::resources::UNIFORM_SLOT_BYTES;
+
+pub(super) fn select_capture(ctx: &mut FrameContext, slot: usize) {
+    if let Some(src) = &ctx.resources.planar_slot_upload[slot] {
+        let r = ctx.resources;
+        ctx.encoder.copy_buffer_to_buffer(src, 0, &r.planar_frame_buffer, 0, crate::resources::FRAME_UNIFORM_SIZE);
+        if r.planar_clusters_had_lights {
+            ctx.encoder.copy_buffer_to_buffer(src, SLOT_CLUSTER_OFFSET, &r.planar_cluster_buffer, 0, crate::resources::CLUSTER_BUFFER_SIZE);
+        }
+        if r.planar_slot_shadows[slot] != 0 {
+            ctx.encoder.copy_buffer_to_buffer(src, SLOT_SHADOW_OFFSET, &r.planar_shadow_vp_buffer, 0,
+                crate::resources::PLANAR_SHADOW_CASCADES as u64 * crate::resources::UNIFORM_SLOT_BYTES);
+        }
+    }
+}
+
 pub fn run(ctx: &mut FrameContext) {
-    if !ctx.snapshot.planar.enabled {
-        ctx.note_skip("planar выключен");
+    let sizes = ctx.resources.planar_frame_sizes;
+    let Some(first) = sizes.iter().position(Option::is_some) else {
+        ctx.note_skip("no valid planar capture");
         return;
+    };
+    if ctx.resources.planar_clear_clusters {
+        ctx.encoder.clear_buffer(&ctx.resources.planar_cluster_buffer, 0, None);
     }
-    if !matches!(
-        ctx.snapshot.debug_view.scene_view(),
-        crate::debug_view::DebugView::Final | crate::debug_view::DebugView::PlanarReflection
-    ) {
-        ctx.note_skip("не Final-вид");
-        return;
+    for (slot, size) in sizes.iter().enumerate() {
+        if size.is_none() { continue; }
+        select_capture(ctx, slot);
+        if slot != first && ctx.resources.planar_slot_shadows[slot] != 0 {
+            super::planar_shadow::capture_shadows(ctx, slot);
+        }
+        capture(ctx, slot);
     }
-    let stamp = ctx.gpu_stamp("planar reflection");
+}
+
+fn capture(ctx: &mut FrameContext, slot: usize) {
+    let stamp = if slot == 0 { ctx.gpu_stamp("planar reflection") } else { ctx.gpu_stamp(format!("planar reflection {slot}")) };
+    let r = ctx.resources;
+    let target = r.planar_target(slot);
     {
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("planar reflection"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 // Attachment — строго single-mip вью [0]: базовое вью несёт
                 // всю мип-цепочку (сэмплинг с LOD по шероховатости, Э5).
-                view: &ctx.resources.planar_reflect_mips[0],
+                view: &target.mips[0],
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -54,7 +85,7 @@ pub fn run(ctx: &mut FrameContext) {
                 depth_slice: None,
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &ctx.resources.planar_reflect_depth,
+                view: target.depth,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
@@ -80,6 +111,9 @@ pub fn run(ctx: &mut FrameContext) {
         // рисующем В зеркало, даёт 0 (физически: нет рекурсии), а не сэмпл
         // таргета пасса (иначе валидация wgpu: attachment + sampled разом).
         let (geometry, _) = ctx.resources.geometry(0, 0);
+        if let Some(base) = &ctx.resources.probe_base {
+            base.draw(&mut pass, ctx.resources, ctx.snapshot, true);
+        }
         let draws_a = ctx.resources.graph_draws();
         let draws_b = ctx.resources.forward_graph_draws();
         for gd in draws_a.iter().chain(draws_b.iter()) {
@@ -154,7 +188,8 @@ pub fn run(ctx: &mut FrameContext) {
     // Э6: стекло в зеркале. Копия таргета — scene_color/gi_applied зеркала
     // (стекло преломляет/отражает уже нарисованную отражённую сцену);
     // общий mip_blit — та же линейная выборка, размеры равны.
-    if ctx.resources.planar_glass_draws().is_empty() {
+    let glass = if slot == 0 { r.planar_glass_draws() } else { &r.planar_slot_glass[slot] };
+    if glass.is_empty() {
         return;
     }
     ctx.note_pass("planar glass");
@@ -162,7 +197,7 @@ pub fn run(ctx: &mut FrameContext) {
         let mut copy = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("planar scene copy"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &ctx.resources.planar_scene_view,
+                view: target.scene_view,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -175,9 +210,9 @@ pub fn run(ctx: &mut FrameContext) {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        copy.set_pipeline(&ctx.resources.mip_blit_pipeline);
+        copy.set_pipeline(&ctx.resources.planar_mip_blit_pipeline);
         copy.set_bind_group(0, ctx.resources.frame_group(), &[]);
-        copy.set_bind_group(1, &ctx.resources.planar_copy_group, &[]);
+        copy.set_bind_group(1, target.copy_group, &[]);
         copy.draw(0..3, 0..1);
     }
     // Glass-дро в таргет зеркала (Load — поверх opaque). «Зеркально-
@@ -188,7 +223,7 @@ pub fn run(ctx: &mut FrameContext) {
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("planar glass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &ctx.resources.planar_reflect_mips[0],
+            view: &target.mips[0],
             resolve_target: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Load,
@@ -199,7 +234,7 @@ pub fn run(ctx: &mut FrameContext) {
         // Глубина зеркала read-only: пайплайн стекла пишет её выключенным
         // depth_write, пробам — VIEW-usage (паритет основного пасса).
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &ctx.resources.planar_reflect_depth,
+            view: target.depth,
             depth_ops: None,
             stencil_ops: None,
         }),
@@ -207,10 +242,9 @@ pub fn run(ctx: &mut FrameContext) {
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    pass.set_pipeline(&ctx.resources.glass_pipeline);
-    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-    for i in 0..ctx.resources.planar_glass_draws().len() {
-        let gd = ctx.resources.planar_glass_draws()[i];
+    pass.set_pipeline(&ctx.resources.planar_glass_pipeline);
+    pass.set_bind_group(0, &ctx.resources.planar_frame_group, &[]);
+    for &gd in glass {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
         let tess = (gd.lod == 0)
             .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
@@ -237,7 +271,7 @@ pub fn run(ctx: &mut FrameContext) {
                 pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             }
         }
-        pass.set_bind_group(1, &ctx.resources.planar_glass_group, &[gd.byte_offset]);
+        pass.set_bind_group(1, target.glass_group, &[gd.byte_offset]);
         pass.draw_indexed(
             gd.first_index..gd.first_index + gd.index_count,
             0,

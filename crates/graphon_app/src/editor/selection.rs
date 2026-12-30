@@ -138,6 +138,7 @@ impl EditorSession {
                 script_params: g.script_params.clone(),
                 canvas: None,
                 spline: g.spline.clone(),
+                reflection_plane: g.reflection_plane.clone(),
             };
             let new_idx = world.groups.len();
             world.groups.push(node.clone());
@@ -549,6 +550,7 @@ impl EditorSession {
                         script_params: g.script_params.clone(),
                         canvas: None,
                         spline: g.spline.clone(),
+                        reflection_plane: g.reflection_plane.clone(),
                     };
                     let idx = world.groups.len();
                     world.groups.push(node.clone());

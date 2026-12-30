@@ -303,6 +303,7 @@ pub struct Renderer {
     /// Synchronises the existing GPU asset registries only on library changes.
     pub(crate) scene_asset_database: super::scene_asset_database::SceneAssetDatabase,
     pub(crate) cached_instance_revision: u64,
+    pub(crate) cached_planar_routing: [Option<u64>; crate::snapshot::MAX_PLANAR_CAPTURES],
     pub(crate) cached_instance_scene_serial: u64,
     pub(crate) cached_instance_scene_version: u64,
     pub(crate) cached_instance_view_proj: Mat4,
@@ -450,7 +451,7 @@ impl Renderer {
             // Planar reflections (Этап 5): зеркальный кадр воды.
             (
                 "planar_reflect".into(),
-                self.resources.planar_reflect_tex.clone(),
+                self.resources.planar_target(self.resources.planar_debug_slot).color.clone(),
             ),
             // Тени солнца в зеркале (Э4): мини-атлас — диагностика марша.
             (
@@ -627,6 +628,7 @@ impl Renderer {
             instance_database: InstanceDatabase::default(),
             scene_asset_database: Default::default(),
             cached_instance_revision: 0,
+            cached_planar_routing: Default::default(),
             cached_instance_scene_serial: 0,
             cached_instance_scene_version: 0,
             cached_instance_view_proj: Mat4::IDENTITY,
@@ -1727,6 +1729,7 @@ impl Renderer {
             ssr_roughness_threshold: crate::stage::DEFAULT_SSR_ROUGHNESS_THRESHOLD,
             env_spec_enabled: false,
             planar: Default::default(),
+            reflection_planes: Vec::new(),
             cas_enabled: false,
             shadow_taa_enabled: false,
             shadows: crate::snapshot::ShadowSettings::default(),
@@ -2155,10 +2158,17 @@ impl Renderer {
         // Э2 плана снятия ограничений). Смена доли/ресайз пересоздают
         // таргет и группы с его вью (ensure_planar_size). Гисторий у
         // зеркала нет (prev_vp=vp) — пересоздание ничего не гасит.
-        self.resources.ensure_planar_size(
-            device,
-            crate::resources::planar_target_size(internal_size, snapshot.planar.scale),
-        );
+        let slots = snapshot.planar_slots();
+        self.resources.planar_resolved = slots;
+        self.resources.planar_capture_scheduled =
+            plan.planar_publication_scheduled(&self.stages, snapshot.debug_view);
+        let requested = slots.captures.map(|plane| plane
+            .filter(|p| self.resources.planar_capture_scheduled &&
+                super::frame_data::planar_projection_sampleable(&snapshot.camera, p.normal, p.offset))
+            .map(|p| crate::resources::planar_target_size(internal_size, p.scale)));
+        let admitted = crate::resources::FrameResources::admitted_planar_slots(requested);
+        self.resources.ensure_planar_slots(device, admitted);
+        self.resources.planar_frame_sizes = admitted;
         // Режим кодирования нормалей GBuffer1 (настройка редактора; в игре
         // константа): смена пересоздаёт gbuffer1 и gbuffer-семейство
         // пайплайнов, гасит SG-кеши. История TAA/PT валидна — цветовые цепи
@@ -2359,6 +2369,7 @@ impl Renderer {
         );
         let prepare_start = Instant::now();
         let post = plan.post_for_composite(snapshot.post, &self.stages, snapshot.debug_view);
+        let mirror_light = plan.planar_shadow_light_with_slots(snapshot, &self.stages, self.resources.planar_resolved);
         let view_proj = match self.prepare_frame_uniforms(
             device,
             queue,
@@ -2368,6 +2379,7 @@ impl Renderer {
             internal_size,
             target_size,
             &csm,
+            mirror_light,
             photo,
             reset_post_history,
         ) {
@@ -2588,8 +2600,11 @@ impl Renderer {
         self.resources.frame_forward_fill_reuse =
             crate::passes::forward_lit::can_reuse_prelit_fill(&self.resources, snapshot)
                 && crate::passes::forward_lit::prelit_chain_is_intact(
-                    plan.ranges.iter().flat_map(|r| r.clone())
-                        .filter(|&i| plan.skips[i].is_none()).map(|i| self.stages[i].name),
+                    plan.ranges
+                        .iter()
+                        .flat_map(|r| r.clone())
+                        .filter(|&i| plan.skips[i].is_none())
+                        .map(|i| self.stages[i].name),
                 );
         self.resources.frame_forward_depth_matched = self.resources.forward_exact_depth_enabled
             && snapshot.has_forward

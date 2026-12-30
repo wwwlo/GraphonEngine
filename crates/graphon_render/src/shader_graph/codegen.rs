@@ -636,17 +636,19 @@ pub fn fragment_source_export(
                 | SgNodeKind::TextureArrayParameter { .. }
                 | SgNodeKind::TextureArrayAsset { .. }
         )
-    }) && graph.render_state.screen_space_reflections && !graphs.iter().any(|g| {
-        g.nodes.iter().any(|n| {
-            // Relief finals are intentionally omitted from the old static final
-            // table. Include the graph sidecar even for a neutral user override.
-            matches!(n.kind, SgNodeKind::SurfaceOutput)
-                && (n.defaults.keys().any(|name| name.starts_with("relief_"))
-                    || g.edges
-                        .iter()
-                        .any(|e| e.to_node == n.id && (13..=15).contains(&e.to_port)))
+    }) && graph.render_state.screen_space_reflections
+        && !graphs.iter().any(|g| {
+            g.nodes.iter().any(|n| {
+                // Relief finals are intentionally omitted from the old static final
+                // table. Include the graph sidecar even for a neutral user override.
+                matches!(n.kind, SgNodeKind::SurfaceOutput)
+                    && (n.defaults.keys().any(|name| name.starts_with("relief_"))
+                        || g.edges
+                            .iter()
+                            .any(|e| e.to_node == n.id && (13..=15).contains(&e.to_port)))
+            })
         })
-    }) {
+    {
         return export_source(base, graph, fns);
     }
     // Use SG19 import identities, including for calls inside other functions.
@@ -2005,10 +2007,24 @@ vs_nrm = sg_shared.normal;
         // G2.g was a fixed 0.04 and is not used as F0 by lighting.
         // Preserve the stock export template byte-for-byte; only opted-out hosts
         // replace their known G2 write or fixed glass-reflection probe.
-        out = out.replace("\r\n", "\n").replace("0.04,\n        clamp(surface.shading_model", "1.0, //%SG_SSR_RECEIVER%\n        clamp(surface.shading_model")
-            .replace("clamp(sg_metal, 0.0, 1.0), 0.04,", "clamp(sg_metal, 0.0, 1.0), 1.0, //%SG_SSR_RECEIVER%")
-            .replace("let refl_uv = screen_probe(p_view, refl_view);", "let refl_uv = vec2f(-1.0); // SSR disabled");
-        out = out.replace("return textureSampleLevel(sg_ssr_delta, material_sampler, uv, 0).rgb;", "return vec3f(0.0);");
+        out = out
+            .replace("\r\n", "\n")
+            .replace(
+                "0.04,\n        clamp(surface.shading_model",
+                "1.0, //%SG_SSR_RECEIVER%\n        clamp(surface.shading_model",
+            )
+            .replace(
+                "clamp(sg_metal, 0.0, 1.0), 0.04,",
+                "clamp(sg_metal, 0.0, 1.0), 1.0, //%SG_SSR_RECEIVER%",
+            )
+            .replace(
+                "let refl_uv = screen_probe(p_view, refl_view);",
+                "let refl_uv = vec2f(-1.0); // SSR disabled",
+            );
+        out = out.replace(
+            "return textureSampleLevel(sg_ssr_delta, material_sampler, uv, 0).rgb;",
+            "return vec3f(0.0);",
+        );
     }
     // The late-screen group uses b0 for GI and b17 for the same
     // prepass depth as the Forward fill and base passes.
@@ -6378,21 +6394,21 @@ impl<'g> Codegen<'g> {
         let offset = self.input_expr(id, &ports[0])?;
         let lod = if self.incoming.contains_key(&(id, 1)) {
             let rough = self.input_expr(id, &ports[1])?;
-            format!("clamp({rough}, 0.0, 1.0) * f32(textureNumLevels(planar_reflect_tex) - 1u)")
+            rough
         } else {
             "0.0".to_string()
         };
         Ok(vec![
-            format!("{indent}let sg{id}_p = planar_params.view_proj * vec4f(in.world, 1.0);"),
+            format!("{indent}let sg{id}_p = sg_planar_vp(object) * vec4f(in.world, 1.0);"),
             format!(
-                "{indent}let sg{id}_uv = sg{id}_p.xy / sg{id}_p.w * vec2f(0.5) + vec2f(0.5) + {offset};"
+                "{indent}let sg{id}_uv = sg{id}_p.xy / sg{id}_p.w * vec2f(0.5, -0.5) + vec2f(0.5) + {offset};"
             ),
             format!(
-                "{indent}let sg{id}_ok = planar_params.enabled > 0.5 && sg{id}_p.w > 0.0 && all(sg{id}_uv >= vec2f(0.0)) && all(sg{id}_uv <= vec2f(1.0));"
+                "{indent}let sg{id}_ok = sg_planar_enabled(object) > 0.5 && sg{id}_p.w > 0.0 && all(sg{id}_uv >= vec2f(0.0)) && all(sg{id}_uv <= vec2f(1.0));"
             ),
             format!("{indent}let sg{id}_1 = select(0.0, 1.0, sg{id}_ok);"),
             format!(
-                "{indent}let sg{id}_0 = select(vec3f(0.0), textureSampleLevel(planar_reflect_tex, material_sampler, sg{id}_uv, {lod}).rgb, sg{id}_ok);"
+                "{indent}let sg{id}_0 = select(vec3f(0.0), sg_planar_sample(object, sg{id}_uv, {lod}).rgb, sg{id}_ok);"
             ),
         ])
     }
@@ -6429,8 +6445,13 @@ impl<'g> Codegen<'g> {
             SgProbeMode::Refract => "miss_refract_radiance",
             SgProbeMode::Reflect => "miss_radiance",
         };
-        let reflection_disabled = matches!(mode, SgProbeMode::Reflect) && !self.screen_space_reflections;
-        let probe = if reflection_disabled { "vec2f(-1.0)".to_string() } else { format!("screen_probe(p_view, sg{id}_view_ray)") };
+        let reflection_disabled =
+            matches!(mode, SgProbeMode::Reflect) && !self.screen_space_reflections;
+        let probe = if reflection_disabled {
+            "vec2f(-1.0)".to_string()
+        } else {
+            format!("screen_probe(p_view, sg{id}_view_ray)")
+        };
         let mut lines = vec![
             format!(
                 "{indent}let sg{id}_view_ray = normalize((frame.view * vec4f({dir}, 0.0)).xyz);"

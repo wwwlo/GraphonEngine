@@ -76,6 +76,7 @@ mod frame_init;
 pub(crate) use frame_init::upload_fog_tex as upload_r8_map;
 mod frame_types;
 mod pbr_cull;
+mod planar_targets;
 pub use pbr_cull::PbrCullPipeline;
 mod getters;
 pub use getters::MaterialTextureMemory;

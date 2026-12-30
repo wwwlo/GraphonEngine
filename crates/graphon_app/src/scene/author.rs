@@ -991,6 +991,7 @@ impl SceneData {
         self.active_take = src.active_take;
         self.sequence_takes = src.sequence_takes.clone();
         self.probe_volumes = src.probe_volumes.clone();
+        self.planar_material_bindings = src.planar_material_bindings.clone();
         self.reflection_probes = src.reflection_probes.clone();
         self.exposure = src.exposure;
         self.audio_settings = src.audio_settings.clone();
@@ -1177,6 +1178,7 @@ impl SceneData {
             active_take: world.sequence_take as u32,
             sequence_takes: world.sequence_takes.iter().map(|t| *t as u32).collect(),
             ui_lang: world.ui_lang.clone(),
+            planar_material_bindings: world.planar_material_bindings.clone(),
             probe_volumes: world
                 .probe_volumes
                 .iter()
@@ -1402,7 +1404,8 @@ pub(crate) fn content_scene(
         active_sequence: 0,
         active_take: 0,
         sequence_takes: Vec::new(),
-        probe_volumes: Vec::new(),
+        planar_material_bindings: Default::default(),
+            probe_volumes: Vec::new(),
         reflection_probes: Vec::new(),
         fog_volumes: Vec::new(),
         exposure: 1.0,
@@ -1422,38 +1425,7 @@ pub(crate) fn root_transform(world: &World, instance_id: u64) -> GesTransform {
     // Вклад ИНСТАНСА в трансформ корня: instance_trs = root.world ∘
     // root_local⁻¹ — шаблонная локаль корня вычитается (иначе она
     // применялась бы дважды при каждом save/load).
-    let inst = world
-        .prefab_instances
-        .iter()
-        .find(|i| i.instance_id == instance_id);
-    let Some(inst) = inst else {
-        return GesTransform::default();
-    };
-    let Some(idx) = world
-        .instances
-        .iter()
-        .position(|o| o.id == inst.root_entity)
-    else {
-        return GesTransform::default();
-    };
-    let root_world = world.instances[idx].instance.transform;
-    let root_local = inst
-        .template
-        .objects
-        .iter()
-        .find(|o| {
-            o.parent.is_none()
-                && crate::scene::derived_id(inst.instance_id, o.id) == inst.root_entity
-        })
-        .map(|t| {
-            trs(
-                vec3(t.pos[0], t.pos[1], t.pos[2]),
-                vec3(t.rot_x, t.rot_y, t.rot_z),
-                vec3(t.scale[0], t.scale[1], t.scale[2]),
-            )
-        })
-        .unwrap_or(Mat4::IDENTITY);
-    let (pos, rot, scale) = decompose_trs(root_world * root_local.inverse());
+    let (pos, rot, scale) = decompose_trs(world.instance_trs(instance_id));
     GesTransform {
         pos: [pos.x, pos.y, pos.z],
         rot_x: rot.x,
@@ -1875,6 +1847,7 @@ pub(crate) fn author_group(world: &World, idx: usize) -> Option<SceneGroup> {
         script_params: g.script_params.clone(),
         canvas: g.canvas.clone(),
         spline: g.spline.clone(),
+        reflection_plane: g.reflection_plane.clone(),
     })
 }
 
@@ -2212,6 +2185,7 @@ impl SceneMaterial {
             sg_params_key: 0,
             sg_statics_key: 0,
             material_asset: 0,
+            planar_plane_id: None,
             base_pass: true,
         }
     }

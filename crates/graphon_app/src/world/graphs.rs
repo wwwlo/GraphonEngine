@@ -3366,6 +3366,43 @@ mod sg16_tests {
     /// .gmat (custom_params ассета сильнее дефолтов layout'а, оверрайды
     /// объекта сильнее ассета); без ассета — inline-материал.
     #[test]
+    fn planar_material_binding_extracts_from_scene_not_asset() {
+        let temp = TempInst::new("planar_material_binding");
+        let gmat = temp.root.join("receiver.gmat");
+        let text = crate::graphon_material::GraphonMaterial::new("receiver").to_gmat_string().unwrap();
+        std::fs::write(&gmat, &text).unwrap();
+        let mut scene = SceneData::demo();
+        let plane_id = u64::MAX - 128;
+        scene.groups.push(crate::scene::SceneGroup {
+            id: plane_id, name: "mirror".into(), scale: [1.0; 3],
+            reflection_plane: Some(crate::scene::SceneReflectionPlane::default()), ..Default::default()
+        });
+        let mut world = World::from_scene_in(&scene, &AssetRegistry::empty());
+        let material = world.load_material_asset(&gmat.to_string_lossy()).unwrap();
+        let receiver = &mut world.instances[0];
+        let receiver_id = receiver.id;
+        receiver.instance.material_asset = material;
+        receiver.instance.surface_mats.clear();
+        let read = |world: &World| {
+            let frame = world.extract(1.0, 60., 0.1, 200.);
+            let id = frame.instances.iter().find(|r| r.object_id == receiver_id).unwrap().material.planar_plane_id;
+            (id, frame.planar_slot_for_material(id))
+        };
+        assert_eq!(read(&world).0, None);
+        world.set_planar_material_binding(material, Some(plane_id));
+        assert_eq!(read(&world), (Some(plane_id), 2));
+        let saved = SceneData::from_world(&world).to_ges_string(None).unwrap();
+        let restored = SceneData::from_ges_str(&saved, &AssetRegistry::empty()).unwrap();
+        assert_eq!(restored.planar_material_bindings.get(&material), Some(&plane_id));
+        world.groups.retain(|group| group.id != plane_id);
+        assert_eq!(read(&world), (Some(plane_id), 0));
+        world.set_planar_material_binding(material, None);
+        assert_eq!(read(&world).0, None);
+        assert!(!SceneData::from_world(&world).to_ges_string(None).unwrap().contains("planar_material_bindings"));
+        assert_eq!(std::fs::read_to_string(gmat).unwrap(), text);
+    }
+
+    #[test]
     fn extract_material_asset_overrides_inline() {
         use crate::world::WorldObject;
         use graphon_render::mesh::MeshId;

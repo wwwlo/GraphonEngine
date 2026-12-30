@@ -228,6 +228,7 @@ impl Renderer {
         internal_size: (u32, u32),
         target_size: (u32, u32),
         csm: &[crate::csm::Cascade],
+        mirror_light: Option<glam::Vec3>,
         photo: bool,
         reset_post_history: bool,
     ) -> Result<Mat4, String> {
@@ -289,6 +290,7 @@ impl Renderer {
             aspect,
             num_lights,
             csm,
+            mirror_light,
             photo,
             reset_post_history,
         );
@@ -682,6 +684,7 @@ impl Renderer {
         aspect: f32,
         num_lights: u32,
         csm: &[crate::csm::Cascade],
+        mirror_light: Option<glam::Vec3>,
         photo: bool,
         reset_post_history: bool,
     ) -> Mat4 {
@@ -995,56 +998,72 @@ impl Renderer {
         // с mirror-параметром гасит post/GI/AO (один отскок); тени — со
         // своего мини-CSM при planar.shadows (Э4, см. ниже). Размер
         // таргета — актуальный из ресурсов (доля внутреннего кадра, Э2):
-        // aspect его, viewport его, inv_res в PlanarParams его.
-        if snapshot.planar.enabled
-            && matches!(
-                snapshot.debug_view.scene_view(),
-                crate::debug_view::DebugView::Final
-                    | crate::debug_view::DebugView::PlanarReflection
-            )
-        {
-            let size = self.resources.planar_size;
+        // Viewport and inverse resolution use the capture size; projection keeps the camera lens.
+        let slots = self.resources.planar_resolved;
+        self.resources.frame_planar_shadow_cascades = 0;
+        self.resources.planar_slot_shadows.fill(0);
+        let mut table = [[0f32; 24]; crate::snapshot::MAX_PLANAR_CAPTURES];
+        self.resources.planar_clear_clusters = false;
+        for (slot, plane) in slots.captures.iter().copied().enumerate() {
+            let Some(size) = self.resources.planar_frame_sizes[slot] else {
+                self.resources.planar_slot_upload[slot] = None;
+                continue;
+            };
+            let Some(plane) = plane else { continue; };
+            if slot != 0 && self.resources.planar_slot_upload[slot].is_none() {
+                self.resources.planar_slot_upload[slot] = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("planar capture source (frame, tiles, cascades)"),
+                    size: crate::passes::planar::SLOT_UPLOAD_BYTES,
+                    usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
             // Рендер таргета — oblique near-plane (клип за плоскостью).
             let mcam = super::frame_data::mirror_camera(
                 &snapshot.camera,
-                snapshot.planar.normal,
-                snapshot.planar.offset,
-                size.0 as f32 / size.1 as f32,
+                plane.normal,
+                plane.offset,
                 true,
             );
-            // Мини-CSM зеркала (Э4) — ЧИСТАЯ проекция (без oblique):
-            // каскадные боксы строятся по обратной матрице фрустума,
-            // у oblique она взрывает углы (w ≈ 0 у ndc z ∈ {0, 1}).
-            let mcam_csm = super::frame_data::mirror_camera(
-                &snapshot.camera,
-                snapshot.planar.normal,
-                snapshot.planar.offset,
-                size.0 as f32 / size.1 as f32,
-                false,
-            );
-            // Тени солнца в зеркале (Э4): мини-CSM зеркальной камеры —
-            // те же ручные сплиты/настройки, но фрустум зеркала и тайл
-            // своего атласа (1024², PLANAR_SHADOW_CASCADES каскадов).
-            // Гейт общий со стадией planar_shadow — менять синхронно.
-            let mirror_sun = snapshot.direct_sun().map(|s| s.dir_to_light);
+            // Mini-CSM uses the unclipped mirror frustum and is fitted only when consumed.
             let mirror_csm_store;
-            let mirror_csm: &[crate::csm::Cascade] =
-                if snapshot.planar.shadows && mirror_sun.is_some() {
-                    let sh = snapshot.shadows.validated();
-                    let far_shadow = mcam.far.min(sh.max_distance.max(mcam.near + 1.0));
-                    let splits = sh.split_distances_for(far_shadow);
-                    let take = splits.len().min(crate::resources::PLANAR_SHADOW_CASCADES);
-                    mirror_csm_store = crate::csm::fit_cascades(
-                        &mcam_csm,
-                        mirror_sun.unwrap(),
-                        &splits[..take],
-                        sh.near_pad,
-                        crate::resources::PLANAR_SHADOW_TILE,
-                    );
-                    &mirror_csm_store
-                } else {
-                    &[]
-                };
+            let mirror_csm: &[crate::csm::Cascade] = if let Some(light) = mirror_light.filter(|_| plane.shadows) {
+                let mcam_csm = super::frame_data::mirror_camera(
+                    &snapshot.camera,
+                    plane.normal,
+                    plane.offset,
+                    false,
+                );
+                let sh = snapshot.shadows.validated();
+                let far_shadow = mcam.far.min(sh.max_distance.max(mcam.near + 1.0));
+                let splits = sh.split_distances_for(far_shadow);
+                let take = splits.len().min(crate::resources::PLANAR_SHADOW_CASCADES);
+                mirror_csm_store = crate::csm::fit_cascades(
+                    &mcam_csm,
+                    light,
+                    &splits[..take],
+                    sh.near_pad,
+                    crate::resources::PLANAR_SHADOW_TILE,
+                );
+                self.resources.planar_slot_shadows[slot] = mirror_csm_store.len();
+                self.resources.frame_planar_shadow_cascades = self.resources.frame_planar_shadow_cascades.max(mirror_csm_store.len());
+                &mirror_csm_store
+            } else {
+                &[]
+            };
+            // The mirror indexes tiles by mirror fragment coordinates and slices by
+            // mirror view-space Z. Main-camera light lists cannot be reused, even
+            // if both views keep the same near/far. An empty view only needs
+            // one clearing upload when the last light disappears.
+            if num_lights > 0 {
+                let clusters =
+                    super::frame_data::build_light_clusters_for_camera(&mcam, &snapshot.lights);
+                uploads.write_buffer(
+                    self.resources.planar_slot_upload[slot].as_ref().unwrap_or(&self.resources.planar_cluster_buffer),
+                    if slot == 0 { 0 } else { crate::passes::planar::SLOT_CLUSTER_OFFSET },
+                    cluster_bytes(&clusters),
+                );
+            }
             let mut mirror_uniform = super::frame_data::build_frame_uniform(
                 snapshot,
                 mirror_csm,
@@ -1084,7 +1103,7 @@ impl Renderer {
             mirror_uniform[(crate::resources::FRAME_BASE_UNIFORM_SIZE / 4) as usize] =
                 (self.frame_index & 1) as f32;
             uploads.write_buffer(
-                &self.resources.planar_frame_buffer,
+                self.resources.planar_slot_upload[slot].as_ref().unwrap_or(&self.resources.planar_frame_buffer),
                 0,
                 frame_uniform_as_bytes(&mirror_uniform),
             );
@@ -1094,37 +1113,35 @@ impl Renderer {
             // решает) — свободные слоты 20..24.
             let mut params = [0.0f32; 24];
             params[..16].copy_from_slice(&mcam.view_proj.to_cols_array());
-            params[16] = snapshot.planar.offset;
-            params[17] = 1.0;
+            params[16] = plane.offset;
+            params[17] = 1.0; // degenerate projections were rejected before capture
             params[18] = 1.0 / size.0 as f32;
             params[19] = 1.0 / size.1 as f32;
-            uploads.write_buffer(
-                &self.resources.planar_params_buffer,
-                0,
-                frame_uniform_as_bytes(&params),
-            );
+            params[20] = f32::from_bits(size.0);
+            params[21] = f32::from_bits(size.1);
+            params[22] = f32::from_bits(self.resources.planar_target(slot).mips.len() as u32);
+            table[slot] = params;
             // Мини-CSM зеркала: vp каскадов + CPU-списки инстансов (все
             // кастеры меша, кап SHADOW_LIST_CAP — как у cs_shadow_cull;
             // свой буфер, куллер зеркальный объём не обрабатывает).
             if !mirror_csm.is_empty() {
                 for (i, c) in mirror_csm.iter().enumerate() {
                     uploads.write_buffer(
-                        &self.resources.planar_shadow_vp_buffer,
-                        i as u64 * crate::resources::UNIFORM_SLOT_BYTES,
+                        self.resources.planar_slot_upload[slot].as_ref().unwrap_or(&self.resources.planar_shadow_vp_buffer),
+                        (if slot == 0 { 0 } else { crate::passes::planar::SLOT_SHADOW_OFFSET }) + i as u64 * crate::resources::UNIFORM_SLOT_BYTES,
                         frame_uniform_as_bytes(&c.view_proj.to_cols_array()),
                     );
                 }
             }
-        } else {
-            // ВЫключенный пасс — нода обязана давать чёрный: без записи
-            // буфер держит протухший enabled=1 (последний включённый
-            // кадр) и вода показывала бы замороженное отражение.
-            uploads.write_buffer(
-                &self.resources.planar_params_buffer,
-                0,
-                frame_uniform_as_bytes(&[0.0f32; 24]),
-            );
         }
+        // Preserve the last *rendered* cluster state across disabled/skipped frames.
+        // On transition to empty, clear GPU scratch once before its next first draw.
+        if self.resources.planar_frame_sizes.iter().any(Option::is_some) {
+            self.resources.planar_clear_clusters = self.resources.planar_clusters_had_lights && num_lights == 0;
+            self.resources.planar_clusters_had_lights = num_lights > 0;
+        }
+        uploads.write_buffer(&self.resources.planar_params_buffer, 0,
+            frame_uniform_as_bytes(table.as_flattened()));
         // Reflection-пробы (Этап 4 плана «аналог HDRP»): rolling-слот
         // кадра (бюджет — одна проба за кадр) и шесть uniform'ов граней
         // (та же сборка, что у зеркала: mirror=Some гасит SSR/GI/туман/
@@ -1206,8 +1223,6 @@ impl Renderer {
                     );
                     u[(crate::resources::FRAME_BASE_UNIFORM_SIZE / 4) as usize] =
                         (self.frame_index & 1) as f32;
-                    // Negative debug lane marks reversed face winding only for offscreen probe shading.
-                    u[(crate::resources::FRAME_IBL_ENABLE_OFFSET / 4 - 1) as usize] = -1.;
                     uploads.write_buffer(
                         &self.resources.probe_frame_buffers[face],
                         0,
@@ -1562,15 +1577,7 @@ impl Renderer {
     }
 
     fn upload_planar_shadow_lists(&self, uploads: &mut FrameUploads, snapshot: &RenderSnapshot) {
-        if !snapshot.planar.enabled
-            || !snapshot.planar.shadows
-            || snapshot.direct_sun().is_none()
-            || !matches!(
-                snapshot.debug_view.scene_view(),
-                crate::debug_view::DebugView::Final
-                    | crate::debug_view::DebugView::PlanarReflection
-            )
-        {
+        if self.resources.frame_planar_shadow_cascades == 0 {
             return;
         }
         let cap = self.resources.planar_shadow_mesh_capacity as usize;
@@ -2014,7 +2021,7 @@ impl Renderer {
         let gpu_culling_available =
             RuntimeKey::FoliageGpuCull.enabled() && self.resources.foliage_gpu.supports_gpu_cull();
         let cluster_camera_cull = RuntimeKey::ScatterCull.enabled()
-            && !snapshot.planar.enabled
+            && !self.resources.planar_frame_sizes.iter().any(Option::is_some)
             && self.resources.probe_capture_slot < 0
             && !snapshot.occlusion.two_phase
             && (gpu_culling_available || snapshot.camera_visibility.contains(&0));
@@ -2043,6 +2050,7 @@ impl Renderer {
             | crate::snapshot::InstanceChange::REMOVED
             | crate::snapshot::InstanceChange::MESH
             | crate::snapshot::InstanceChange::MATERIAL;
+        let planar_slots = self.resources.planar_resolved;
         let fast_changes = instance_changes.filter(|batch| {
             batch.revision == self.cached_instance_revision.wrapping_add(1)
                 && batch.events.iter().all(|event| {
@@ -2053,6 +2061,7 @@ impl Renderer {
                 })
         });
         let reuse_incremental = fast_changes.is_some()
+            && self.cached_planar_routing == planar_slots.routing_key()
             && self.cached_instance_fast_safe
             && self.cached_instance_scene_serial == snapshot.scene_serial
             && self.cached_instance_scene_version == snapshot.scene_version
@@ -2141,6 +2150,7 @@ impl Renderer {
                 let instance = &snapshot.instances[index];
                 let (lod, forced) = self.frame_lods.get(index).copied().unwrap_or((0, false));
                 let mut input = self.cached_record_inputs[index];
+                input.planar_slot = planar_slots.for_material(instance.material.planar_plane_id);
                 input.lod = lod;
                 input.forced = forced;
                 input.moved = self.prev_models.insert(instance.object_id, instance.model)
@@ -2174,6 +2184,7 @@ impl Renderer {
                     input.tess_stage2,
                     record,
                 );
+                record[super::frame_data::PLANAR_SLOT_WORD] = input.planar_slot as f32;
                 if input.disable_sided_pbr {
                     super::use_legacy_pbr_routing(instance, record);
                 }
@@ -2316,6 +2327,7 @@ impl Renderer {
                 gpu_eligibility.push(gpu_cluster_cull && static_candidate);
                 shadow_static.push(static_candidate);
                 record_inputs.push(InstanceRecordInput {
+                    planar_slot: planar_slots.for_material(instance.material.planar_plane_id),
                     lod,
                     forced,
                     moved: moved
@@ -2526,6 +2538,7 @@ impl Renderer {
                 .reconcile(snapshot.scene_serial, &snapshot.instances[..instance_count]);
             self.cached_instance_fast_safe = fast_safe;
             self.cached_instance_revision = instance_changes.map_or(0, |batch| batch.revision);
+            self.cached_planar_routing = planar_slots.routing_key();
             self.cached_instance_scene_serial = snapshot.scene_serial;
             self.cached_instance_scene_version = snapshot.scene_version;
             self.cached_instance_view_proj = instance_camera_view_proj;

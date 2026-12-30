@@ -146,6 +146,8 @@ pub struct SceneData {
     /// своя сетка, параметры бейка и запечённый .gepv. Пусто — запечённого
     /// GI нет.
     pub probe_volumes: Vec<SceneProbeVolumeEntry>,
+    /// A named material may use a different reflection plane in each scene.
+    pub planar_material_bindings: BTreeMap<u64, u64>,
     /// Reflection-пробы отражений (Unity-style, план «отражения объектами
     /// сцены»): ноды иерархии kind: reflection_probe. Пусто — проб нет.
     /// Легаси-список settings.reflection_probes читается при загрузке
@@ -510,6 +512,21 @@ impl Default for SceneSpline {
     }
 }
 
+/// Capture settings for a scene-owned mirror. Its local XZ plane is transformed by the node.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneReflectionPlane {
+    pub enabled: bool,
+    pub scale: f32,
+    pub shadows: bool,
+}
+
+impl Default for SceneReflectionPlane {
+    fn default() -> Self {
+        Self { enabled: true, scale: 0.5, shadows: true }
+    }
+}
+
 /// Пустышка (этап 20): transform-only нода — группирует детей и несёт
 /// трансформ, ничего не рисует. Аналог dummy-ноды Unigine; в файле —
 /// kind: group без payload-раздела. Родитель — id объекта или пустышки.
@@ -535,6 +552,7 @@ pub struct SceneGroup {
     pub canvas: Option<SceneCanvas>,
     /// Пространственный сплайн в локальном пространстве группы.
     pub spline: Option<SceneSpline>,
+    pub reflection_plane: Option<SceneReflectionPlane>,
 }
 
 /// One authored effect instance. Its reference and named overrides survive missing assets.
@@ -1098,6 +1116,9 @@ pub struct GesSettings {
     /// Пустой не пишется — старые .ges читаются без проб.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reflection_probes: Vec<SceneReflectionProbe>,
+    /// Material asset UID -> scene node ID (never the transient capture slot).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub planar_material_bindings: BTreeMap<u64, u64>,
     /// Кастомные параметры (42a): layout на проект — шейдеры читают по
     /// Surface ID/Material ID. Пусто — секция не пишется.
     #[serde(default, skip_serializing_if = "is_default_custom_params")]
@@ -1792,6 +1813,8 @@ pub struct GesNode {
     /// оставлено в общей ноде для аддитивной совместимости формата.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spline: Option<SceneSpline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reflection_plane: Option<SceneReflectionPlane>,
     /// Оверрайд переменных скрипта на ноде (34d): пишутся только отличия
     /// от стартовых значений ассета.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1857,6 +1880,7 @@ impl GesNode {
             behavior_graph: Vec::new(),
             canvas: None,
             spline: None,
+            reflection_plane: None,
             enabled: true,
             tags: Vec::new(),
             animation: None,
@@ -1941,6 +1965,8 @@ pub enum GesKind {
     /// transform.pos ноды).
     #[serde(rename = "reflection_probe")]
     ReflectionProbe,
+    #[serde(rename = "reflection_plane")]
+    ReflectionPlane,
 }
 
 /// Reflection-проба в файле: радиус/кромка/интенсивность сферы влияния;

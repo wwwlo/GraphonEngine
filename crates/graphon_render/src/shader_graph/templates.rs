@@ -183,15 +183,18 @@ pub const SG_ENV_DECLS: &str = concat!(
 /// Вставляется ПОСЛЕ последнего `#import` (как SG_ENV_DECLS).
 pub const SG_PLANAR_DECLS: &str = concat!(
     "\n// Planar-отражение (план отражений, Этап 5): только для графов с нодой.\n",
-    "struct PlanarParams {\n",
+    "struct PlanarCapture {\n",
     "    view_proj: mat4x4f,\n",
     "    plane_y: f32,\n",
     "    enabled: f32,\n",
     "    inv_res_x: f32,\n",
     "    inv_res_y: f32,\n",
+    "    size: vec2u, mip_count: u32, _pad: u32,\n",
+    "}\nstruct PlanarParams { captures: array<PlanarCapture, 4>,\n",
     "}\n\n",
     "@group(1) @binding(4) var<uniform> planar_params: PlanarParams;\n",
-    "@group(1) @binding(5) var planar_reflect_tex: texture_2d<f32>;\n\n",
+    "@group(1) @binding(5) var planar_reflect_tex: texture_2d_array<f32>;\n\n",
+    include_str!("planar_sample.wgsl"),
 );
 
 /// Декларации planar-отражения для glass-шаблонов (Этап 9 доработки
@@ -201,15 +204,18 @@ pub const SG_PLANAR_DECLS: &str = concat!(
 /// build_glass_sg_group.
 pub const SG_PLANAR_DECLS_GLASS: &str = concat!(
     "\n// Planar-отражение (Этап 9 доработки отражений): glass-слоты b7/b8.\n",
-    "struct PlanarParams {\n",
+    "struct PlanarCapture {\n",
     "    view_proj: mat4x4f,\n",
     "    plane_y: f32,\n",
     "    enabled: f32,\n",
     "    inv_res_x: f32,\n",
     "    inv_res_y: f32,\n",
+    "    size: vec2u, mip_count: u32, _pad: u32,\n",
+    "}\nstruct PlanarParams { captures: array<PlanarCapture, 4>,\n",
     "}\n\n",
     "@group(1) @binding(7) var<uniform> planar_params: PlanarParams;\n",
-    "@group(1) @binding(8) var planar_reflect_tex: texture_2d<f32>;\n\n",
+    "@group(1) @binding(8) var planar_reflect_tex: texture_2d_array<f32>;\n\n",
+    include_str!("planar_sample.wgsl"),
 );
 
 /// Декларации запечённого diffuse GI (APV) для surface-графов. Численная

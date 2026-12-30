@@ -732,6 +732,7 @@ impl SceneData {
                     item_templates: k.item_templates.clone(),
                 }),
                 spline: None,
+                reflection_plane: None,
             };
             let mut node = Some(node);
             if let Some(pid) = c.parent.filter(|p| *p != c.id) {
@@ -1055,6 +1056,7 @@ impl SceneData {
 
                 canvas: None,
                 spline: None,
+                reflection_plane: None,
             };
             let mut node = Some(node);
             if let Some(pid) = pn.parent {
@@ -1157,6 +1159,7 @@ impl SceneData {
                 probe_volume: None,
                 probe_volume_rel: None,
                 probe_bake: Default::default(),
+                planar_material_bindings: self.planar_material_bindings.clone(),
                 probe_volumes: self.probe_volumes.clone(),
                 // Легаси-список не пишется: пробы живут нодами
                 // kind: reflection_probe (ветка to_ges выше).
@@ -1288,6 +1291,7 @@ impl SceneData {
             navmesh_rel: doc.settings.navmesh.clone(),
             // Мультивольюмы (этап 2) + миграция легаси-полей этапа 1:
             // единственный объём старого .ges становится первой записью.
+            planar_material_bindings: doc.settings.planar_material_bindings.clone(),
             probe_volumes: {
                 let mut volumes = doc.settings.probe_volumes.clone();
                 if volumes.is_empty() {
@@ -1435,6 +1439,9 @@ impl SceneData {
             assets,
         );
         if !remap.is_empty() {
+            for plane in out.planar_material_bindings.values_mut() {
+                if let Some(new_id) = remap.get(plane) { *plane = *new_id; }
+            }
             // Data-level ссылки не проходят через walk_nodes — чиним их
             // по карте перегенераций (parent/attach идут по дереву и уже
             // согласованы; сирот без записи в карте не трогаем).
@@ -1532,7 +1539,7 @@ pub(crate) fn hierarchy_order_of_nodes(
     fn rank(kind: &GesKind) -> usize {
         match kind {
             GesKind::Mesh => 0,
-            GesKind::Group => 1,
+            GesKind::Group | GesKind::ReflectionPlane => 1,
             GesKind::Camera => 2,
             GesKind::PostVolume => 3,
             GesKind::FogVolume => 4,
@@ -1632,6 +1639,7 @@ pub(super) fn scatter_owner_node(
             item_templates: c.item_templates.clone(),
         }),
         spline: None,
+        reflection_plane: None,
         enabled: o.enabled,
         animation: o.animation.clone(),
         animation_nla: o.animation_nla.clone(),
@@ -1755,7 +1763,7 @@ pub(crate) fn tree_node(
                 deformable: deformable_to_ges(scene.deformables.get(&g.id), assets),
                 id: g.id,
                 name: g.name.clone(),
-                kind: GesKind::Group,
+                kind: if g.reflection_plane.is_some() { GesKind::ReflectionPlane } else { GesKind::Group },
                 transform: GesTransform {
                     pos: trim_zero3(g.pos),
                     rot_x: trim_zero(g.rot_x),
@@ -1798,6 +1806,7 @@ pub(crate) fn tree_node(
                     item_templates: c.item_templates.clone(),
                 }),
                 spline: g.spline.clone(),
+                reflection_plane: g.reflection_plane.clone(),
             }
         }
     }
@@ -1807,7 +1816,7 @@ pub(crate) fn tree_node(
 /// Хост attach (эмиттер звука/частицы) по id: меш ИЛИ пустышка (этап 20).
 pub(crate) fn find_attach_host_mut(nodes: &mut [GesNode], id: u64) -> Option<&mut GesNode> {
     for n in nodes {
-        if matches!(n.kind, GesKind::Mesh | GesKind::Group) && n.id == id {
+        if matches!(n.kind, GesKind::Mesh | GesKind::Group | GesKind::ReflectionPlane) && n.id == id {
             return Some(n);
         }
         if let Some(found) = find_attach_host_mut(&mut n.children, id) {
@@ -1889,7 +1898,7 @@ pub(crate) fn walk_nodes(
         };
         // Видимость (24c) хранят только меш-ноды (объекты мира); у прочих
         // видов false из файла не выживает — предупредить автора.
-        if !n.enabled && n.kind != GesKind::Mesh {
+        if !n.enabled && !matches!(n.kind, GesKind::Mesh | GesKind::ReflectionPlane) {
             let message =
                 format!("сцена: enabled: false у не-меш ноды «{name}» не поддержан — нода видима");
             log::warn!("{message}");
@@ -1926,7 +1935,7 @@ pub(crate) fn walk_nodes(
                     patches: inst.patches,
                 });
             }
-            GesKind::Group => {
+            GesKind::Group | GesKind::ReflectionPlane => {
                 // Пустышка (этап 20): transform-only носитель детей. Дети
                 // наследуют parent И получают право attach к пустышке.
                 out.groups.push(SceneGroup {
@@ -1953,6 +1962,12 @@ pub(crate) fn walk_nodes(
                         item_templates: c.item_templates.clone(),
                     }),
                     spline: n.spline.clone(),
+                    reflection_plane: matches!(n.kind, GesKind::ReflectionPlane)
+                        .then(|| {
+                            let mut plane = n.reflection_plane.clone().unwrap_or_default();
+                            plane.enabled &= n.enabled;
+                            plane
+                        }),
                 });
                 walk_nodes(
                     &n.children,
@@ -2473,6 +2488,12 @@ impl SceneData {
                 "transform.scale" => {
                     if let Some(v) = as_f3(value) {
                         g.scale = v
+                    }
+                }
+                "reflection_plane" => {
+                    match serde_yaml_ng::from_value::<Option<SceneReflectionPlane>>(value.clone()) {
+                        Ok(plane) => g.reflection_plane = plane,
+                        Err(err) => log::warn!("некорректный патч reflection_plane: {err}"),
                     }
                 }
                 "spline" => {
@@ -3045,7 +3066,7 @@ impl SceneData {
             return;
         }
         let parent_to =
-            matches!(parent_kind, Some(GesKind::Mesh) | Some(GesKind::Group)).then_some(parent_id);
+            matches!(parent_kind, Some(GesKind::Mesh | GesKind::Group | GesKind::ReflectionPlane)).then_some(parent_id);
         let mut added = Self {
             scatter_fields: Vec::new(),
             alife_authoring: None,
@@ -3100,6 +3121,7 @@ impl SceneData {
             active_take: 0,
             sequence_takes: Vec::new(),
             ui_lang: crate::scene::default_ui_lang(),
+            planar_material_bindings: Default::default(),
             probe_volumes: Vec::new(),
             reflection_probes: Vec::new(),
             sky_graph_rel: None,
@@ -3218,8 +3240,8 @@ impl SceneData {
         if self.objects.iter().any(|o| o.id == id) {
             return Some(GesKind::Mesh);
         }
-        if self.groups.iter().any(|g| g.id == id) {
-            return Some(GesKind::Group);
+        if let Some(g) = self.groups.iter().find(|g| g.id == id) {
+            return Some(if g.reflection_plane.is_some() { GesKind::ReflectionPlane } else { GesKind::Group });
         }
         if self.cameras.iter().any(|c| c.id == id) {
             return Some(GesKind::Camera);

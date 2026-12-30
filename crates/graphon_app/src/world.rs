@@ -175,6 +175,7 @@ mod prefabs;
 pub mod probe_volume;
 pub(crate) mod ragdoll;
 mod reflection_probe;
+mod reflection_plane;
 mod render_prefs;
 mod save_data;
 pub(crate) mod sequence;
@@ -457,6 +458,16 @@ pub struct ResolvedMaterialAsset {
     pub material_params: BTreeMap<String, f32>,
 }
 
+impl World {
+    /// Edits change the scene, never the reusable .gmat asset.
+    pub(crate) fn set_planar_material_binding(&mut self, material: u64, plane: Option<u64>) {
+        if material == 0 { return; }
+        if let Some(id) = plane { self.planar_material_bindings.insert(material, id); }
+        else { self.planar_material_bindings.remove(&material); }
+        self.touch();
+    }
+}
+
 impl ResolvedMaterialAsset {
     /// Снапшот рендера: ключи страниц нулевые — их расставит resolve_shader.
     pub(crate) fn snapshot(&self) -> MaterialSnapshot {
@@ -485,6 +496,7 @@ impl ResolvedMaterialAsset {
             sg_params_key: 0,
             sg_statics_key: 0,
             material_asset: self.uid,
+            planar_plane_id: None,
             base_pass: self.base_pass,
         }
     }
@@ -766,6 +778,7 @@ pub struct GroupNode {
     pub canvas: Option<crate::scene::SceneCanvas>,
     /// Пространственный spline-компонент в локальном пространстве группы.
     pub spline: Option<crate::scene::SceneSpline>,
+    pub reflection_plane: Option<crate::scene::SceneReflectionPlane>,
 }
 
 impl Default for GroupNode {
@@ -782,6 +795,7 @@ impl Default for GroupNode {
             script_params: Default::default(),
             canvas: None,
             spline: None,
+            reflection_plane: None,
         }
     }
 }
@@ -2274,6 +2288,8 @@ pub struct World {
     pub decals: Vec<DecalNode>,
     /// Локальные пост-вольюмы (UE PostProcessVolume) — узлы иерархии.
     pub post_volumes: Vec<PostVolumeNode>,
+    pub planar_material_bindings: BTreeMap<u64, u64>,
+    pub(crate) inactive_planar_bindings: HashMap<u64, Arc<BTreeMap<u64, u64>>>,
     /// Локальные туманные объёмы (сферы) — узлы иерархии.
     pub fog_volume_nodes: Vec<FogVolumeNode>,
     /// Reflection-пробы (Unity-style, план «отражения объектами сцены»):
@@ -4751,6 +4767,8 @@ pub struct WorldSnapshot {
     pub particles: Vec<ParticlesNode>,
     pub decals: Vec<DecalNode>,
     pub post_volumes: Vec<PostVolumeNode>,
+    pub planar_material_bindings: BTreeMap<u64, u64>,
+    pub(crate) inactive_planar_bindings: HashMap<u64, Arc<BTreeMap<u64, u64>>>,
     pub animators: Vec<Animator>,
     /// Туманные объёмы: Play мутирует их (скриптовые плотности/цвета) —
     /// без этого поля Stop оставлял бы правки сессии в мире.

@@ -131,18 +131,20 @@ pub(crate) fn members(
 }
 
 pub fn run(ctx: &mut FrameContext) {
-    let has_sun = ctx.snapshot.direct_sun().is_some();
-    if !has_sun {
-        ctx.note_skip("нет солнца");
+    let Some(slot) = ctx.resources.planar_frame_sizes.iter().position(Option::is_some) else {
+        ctx.note_skip("no planar shadow receiver");
+        return;
+    };
+    if ctx.resources.planar_slot_shadows[slot] == 0 {
+        ctx.note_skip("first capture does not use mini-CSM");
         return;
     }
-    if !ctx.snapshot.planar.shadows {
-        ctx.note_skip("тени зеркала выключены");
-        return;
-    }
-    // Гейт общий с prepare (там же заливка vp/списков) — менять синхронно.
-    // Меши с кастерами кадра (GPU-буферы ленивы — рисуем только их;
-    // списки prepare заполнен теми же инстансами).
+    super::planar::select_capture(ctx, slot);
+    capture_shadows(ctx, slot);
+}
+
+/// The remaining mini-CSMs share the atlas in strict shadow->colour order.
+pub(super) fn capture_shadows(ctx: &mut FrameContext, slot: usize) {
     let caster_meshes = members(
         &ctx.snapshot.instances,
         &ctx.snapshot.surface_graphs,
@@ -150,7 +152,7 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.resources.instance_capacity as usize,
         ctx.resources.frame_disable_sided_pbr,
     );
-    for cascade in 0..crate::resources::PLANAR_SHADOW_CASCADES {
+    for cascade in 0..ctx.resources.planar_slot_shadows[slot] {
         let stamp = ctx.gpu_stamp(format!("planar shadow cascade {cascade}"));
         let load = if cascade == 0 {
             wgpu::LoadOp::Clear(1.0)

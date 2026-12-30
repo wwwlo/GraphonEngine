@@ -31,8 +31,10 @@ impl FrameResources {
         // Planar reflections (Etap 5): belaya 1x1 dlya ssao/sao/shadow_vis
         // zerkalnogo svetovogo nabora.
         planar_white: &TextureView,
+        planar_white_array: &TextureView,
         planar_params: &Buffer,
         planar_zero_params: &Buffer,
+        planar_debug: &TextureView,
         planar_reflect: &TextureView,
         // Параметры темпорального накопителя SSR (Этап 3 плана «аналог
         // HDRP») — copy-режим/α/speed rejection, пишется prepare'ем.
@@ -224,7 +226,7 @@ impl FrameResources {
             &sg_material_params_buffer,
             sg_env,
             planar_zero_params,
-            planar_white,
+            planar_white_array,
             &sg_preset_samplers,
             &point_shadow_atlas_view,
             &probe_meta_buffer,
@@ -249,7 +251,7 @@ impl FrameResources {
             &sg_material_params_buffer,
             sg_env,
             planar_zero_params,
-            planar_white,
+            planar_white_array,
             &sg_preset_samplers,
             &point_shadow_atlas_view,
             &probe_meta_buffer,
@@ -322,6 +324,7 @@ impl FrameResources {
             gi_stbn,
             fog_noise,
             fog_fields,
+            planar_debug,
             planar_reflect,
             planar_params,
             ssr_acc_params,
@@ -568,6 +571,7 @@ impl FrameResources {
         // Зеркальный кадр воды: debug-режим «Планарное зеркало» (composite
         // биндит его в binding 23) читает тот же вью; glass-группы (Этап 9
         // доработки) биндят его в b8, PlanarParams — в b7.
+        planar_debug: &TextureView,
         planar_reflect: &TextureView,
         planar_params: &Buffer,
         // Параметры темпорального накопителя SSR (Этап 3 плана «аналог
@@ -1590,7 +1594,7 @@ impl FrameResources {
                         atlas,
                         [&rt.ssr_hist_b, &rt.ssr_hist_a][parity],
                         &rt.ssr_miss,
-                        planar_reflect,
+                        planar_debug,
                         &rt.contact_sun,
                         &rt.contact_local,
                         linear,

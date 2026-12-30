@@ -2278,7 +2278,7 @@ fn sg9x_planar_reflection_glass_scope_codegen() {
         "{src}"
     );
     assert!(
-        src.contains("@group(1) @binding(8) var planar_reflect_tex: texture_2d<f32>;"),
+        src.contains("@group(1) @binding(8) var planar_reflect_tex: texture_2d_array<f32>;"),
         "{src}"
     );
     // Смещение волн применяется до guard; константа glass-графа читается
@@ -2288,7 +2288,7 @@ fn sg9x_planar_reflection_glass_scope_codegen() {
         .find(|l| l.contains("let sg2_uv ="))
         .expect("строка sg2_uv");
     assert!(
-        uv_line.contains("sg2_p.xy / sg2_p.w * vec2f(0.5) + vec2f(0.5) + "),
+        uv_line.contains("sg2_p.xy / sg2_p.w * vec2f(0.5, -0.5) + vec2f(0.5) + "),
         "{uv_line}"
     );
     assert!(uv_line.contains("sg_params.data["), "{uv_line}");
@@ -2299,7 +2299,7 @@ fn sg9x_planar_reflection_glass_scope_codegen() {
     );
     assert!(
         src.contains(
-            "let sg2_0 = select(vec3f(0.0), textureSampleLevel(planar_reflect_tex, material_sampler, sg2_uv, 0.0).rgb, sg2_ok);"
+            "let sg2_0 = select(vec3f(0.0), sg_planar_sample(object, sg2_uv, 0.0).rgb, sg2_ok);"
         ),
         "{src}"
     );
@@ -2340,11 +2340,13 @@ fn sg9x_planar_reflection_surface_scope_codegen() {
         "{src}"
     );
     assert!(
-        src.contains("@group(1) @binding(5) var planar_reflect_tex: texture_2d<f32>;"),
+        src.contains("@group(1) @binding(5) var planar_reflect_tex: texture_2d_array<f32>;"),
         "{src}"
     );
     assert!(
-        src.contains("let sg1_uv = sg1_p.xy / sg1_p.w * vec2f(0.5) + vec2f(0.5) + vec2f(0.0);"),
+        src.contains(
+            "let sg1_uv = sg1_p.xy / sg1_p.w * vec2f(0.5, -0.5) + vec2f(0.5) + vec2f(0.0);"
+        ),
         "{src}"
     );
     assert!(
@@ -2376,7 +2378,7 @@ fn sg9x_planar_reflection_import_roundtrip() {
     // Эмиссия ноды (фиксированная кодогеном) + источник смещения-ребра.
     let block = r#"    let sg91_0 = (vec2f(1.0, 0.0) * vec2f(0.3, 0.4));
     let sg92_p = planar_params.view_proj * vec4f(in.world, 1.0);
-    let sg92_uv = sg92_p.xy / sg92_p.w * vec2f(0.5) + vec2f(0.5) + sg91_0;
+    let sg92_uv = sg92_p.xy / sg92_p.w * vec2f(0.5, -0.5) + vec2f(0.5) + sg91_0;
     let sg92_ok = planar_params.enabled > 0.5 && sg92_p.w > 0.0 && all(sg92_uv >= vec2f(0.0)) && all(sg92_uv <= vec2f(1.0));
     let sg92_1 = select(0.0, 1.0, sg92_ok);
     let sg92_0 = select(vec3f(0.0), textureSampleLevel(planar_reflect_tex, material_sampler, sg92_uv, 0.0).rgb, sg92_ok);
@@ -2452,11 +2454,11 @@ fn sg9x_planar_reflection_roughness_codegen() {
     // Константа графа читается из страницы параметров в позиции roughness.
     assert!(
         final_line
-            .contains("textureSampleLevel(planar_reflect_tex, material_sampler, sg2_uv, clamp("),
+            .contains("sg_planar_sample(object, sg2_uv, "),
         "{final_line}"
     );
     assert!(
-        final_line.contains("textureNumLevels(planar_reflect_tex) - 1u"),
+        src.contains("min(capture.mip_count, textureNumLevels(planar_reflect_tex)) - 1u"),
         "{final_line}"
     );
 }
@@ -2489,6 +2491,15 @@ fn sg9x_planar_reflection_roughness_roundtrip() {
     let albedo = sg92_0;
     let roughness = sg92_1;"#;
     let src = base.replace(example, block);
+    // Current indexed form round-trips the same roughness edge as the legacy
+    // scalar texture declarations below, without adding a user-facing slot pin.
+    let indexed = src
+        .replace("planar_params.view_proj * vec4f(in.world", "sg_planar_vp(object) * vec4f(in.world")
+        .replace("planar_params.enabled > 0.5", "sg_planar_enabled(object) > 0.5")
+        .replace("textureSampleLevel(planar_reflect_tex, material_sampler, sg92_uv, clamp(sg91, 0.0, 1.0) * f32(textureNumLevels(planar_reflect_tex) - 1u))", "sg_planar_sample(object, sg92_uv, sg91)");
+    let (indexed_graph, _) = crate::shader_graph_import::handwritten_to_graph(&indexed, "indexed_planar").unwrap();
+    let indexed_id = indexed_graph.nodes.iter().find(|n| matches!(n.kind,SgNodeKind::PlanarReflection)).unwrap().id;
+    assert!(indexed_graph.edges.iter().any(|e|e.to_node == indexed_id && e.to_port == 1));
     let (back, _fns) =
         crate::shader_graph_import::handwritten_to_graph(&src, "sg9x_roundtrip_rough").unwrap();
     let planar = back
@@ -3250,15 +3261,26 @@ fn spom_typed_function_forwards_interpolants_and_surface_only_stage() {
 #[test]
 fn spom_authored_surface_defaults_opt_in_without_an_edge() {
     let mut g = ShaderGraph::new_surface("edited relief defaults");
-    g.nodes[0].defaults.insert("relief_visibility".into(), "1.00".into());
+    g.nodes[0]
+        .defaults
+        .insert("relief_visibility".into(), "1.00".into());
     let neutral = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     assert!(!neutral.contains("let sg_relief_visibility"));
-    g.nodes[0].defaults.insert("relief_visibility".into(), "0.375".into());
+    g.nodes[0]
+        .defaults
+        .insert("relief_visibility".into(), "0.375".into());
     let occluded = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     assert!(occluded.contains("let sg_relief_visibility = 0.375;"));
     assert!(occluded.contains("with_relief_visibility(out.sss_profile, surface.relief_visibility)"));
     validate_wgsl(&occluded).unwrap();
-    let shadow = shadow_fragment_source(SG_SHADOW_WGSL, &g, &BTreeMap::new(), &NoFnSource, &Default::default()).unwrap();
+    let shadow = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &Default::default(),
+    )
+    .unwrap();
     assert!(!shadow.contains("let sg_relief_visibility"));
 }
 
@@ -3267,13 +3289,26 @@ fn per_shader_screen_space_reflections_roundtrip_and_fill_marker() {
     let mut g = ShaderGraph::new_surface("SSR receiver");
     let original = g.structure_key();
     assert!(g.render_state.screen_space_reflections);
-    assert!(!g.to_gsg_string().unwrap().contains("screen_space_reflections"));
+    assert!(!g
+        .to_gsg_string()
+        .unwrap()
+        .contains("screen_space_reflections"));
     g.render_state.screen_space_reflections = false;
     let yaml = g.to_gsg_string().unwrap();
     assert_ne!(original, g.structure_key());
-    assert!(!ShaderGraph::from_gsg_str(&yaml).unwrap().render_state.screen_space_reflections);
+    assert!(
+        !ShaderGraph::from_gsg_str(&yaml)
+            .unwrap()
+            .render_state
+            .screen_space_reflections
+    );
     let exported = fragment_source_export(MESH_WGSL, &g, &super::super::NoFnSource).unwrap();
-    assert!(!crate::shader_graph_import::wgsl_to_graph(&exported).unwrap().render_state.screen_space_reflections);
+    assert!(
+        !crate::shader_graph_import::wgsl_to_graph(&exported)
+            .unwrap()
+            .render_state
+            .screen_space_reflections
+    );
     for base in [MESH_WGSL, crate::shader_graph::MESH_FORWARD_FILL_WGSL] {
         let source = fragment_source(base, Some(&g)).unwrap();
         validate_wgsl(&source).unwrap();

@@ -138,6 +138,8 @@ pub struct MaterialSnapshot {
     pub texture_height: u32,
     /// uid `.gmat` — ключ pass-chain материала; 0 — материал inline.
     pub material_asset: u64,
+    /// Scene-owned reflection-plane binding; absent uses the legacy capture.
+    pub planar_plane_id: Option<u64>,
     /// false — базовый шейдер не рисуется (материал целиком из pass-list).
     pub base_pass: bool,
 }
@@ -169,6 +171,7 @@ impl Default for MaterialSnapshot {
             tess: None,
             texture_height: 0,
             material_asset: 0,
+            planar_plane_id: None,
             base_pass: true,
         }
     }
@@ -1502,6 +1505,62 @@ impl Default for PlanarSnapshot {
     }
 }
 
+/// Slot 0 is reserved for the legacy scene-wide mirror, even when disabled.
+pub const MAX_PLANAR_CAPTURES: usize = 4;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ReflectionPlaneSnapshot {
+    pub id: u64,
+    pub capture: PlanarSnapshot,
+}
+
+/// Resolved once per extraction/upload, independently of hierarchy/draw order.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct PlanarSlotMap {
+    ids: [Option<u64>; MAX_PLANAR_CAPTURES],
+    pub captures: [Option<PlanarSnapshot>; MAX_PLANAR_CAPTURES],
+}
+
+impl PlanarSlotMap {
+    pub fn resolve(legacy: PlanarSnapshot, planes: &[ReflectionPlaneSnapshot]) -> Self {
+        let valid = |p: PlanarSnapshot| p.enabled && p.offset.is_finite()
+            && p.normal.is_finite() && p.normal.length_squared().is_finite()
+            && p.normal.length_squared() > 1e-12 && p.scale.is_finite();
+        let mut slots = PlanarSlotMap::default();
+        slots.captures[0] = valid(legacy).then_some(legacy);
+        if planes.is_empty() { return slots; }
+        let mut nodes: Vec<_> = planes.iter().collect();
+        nodes.sort_unstable_by_key(|p| p.id);
+        for (i, group) in nodes.chunk_by(|a, b| a.id == b.id)
+            .filter(|g| g.len() == 1 && g[0].id != 0 && valid(g[0].capture))
+            .take(MAX_PLANAR_CAPTURES - 1).enumerate() {
+            slots.ids[i+1] = Some(group[0].id);
+            slots.captures[i+1] = Some(group[0].capture);
+        }
+        slots
+    }
+
+
+    /// Only changes when an object selector can change, not when a plane moves.
+    pub fn routing_key(&self) -> [Option<u64>; MAX_PLANAR_CAPTURES] {
+        let mut ids = self.ids;
+        ids[0] = Some(0);
+        ids
+    }
+
+    /// Shader encoding: zero is never a layer; 1..=4 address array layers 0..3.
+    pub fn for_material(&self, id: Option<u64>) -> u32 {
+        let index = match id {
+            None => return 1,
+            Some(id) => match self.ids.iter().position(|&x| x == Some(id)) {
+                Some(i) => i,
+                None => return 0,
+            },
+        };
+        if self.captures[index].is_some() { index as u32 + 1 } else { 0 }
+    }
+}
+
 /// Максимум активных reflection-проб за кадр (план «аналог HDRP»,
 /// Этап 4; паритет бюджетов HDRP maxActiveEnvReflectionProbe): слои
 /// cube-array кэша проб и записи uniform-параметров кадра.
@@ -2077,6 +2136,7 @@ pub struct RenderSnapshot {
     pub env_spec_enabled: bool,
     /// Planar reflections (Этап 5): зеркальный рендер для воды.
     pub planar: PlanarSnapshot,
+    pub reflection_planes: Vec<ReflectionPlaneSnapshot>,
     /// CAS-шарпенинг включён (фаза 3).
     pub cas_enabled: bool,
     /// Теневой TAA включён (накопитель мягких теней; false — A/B-фототест).
@@ -2247,6 +2307,13 @@ pub struct RenderSnapshot {
 }
 
 impl RenderSnapshot {
+    pub fn planar_slots(&self) -> PlanarSlotMap {
+        PlanarSlotMap::resolve(self.planar, &self.reflection_planes)
+    }
+
+    pub fn planar_slot_for_material(&self, plane_id: Option<u64>) -> u32 {
+        self.planar_slots().for_material(plane_id)
+    }
     /// All shadow stages must use the same gate as cascade and indirect draw preparation.
     pub(crate) fn direct_sun(&self) -> Option<DirectionalSnapshot> {
         self.sun.filter(|sun| {

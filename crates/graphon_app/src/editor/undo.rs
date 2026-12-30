@@ -355,6 +355,12 @@ pub(crate) enum Command {
     /// применение переиспользует данные по совпавшему rel либо догружает
     /// .gepv с диска (файл бейка живёт своей жизнью). Само запекание не
     /// undoable (пишет файл).
+    PlanarMaterialBinding {
+        owner: super::scenes::SceneHandle,
+        material: u64,
+        before: Option<u64>,
+        after: Option<u64>,
+    },
     ProbeVolume {
         before: Vec<crate::scene::SceneProbeVolumeEntry>,
         after: Vec<crate::scene::SceneProbeVolumeEntry>,
@@ -656,7 +662,8 @@ fn restored_post_refs(cmd: &Command, undo: bool) -> Option<&[String]> {
 
 fn any_post_owner(cmd: &Command, test: &impl Fn(super::scenes::SceneHandle) -> bool) -> bool {
     match cmd {
-        Command::PostStack { owner, .. }
+        Command::PlanarMaterialBinding { owner, .. }
+        | Command::PostStack { owner, .. }
         | Command::PostParams { owner, .. }
         | Command::PostOrder { owner, .. }
         | Command::AdvancedPost { owner, .. }
@@ -1390,6 +1397,9 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ref after,
         } => {
             world.shadows.dithering = if undo { *before } else { *after };
+        }
+        Command::PlanarMaterialBinding { material, before, after, .. } => {
+            world.set_planar_material_binding(material, if undo { before } else { after });
         }
         Command::ProbeVolume {
             ref before,
@@ -3824,6 +3834,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         Dithering { .. } => "Правка Dithering".into(),
         Sao { .. } => "Правка SAO".into(),
         Occlusion { .. } => "Правка окклюзии".into(),
+        PlanarMaterialBinding { .. } => "Плоскость отражения материала".into(),
         ProbeVolume { .. } => "Правка объёма проб".into(),
         CustomParams { .. } => "Кастомные параметры проекта".into(),
         CameraPostStack { .. } => "Пост-материалы камеры".into(),

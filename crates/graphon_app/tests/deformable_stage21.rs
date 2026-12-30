@@ -28,6 +28,7 @@ fn group(id: u64) -> SceneGroup {
         script_params: BTreeMap::new(),
         canvas: None,
         spline: None,
+        reflection_plane: None,
     }
 }
 fn cloth() -> SceneDeformableComponents {

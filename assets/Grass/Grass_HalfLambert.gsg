@@ -8,7 +8,7 @@ params:
   - 0.0
   - 1.0
 - name: SunStrength
-  default: 1.0
+  default: 0.7
   range:
   - 0.0
   - 2.0
@@ -23,7 +23,7 @@ params:
   - 0.5
   - 2.0
 - name: альфа мултип
-  default: 2.55
+  default: 7.8
 - name: металичность
   default: 0.0
 - name: хороховатость
@@ -39,8 +39,8 @@ nodes:
     emissive: vec3f(0.0)
 - id: 3
   pos:
-  - -880.0
-  - -565.0
+  - -898.62683
+  - -507.04987
   kind: sampler-state
   filter: trilinear
   wrap: clamp
@@ -77,14 +77,14 @@ nodes:
   ty: normal
 - id: 13
   pos:
-  - -550.0
-  - -840.0
+  - -649.97546
+  - -902.6957
   kind: sample-texture
   mip: bias
 - id: 14
   pos:
-  - -880.0
-  - -875.0
+  - -890.405
+  - -872.919
   kind: param-scalar
   name: alpha_mip_bias
 - id: 16
@@ -112,10 +112,10 @@ nodes:
   name: альфа мултип
 - id: 20
   pos:
-  - -880.0
-  - -335.0
+  - -1063.2452
+  - -716.48413
   kind: texture-asset-2d
-  path: assets/Grass/Grass_export_Color.png
+  path: assets/Grass/GrassGA12.ggrass
   role: material-color
 - id: 21
   pos:
@@ -132,13 +132,6 @@ nodes:
   kind: texture-asset-2d
   path: assets/Grass/Grass_export_Normal.png
   role: material-data
-- id: 23
-  pos:
-  - -880.0
-  - -1090.0
-  kind: texture-asset-2d
-  path: assets/Grass/Grass_export_Color.png
-  role: material-color
 - id: 33
   pos:
   - -185.0
@@ -328,7 +321,7 @@ edges:
   from_port: 0
   to_node: 13
   to_port: 2
-- from_node: 23
+- from_node: 20
   from_port: 0
   to_node: 13
   to_port: 3
@@ -466,3 +459,4 @@ edges:
   to_port: 1
 render_state:
   cull: back
+  screen_space_reflections: false

@@ -242,7 +242,7 @@ fn cs_scatter_generate(@builtin(global_invocation_id) gid: vec3u) {
     );
     // The Object matrix layout must remain identical in every render pass.
     obj.model = model;
-    obj.normal_mat = mat4x4f(vec4f(axis_x,0.0),vec4f(normal,0.0),vec4f(axis_z,0.0),vec4f(0.0,0.0,0.0,1.0));
+    obj.normal_mat = mat4x4f(vec4f(axis_x,0.0),vec4f(normal,0.0),vec4f(axis_z,0.0),vec4f(0.0,0.0,0.0,obj.normal_mat[3].w));
     obj.prev_model = model;
     // Previous slots are valid only when the host explicitly proves that
     // tile identity and candidate addresses were preserved across frames.

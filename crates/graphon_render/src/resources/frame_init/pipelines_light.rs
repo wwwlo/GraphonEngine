@@ -81,6 +81,7 @@ pub(crate) struct LightPipelines {
     /// Даунсэмпл мип-цепочек scene_color/gi_applied (размытие проб стекла
     /// по roughness): fs_blit_linear с вью-источника = один уровень цепочки.
     pub(crate) mip_blit_pipeline: RenderPipeline,
+    pub(crate) planar_mip_blit_pipeline: RenderPipeline,
 }
 
 impl LightPipelines {
@@ -141,7 +142,7 @@ impl LightPipelines {
                     entry_point: Some(if probe { "fs_probe_sky" } else { "fs_sky" }),
                     targets: &[Some(ColorTargetState {
                         format: if probe {
-                            TextureFormat::Rgba16Float
+                            REFLECTION_CAPTURE_FORMAT
                         } else {
                             gbuffer_spec::light_buffer_format()
                         },
@@ -392,29 +393,38 @@ impl LightPipelines {
         // тот же HDR-пасsthrough fs_blit_linear, что и у копии сцены, но
         // вью-источник = предыдущий уровень цепочки (один мип) — билинейный
         // сэмпл с тексельных центров даёт ровно box 2×2 на уровень.
-        let mip_blit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("mip blit"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_blit)],
-            )),
-            vertex: fullscreen_vertex_state(&blit_shader),
-            fragment: Some(FragmentState {
-                module: &blit_shader,
-                entry_point: Some("fs_blit_linear"),
-                targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::light_buffer_format(),
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make_mip_blit = |label, format| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_blit)],
+                )),
+                vertex: fullscreen_vertex_state(&blit_shader),
+                fragment: Some(FragmentState {
+                    module: &blit_shader,
+                    entry_point: Some("fs_blit_linear"),
+                    targets: &[Some(ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let main_hdr_format = gbuffer_spec::light_buffer_format();
+        let mip_blit_pipeline = make_mip_blit("mip blit", main_hdr_format);
+        let planar_mip_blit_pipeline = if main_hdr_format == REFLECTION_CAPTURE_FORMAT {
+            mip_blit_pipeline.clone()
+        } else {
+            make_mip_blit("planar mip blit", REFLECTION_CAPTURE_FORMAT)
+        };
 
         let gi_layout = pipeline_layout(
             device,
@@ -500,6 +510,7 @@ impl LightPipelines {
             indirect_apply_pipeline,
             scene_color_copy_pipeline,
             mip_blit_pipeline,
+            planar_mip_blit_pipeline,
         }
     }
 }

@@ -2810,6 +2810,7 @@ mod tests {
 
             canvas: None,
             spline: None,
+            reflection_plane: None,
         };
         let patches = vec![
             GesPatch::Set {

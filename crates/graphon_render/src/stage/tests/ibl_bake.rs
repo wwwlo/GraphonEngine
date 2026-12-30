@@ -84,6 +84,12 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::with_native_hdr(false)
+    }
+
+    // Native HDR must be selected only in a fresh test process: the renderer
+    // uses a process-wide OnceLock, not a per-device HDR configuration.
+    fn with_native_hdr(native_hdr: bool) -> Self {
         let inst = Instance::new(InstanceDescriptor {
             backends: Backends::VULKAN,
             ..InstanceDescriptor::new_without_display_handle()
@@ -95,7 +101,16 @@ impl Harness {
         .unwrap();
         assert_ne!(ad.get_info().device_type, DeviceType::Cpu);
         println!("adapter {:?}", ad.get_info());
+        let required_features = if native_hdr {
+            let format = graphon_gfx::pick_light_buffer_format(&ad);
+            crate::passes::gbuffer::init_light_buffer_format(format);
+            println!("native planar HDR format={format:?}");
+            ad.features() & Features::RG11B10UFLOAT_RENDERABLE
+        } else {
+            Features::empty()
+        };
         let (d, q) = pollster::block_on(ad.request_device(&DeviceDescriptor {
+            required_features,
             required_limits: graphon_gfx::desktop_limits(&ad),
             ..Default::default()
         }))
@@ -664,12 +679,20 @@ fn metallic_roughness_white_environment_gpu() {
         s.scene_asset_shader_revision += 1;
         let disabled = draw(&mut h, &mut s, "reflect");
         assert_eq!(center_bytes(&h, "gbuffer2")[1], 255);
-        println!("per-shader SSR forward={forward}: on={enabled} off={disabled} environment={exact}");
-        assert!((enabled - disabled).abs() > 0.025, "toggle did not remove geometric reflection");
+        println!(
+            "per-shader SSR forward={forward}: on={enabled} off={disabled} environment={exact}"
+        );
+        assert!(
+            (enabled - disabled).abs() > 0.025,
+            "toggle did not remove geometric reflection"
+        );
         assert!((disabled - exact).abs() < 0.006, "IBL was lost or doubled");
         s.reflection_probes_enabled = true;
         let probe = draw(&mut h, &mut s, "reflect");
-        assert!((disabled - probe).abs() < 0.006, "white probe lost on disabled receiver");
+        assert!(
+            (disabled - probe).abs() < 0.006,
+            "white probe lost on disabled receiver"
+        );
     }
     s.instances[0].material.shader = 0;
     s.instances[0].material.forward = false;
@@ -1331,6 +1354,11 @@ fn cloud_shadow_transport() {
         .all(|v| (1. - v).abs() <= 1. / 2048.));
 }
 
+#[path = "planar_projection_gpu.rs"]
+mod planar_projection_gpu;
+#[path = "planar_planes_gpu.rs"]
+mod planar_planes_gpu;
+
 #[path = "forward_p0_gpu.rs"]
 mod forward_p0_gpu;
 
@@ -1516,3 +1544,8 @@ fn time_of_day_override_below_horizon_skips_shadow_march() {
         assert_eq!(march, !automatic);
     }
 }
+
+#[path = "planar_publication_gpu.rs"]
+mod planar_publication_gpu;
+#[path = "planar_capture_p0.rs"]
+mod planar_capture_p0;

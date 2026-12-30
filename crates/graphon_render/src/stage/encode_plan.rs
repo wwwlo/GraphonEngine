@@ -609,6 +609,68 @@ impl EncodePlan {
         }
     }
 
+    /// Publishing requires a fresh complete mip chain before any shader consumer.
+    /// A custom schedule must not expose a previous generation to an earlier draw.
+    pub(crate) fn planar_publication_scheduled(&self, stages: &[Stage], view: DebugView) -> bool {
+        if !matches!(view.scene_view(), DebugView::Final | DebugView::PlanarReflection) {
+            return false;
+        }
+        let mut captured = false;
+        let mut published = false;
+        for (stage, skip) in stages.iter().zip(&self.skips) {
+            if skip.is_some() { continue; }
+            match stage.name {
+                "planar_reflection" => { captured = true; published = false; }
+                "planar_mips" => published = captured,
+                "gbuffer" | "forward_opaque_base" | "forward_transparent" |
+                "forward_refraction" | "forward_opaque_resolve" | "forward_transparency_resolve" |
+                "glass_depth" | "material_passes_pre_light" | "material_passes_post_light" |
+                "material_passes_post_fog" | "post_composite"
+                    if !published => return false,
+                _ => {}
+            }
+        }
+        published
+    }
+
+    /// A mirror may sample the shadow atlas only if this frame produces it before capture.
+    /// This decision drives CPU uploads, both cascade passes and the mirror uniform.
+    #[cfg(test)]
+    pub(crate) fn planar_shadow_light(
+        &self,
+        snapshot: &crate::snapshot::RenderSnapshot,
+        stages: &[Stage],
+    ) -> Option<glam::Vec3> {
+        self.planar_shadow_light_with_slots(snapshot, stages, snapshot.planar_slots())
+    }
+
+    pub(crate) fn planar_shadow_light_with_slots(
+        &self,
+        snapshot: &crate::snapshot::RenderSnapshot,
+        stages: &[Stage],
+        slots: crate::snapshot::PlanarSlotMap,
+    ) -> Option<glam::Vec3> {
+        if !slots.captures.iter().flatten().any(|p| p.shadows)
+            || !snapshot.shadows_enabled
+            || !matches!(
+                snapshot.debug_view.scene_view(),
+                DebugView::Final | DebugView::PlanarReflection
+            )
+        {
+            return None;
+        }
+        let sun = snapshot.direct_sun()?;
+        let scheduled = |name| {
+            stages
+                .iter()
+                .zip(&self.skips)
+                .position(|(stage, skip)| stage.name == name && skip.is_none())
+        };
+        let producer = scheduled("planar_shadow")?;
+        let consumer = scheduled("planar_reflection")?;
+        (producer < consumer).then_some(sun.dir_to_light)
+    }
+
     /// Keep a disabled/custom-skipped auxiliary producer from leaking its previous
     /// output into the camera. Authoring settings remain untouched.
     pub(crate) fn post_for_composite(
@@ -1295,6 +1357,23 @@ mod tests {
     }
 
     /// Гейты считаются один раз в плане и совпадают с прежней логикой цикла.
+    #[test]
+    fn planar_publication_requires_ordered_capture_and_mips() {
+        let run = |order: &[&'static str], skip: Option<usize>| {
+            let stages: Vec<_> = order.iter().map(|&name| Stage { name, run: |_| {} }).collect();
+            let mut plan = EncodePlan::new(order, DebugView::Final, 1, false);
+            if let Some(i) = skip { plan.skips[i] = Some("custom skip"); }
+            plan.planar_publication_scheduled(&stages, DebugView::Final)
+        };
+        let ok = ["planar_reflection", "planar_mips", "glass_depth", "gbuffer", "post_composite"];
+        assert!(run(&ok,None));
+        assert!(!run(&ok,Some(0)));
+        assert!(!run(&ok,Some(1)));
+        assert!(!run(&["planar_mips", "planar_reflection", "gbuffer"],None));
+        assert!(!run(&["planar_reflection", "glass_depth", "planar_mips"],None));
+        assert!(!run(&["post_composite", "planar_reflection", "planar_mips"],None));
+    }
+
     #[test]
     fn plan_marks_debug_skips_once() {
         let all = names(55);

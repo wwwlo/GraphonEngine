@@ -593,7 +593,9 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
                     combo.push_str(b);
                 }
             }
-            let pre = insert_after_imports(prefix, &combo);
+            // Included WGSL declarations can carry platform line endings.
+            // Match the exact declarations in the same LF domain as the source.
+            let pre = insert_after_imports(prefix, &combo.replace("\r\n", "\n"));
             pres.push(pre.clone());
             pres.push(format!("{decls}{pre}"));
         }

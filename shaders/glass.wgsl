@@ -162,6 +162,37 @@ fn schlick_reflectance(cosine: f32, refraction_ratio: f32) -> f32 {
     return r0 + (1.0 - r0) * pow(1.0 - cosine, 5.0);
 }
 
+// Main-camera pipelines retain the legacy fast reconstruction; only the stock
+// planar capture specializes this constant. Its oblique Z depends on X/Y, so
+// a sampled depth is meaningless without the corresponding texture coordinate.
+override GLASS_MIRROR_PROJECTION: bool = false;
+
+fn glass_project_to_uv(p: vec3f) -> vec2f {
+    if (!GLASS_MIRROR_PROJECTION) { return project_to_uv(p); }
+    let h = frame.view_proj * (frame.inv_view * vec4f(p, 1.0));
+    if (h.w <= 1e-6) { return vec2f(-1.0); }
+    return vec2f(0.5) + h.xy / h.w * vec2f(0.5, -0.5);
+}
+
+fn glass_view_position(uv: vec2f, d: f32) -> vec3f {
+    if (!GLASS_MIRROR_PROJECTION) { return view_pos(uv, d); }
+    let ndc = vec4f(uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), d, 1.0);
+    let h = frame.view * (frame.inv_view_proj * ndc);
+    return h.xyz / max(h.w, 1e-8);
+}
+
+fn glass_sampled_view_position(uv: vec2f, d: f32) -> vec3f {
+    if (!GLASS_MIRROR_PROJECTION) { return view_pos(uv, d); }
+    let size = vec2f(textureDimensions(g_depth));
+    let texel = clamp(floor(uv * size), vec2f(0.0), size - 1.0);
+    return glass_view_position((texel + 0.5) / size, d);
+}
+
+fn glass_view_depth(uv: vec2f, d: f32) -> f32 {
+    if (!GLASS_MIRROR_PROJECTION) { return linear_depth(d); }
+    return -glass_view_position(uv, d).z;
+}
+
 fn glass_uv_valid(uv: vec2f) -> bool {
     return all(uv >= vec2f(0.0)) && all(uv < vec2f(1.0));
 }
@@ -180,12 +211,14 @@ fn glass_safe_scene_uv(uv: vec2f, frag: vec4f) -> vec2f {
     }
     let size = vec2i(textureDimensions(g_depth));
     let base = vec2i(floor(uv * vec2f(size) - vec2f(0.5)));
-    let surface_depth = linear_depth(frag.z);
+    let surface_depth = glass_view_depth(original, frag.z);
     for (var y = 0; y < 2; y++) {
         for (var x = 0; x < 2; x++) {
             let pix = clamp(base + vec2i(x, y), vec2i(0), size - vec2i(1));
             let d = textureLoad(g_depth, pix, 0);
-            if (linear_depth(d) + SG_PROBE_DEPTH_BIAS < surface_depth) {
+            let tap_uv = (vec2f(pix) + 0.5) / vec2f(size);
+            if ((!GLASS_MIRROR_PROJECTION || d < 1.0)
+                && glass_view_depth(tap_uv, d) + SG_PROBE_DEPTH_BIAS < surface_depth) {
                 return original;
             }
         }
@@ -212,7 +245,7 @@ fn glass_transmittance(uv: vec2f, absorption: vec3f, max_distance: f32,
         if (glass_uv_valid(uv)) {
             let depth = glass_depth_at(uv);
             if (depth < 1.0) {
-                distance_in_medium = length(view_pos(uv, depth) - p_view);
+                distance_in_medium = length(glass_sampled_view_position(uv, depth) - p_view);
             }
         }
     }
@@ -241,7 +274,7 @@ fn glass_probe_distance(uv: vec2f, p_view: vec3f) -> f32 {
     if (depth >= 1.0) {
         return -1.0;
     }
-    return length(view_pos(uv, depth) - p_view);
+    return length(glass_sampled_view_position(uv, depth) - p_view);
 }
 
 // Capture the first executed probe of the selected type. The alpha lane is
@@ -303,13 +336,13 @@ fn screen_probe(p_view: vec3f, dir_view: vec3f) -> vec2f {
             return vec2f(-1.0);
         }
         let pos = p_view + dir_view * t;
-        let uv = project_to_uv(pos);
+        let uv = glass_project_to_uv(pos);
         if (!glass_uv_valid(uv)) {
             return vec2f(-1.0);
         }
         let d = glass_depth_at(uv);
         if (d < 1.0) {
-            let surf_z = view_pos(uv, d).z;
+            let surf_z = glass_sampled_view_position(uv, d).z;
             if (prev_pos.z >= surf_z && pos.z < surf_z) {
                 // Бисекция: 4 шага между prev_t и t.
                 var lo = prev_t;
@@ -317,15 +350,15 @@ fn screen_probe(p_view: vec3f, dir_view: vec3f) -> vec2f {
                 for (var b = 0u; b < SG_PROBE_REFINE_STEPS; b++) {
                     let mid = 0.5 * (lo + hi);
                     let m = p_view + dir_view * mid;
-                    let muv = project_to_uv(m);
+                    let muv = glass_project_to_uv(m);
                     let md = glass_depth_at(muv);
-                    if (glass_uv_valid(muv) && md < 1.0 && m.z < view_pos(muv, md).z) {
+                    if (glass_uv_valid(muv) && md < 1.0 && m.z < glass_sampled_view_position(muv, md).z) {
                         hi = mid;
                     } else {
                         lo = mid;
                     }
                 }
-                let hit_uv = project_to_uv(p_view + dir_view * hi);
+                let hit_uv = glass_project_to_uv(p_view + dir_view * hi);
                 if (!glass_uv_valid(hit_uv) || glass_depth_at(hit_uv) >= 1.0) {
                     return vec2f(-1.0);
                 }
@@ -349,7 +382,7 @@ fn refracted_background_uv(p_view: vec3f, dir_view: vec3f) -> vec2f {
     if (sample_point.z >= -0.02) {
         return vec2f(-1.0);
     }
-    let uv = project_to_uv(sample_point);
+    let uv = glass_project_to_uv(sample_point);
     if (!glass_uv_valid(uv)) {
         return vec2f(-1.0);
     }

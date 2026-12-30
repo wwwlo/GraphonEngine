@@ -132,6 +132,7 @@ impl SceneData {
             active_sequence: 0,
             active_take: 0,
             sequence_takes: Vec::new(),
+            planar_material_bindings: Default::default(),
             probe_volumes: Vec::new(),
             reflection_probes: Vec::new(),
             sky_graph_rel: None,
@@ -4671,6 +4672,7 @@ mod ui_doc_tests {
                 bindings: Vec::new(),
             }),
             spline: None,
+            reflection_plane: None,
         });
         scene.cameras[0].canvas = Some(crate::scene::SceneCanvas {
             view_model: String::new(),

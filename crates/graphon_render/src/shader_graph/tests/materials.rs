@@ -326,7 +326,12 @@ fn screen_probe_node_emits_and_gated() {
     assert!(src_off.contains("let sg1_hit = vec2f(-1.0);"));
     assert!(src_off.contains("let sg1_0 = miss_radiance(reflect(unit_rd, geom_n));"));
     let exported_off = fragment_source_export(GLASS_WGSL, &off, &super::super::NoFnSource).unwrap();
-    assert!(!crate::shader_graph_import::wgsl_to_graph(&exported_off).unwrap().render_state.screen_space_reflections);
+    assert!(
+        !crate::shader_graph_import::wgsl_to_graph(&exported_off)
+            .unwrap()
+            .render_state
+            .screen_space_reflections
+    );
     let mut refract_off = g.clone();
     refract_off.render_state.screen_space_reflections = false;
     let refract_src = fragment_source(GLASS_WGSL, Some(&refract_off)).unwrap();
@@ -551,9 +556,10 @@ fn water_gsg_asset_codegen_validates() {
     // uv — тем же сигналом волн, что one-tap рефракция (sg77_0); вес
     // валидности (0/1) миксует зеркало с SSR-фолбэком (нода 84).
     assert!(src.contains("@group(1) @binding(7) var<uniform> planar_params: PlanarParams;"));
-    assert!(src.contains("@group(1) @binding(8) var planar_reflect_tex: texture_2d<f32>;"));
-    assert!(src.contains("let sg83_p = planar_params.view_proj * vec4f(in.world, 1.0);"));
-    assert!(src.contains("let sg83_uv = sg83_p.xy / sg83_p.w * vec2f(0.5) + vec2f(0.5) + sg77_0;"));
+    assert!(src.contains("@group(1) @binding(8) var planar_reflect_tex: texture_2d_array<f32>;"));
+    assert!(src.contains("let sg83_p = sg_planar_vp(object) * vec4f(in.world, 1.0);"));
+    assert!(src
+        .contains("let sg83_uv = sg83_p.xy / sg83_p.w * vec2f(0.5, -0.5) + vec2f(0.5) + sg77_0;"));
     assert!(src.contains("let sg83_1 = select(0.0, 1.0, sg83_ok);"));
     assert!(src.contains("let sg84_0 = mix(sg103_0, sg83_0, vec3f(sg93_0));"));
     // Проба не настроена — дефолтные константы шаблона.
@@ -569,7 +575,7 @@ fn water_gsg_asset_codegen_validates() {
     assert!(src.contains("let p_view = (frame.view * vec4f(in.world, 1.0)).xyz;"));
     // P0: all paths must be connected, not merely declared in the template.
     assert!(src.contains("let sg64_0 = glass_dielectric_fresnel(unit_rd, sg60_0, ior, exiting);"));
-    assert!(src.contains("textureSampleLevel(planar_reflect_tex, material_sampler, sg83_uv, clamp(sg85_0, 0.0, 1.0) * f32(textureNumLevels(planar_reflect_tex) - 1u))"));
+    assert!(src.contains("sg_planar_sample(object, sg83_uv, sg85_0)"));
     assert!(src.contains("let sg23_0 = (sg4_0 * sg8_0);"));
     assert!(src.contains("let sg24_0 = (sg5_0 * sg9_0);"));
     assert!(src.contains("let sg87_0 = glass_safe_scene_uv(sg78_0, in.pos);"));
