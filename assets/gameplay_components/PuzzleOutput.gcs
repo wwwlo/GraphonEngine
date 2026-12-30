@@ -1,0 +1,7 @@
+name: PuzzleOutput
+label: Выход головоломки
+description: Выход головоломки для этого экземпляра.
+properties:
+  receiver:
+    label: Получатель сигналов
+    default: {"kind":"entity","data":0}

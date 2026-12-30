@@ -1,0 +1,30 @@
+version: 2
+name: collect
+vars: []
+nodes:
+- id: 1
+  kind: on-interaction-pickup
+  pos:
+  - 0
+  - 0
+- id: 2
+  kind: constant-bool
+  pos:
+  - 0
+  - 210
+  params:
+    value: false
+- id: 3
+  kind: set-enabled
+  pos:
+  - 320
+  - 0
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 2
+  from_port: 0
+  to_node: 3
+  to_port: 1

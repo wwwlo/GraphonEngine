@@ -36,6 +36,7 @@ fn main() {
         ..Default::default()
     });
     scene.objects.push(graphon_app::scene::SceneObject {
+        gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,
@@ -103,6 +104,7 @@ fn main() {
         canvas: None,
     });
     scene.objects.push(graphon_app::scene::SceneObject {
+        gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,

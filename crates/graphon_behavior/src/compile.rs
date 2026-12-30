@@ -192,7 +192,7 @@ impl BehaviorGraph {
                 vars.insert(p.name.as_str(), p.ty);
             }
         }
-        // Параметры-переменные (GraphVarF32/GraphVarVec3): имя обязано
+        // Параметры-переменные (GraphVar*): имя обязано
         // указывать на объявленную переменную правильного типа.
         for n in &self.nodes {
             let Some(def) = node_defs.get(&n.id) else {
@@ -201,6 +201,7 @@ impl BehaviorGraph {
             for spec in def.params() {
                 let want = match spec.options {
                     Some(BgParamOptions::GraphVarF32) => BgType::F32,
+                    Some(BgParamOptions::GraphVarBool) => BgType::Bool,
                     Some(BgParamOptions::GraphVarVec3) => BgType::Vec3,
                     _ => continue,
                 };

@@ -214,6 +214,7 @@ fn main() {
     scene.objects.retain(|o| o.name == "Пол");
     scene.objects[0].material.forward = forward_floor;
     scene.objects.push(SceneObject {
+        gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,

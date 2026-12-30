@@ -259,7 +259,7 @@ impl CosmicFonts {
             let mut line_right = 0.0f32;
             let mut pushed = 0usize;
             for (gi, glyph) in run.glyphs.iter().enumerate() {
-                let physical = glyph.physical((0.0, run.line_top), 1.0);
+                let physical = glyph.physical((0.0, run.line_y), 1.0);
                 let color = color_of(glyph.start);
                 let track_x = letter_spacing * gi as f32;
                 if let Some(&fidx) = self.msdf_by_key.get(font) {

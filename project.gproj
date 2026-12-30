@@ -58,6 +58,16 @@ tags:
 - cinematic.arrival
 - cinematic.actor
 - cinematic.return_camera
+- access.card
+- relay.left
+- relay.right
+- code.panel
+- code.blue
+- code.amber
+- hint
+- exit.door
+- locker
+- lever.arm
 build:
   output_dir: C:/Users/Lis/Documents/Новая папка
 audio:

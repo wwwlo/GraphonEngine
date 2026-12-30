@@ -1,0 +1,18 @@
+name: PuzzleState
+label: Состояние загадки
+description: Переменные и результат универсальной головоломки.
+properties:
+  state:
+    label: Состояние
+    default: {"kind":"string","data":""}
+  solved:
+    label: Решено
+    default: {"kind":"bool","data":false}
+  counter:
+    label: Счётчик
+    default: {"kind":"int","data":0}
+    min: 0
+    max: 999999
+  change_event:
+    label: Событие изменения
+    default: {"kind":"string","data":""}

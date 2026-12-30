@@ -218,6 +218,42 @@ impl UiRuntime {
         &self.doc
     }
 
+    // Rows belong to the presenter. Persisting them alongside collection data
+    // would mount the same ItemId twice on the next load.
+    fn strip_presenter_rows(&self, document: &mut UiDocument) {
+        document.elements.retain(|element| {
+            !self.item_presenters.iter().any(|presenter| {
+                let Some((slot, _)) = element
+                    .name
+                    .strip_prefix(presenter.host_name())
+                    .and_then(|suffix| suffix.strip_prefix('/'))
+                    .and_then(|suffix| suffix.split_once('/'))
+                else {
+                    return false;
+                };
+                slot.strip_prefix('@')
+                    .or_else(|| slot.strip_prefix("__virtual_pool__"))
+                    .is_some_and(|id| id.parse::<u64>().is_ok())
+            })
+        });
+    }
+
+    pub fn persistent_document(&self) -> UiDocument {
+        let mut document = self.doc.clone();
+        self.strip_presenter_rows(&mut document);
+        document
+    }
+
+    pub fn restore_document(&mut self, mut document: UiDocument) {
+        // Older saves included materialized rows and hidden pool entries.
+        self.strip_presenter_rows(&mut document);
+        for presenter in &mut self.item_presenters {
+            presenter.reset_instances();
+        }
+        self.doc = document;
+        self.invalidate_template_structure();
+    }
+
     /// Structural template changes shift indices used by input/focus state.
     /// Reset only on insert/remove; ordinary item updates retain interaction.
     pub(crate) fn invalidate_template_resources(&mut self) {
@@ -2469,7 +2505,7 @@ impl UiRuntime {
         }
 
         let deltas = self.atlas.take_deltas();
-        let mut frame = builder.build(deltas);
+        let mut frame = builder.build_ordered(deltas);
         frame.changed = std::mem::replace(&mut self.dirty, false);
         frame.origin = self.origin;
         frame

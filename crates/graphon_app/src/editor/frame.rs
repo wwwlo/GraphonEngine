@@ -79,6 +79,7 @@ impl EditorUi {
             custom_chrome,
             session: EditorSession {
                 workspace_dock: Default::default(),
+                gameplay_schemas: None,
                 selected_reflection_probe: None,
                 probe_cube_bake: None,
                 visible: true,
@@ -499,6 +500,12 @@ impl EditorUi {
         // FPS: экспоненциальное среднее, при первом кадре — сразу значение.
         let fps = if frame_dt > 1e-5 { 1.0 / frame_dt } else { 0.0 };
         let session = &mut self.session;
+        if session.gameplay_schemas.is_none() && session.details.open && session.selected.is_some()
+        {
+            session.gameplay_schemas = Some(crate::scene::GameplaySchemaRegistry::load_dir(
+                std::path::Path::new("assets/gameplay_components"),
+            ));
+        }
         crate::editor::fog_editor::poll(world, session);
         session.fps_ema = if session.fps_ema <= 0.0 {
             fps

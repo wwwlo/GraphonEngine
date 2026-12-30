@@ -230,6 +230,7 @@ mod camera_post;
 #[cfg(test)]
 mod camera_post_tests;
 mod deformable;
+mod gameplay;
 mod inspect_camera;
 mod inspect_particles;
 mod inspect_world;
@@ -252,6 +253,7 @@ mod vehicle;
 mod widgets;
 
 pub(crate) use deformable::*;
+pub(crate) use gameplay::*;
 pub(crate) use inspect_camera::*;
 pub(crate) use inspect_particles::*;
 pub(crate) use inspect_world::*;

@@ -1,0 +1,32 @@
+version: 2
+name: blue
+vars: []
+nodes:
+- id: 1
+  kind: on-interact
+  pos:
+  - 0
+  - 0
+- id: 2
+  kind: send-event
+  pos:
+  - 260
+  - 0
+  params:
+    require_target: true
+    event: panel.blue
+- id: 3
+  kind: gameplay-get-entity
+  pos: [0, 260]
+  params:
+    component: PuzzleOutput
+    property: receiver
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 0
+- from_node: 3
+  from_port: 0
+  to_node: 2
+  to_port: 5

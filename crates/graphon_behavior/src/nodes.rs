@@ -1163,6 +1163,44 @@ impl BgNodeDef for SetVarVec3 {
     }
 }
 
+pub struct SetVarBool;
+
+impl BgNodeDef for SetVarBool {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
+    fn kind_id(&self) -> &'static str {
+        "set-var-bool"
+    }
+    fn title(&self) -> &'static str {
+        "Записать флаг"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        const INPUTS: &[BgPort] = &[EXEC_IN_PORT, data_in("значение", BgValue::Bool(false))];
+        INPUTS
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "var",
+            BgParamType::Str,
+            BgParamOptions::GraphVarBool,
+        )];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let value = cx.eval_in_bool(1);
+        cx.rt
+            .set_var(cx.plan, node.param_str("var"), BgValue::Bool(value));
+        cx.next();
+    }
+}
+
 /// Отправить пользовательское событие (связь .geb): имя + четыре
 /// типизированных слота + адресат («кому» 0 — всем). Событие живёт шину
 /// кадра; «При событии» ловит по имени и адресу. Публикующий тикает
@@ -1186,11 +1224,14 @@ impl BgNodeDef for SendEvent {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "event",
-            BgParamType::Str,
-            BgParamDefault::Str(""),
-        )];
+        const P: &[BgParamSpec] = &[
+            BgParamSpec::with_default("event", BgParamType::Str, BgParamDefault::Str("")),
+            BgParamSpec::with_default(
+                "require_target",
+                BgParamType::Bool,
+                BgParamDefault::Bool(false),
+            ),
+        ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -1199,6 +1240,10 @@ impl BgNodeDef for SendEvent {
         let vec3 = cx.eval_in_vec3(3);
         let entity = cx.eval_in_entity(4);
         let target = cx.eval_in_entity(5);
+        if target == 0 && node.param_bool("require_target", false) {
+            cx.next();
+            return;
+        }
         cx.host.post_event(BgEvent::new(
             node.param_str("event"),
             cx.self_id,
@@ -1641,6 +1686,41 @@ impl BgNodeDef for GetVarVec3 {
         Some(BgValue::Vec3(
             cx.rt.get_var_vec3(cx.plan, node.param_str("var")),
         ))
+    }
+}
+
+pub struct GetVarBool;
+
+impl BgNodeDef for GetVarBool {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
+    fn kind_id(&self) -> &'static str {
+        "get-var-bool"
+    }
+    fn title(&self) -> &'static str {
+        "Прочитать флаг"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        BOOL_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "var",
+            BgParamType::Str,
+            BgParamOptions::GraphVarBool,
+        )];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let slot = BgRuntime::var_index(cx.plan, node.param_str("var"))?;
+        cx.rt.vars.get(slot).cloned()
     }
 }
 
@@ -2758,6 +2838,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         // Действия мир-независимые
         Arc::new(SetVar),
         Arc::new(SetVarVec3),
+        Arc::new(SetVarBool),
         Arc::new(SendEvent),
         Arc::new(SaveGame),
         Arc::new(LoadGame),
@@ -2772,6 +2853,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(ConstantEntity),
         Arc::new(GetVar),
         Arc::new(GetVarVec3),
+        Arc::new(GetVarBool),
         Arc::new(SelfEntity),
         Arc::new(OtherEntity),
         Arc::new(CollisionImpulse),

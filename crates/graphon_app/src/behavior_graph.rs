@@ -75,6 +75,12 @@ pub fn bg_registry() -> Arc<BgNodeRegistry> {
             for def in interaction_nodes::interaction_defs() {
                 r.register(def);
             }
+            for def in gameplay_nodes::gameplay_defs() {
+                r.register(def);
+            }
+            for def in inventory_nodes::inventory_defs() {
+                r.register(def);
+            }
             for def in camera_nodes::camera_defs() {
                 r.register(def);
             }
@@ -98,8 +104,10 @@ mod camera_nodes;
 mod combat;
 mod deformable_nodes;
 mod exec;
+mod gameplay_nodes;
 mod group;
 mod interaction_nodes;
+mod inventory_nodes;
 mod migrate;
 mod nav;
 mod perception;

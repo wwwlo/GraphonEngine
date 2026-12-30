@@ -175,6 +175,7 @@ fn main() {
     scene.instances.clear();
     let host_id = new_scene_id();
     let mut host = SceneObject {
+        gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,
@@ -245,6 +246,7 @@ fn main() {
     // GRAPHON_SCATTER_AB=0 (default) — без объекта: чистое поле рассеяния.
     if std::env::var("GRAPHON_SCATTER_AB").ok().as_deref() == Some("1") {
         scene.objects.push(SceneObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,

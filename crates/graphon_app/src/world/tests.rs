@@ -1014,6 +1014,7 @@ fn scene_with_physics() -> SceneData {
     // Куб над полом: динамический (масштаб демо-объекта 1 — полуразмеры
     // 0.5; высота старта 3.0).
     s.objects.push(crate::scene::SceneObject {
+        gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,
@@ -1178,6 +1179,7 @@ fn play_kinematic_walks_and_is_not_clobbered() {
     s.objects[0].scale = [20.0, 1.0, 20.0];
     // «Ходок» — kinematic-капсула, как игрок fps_controller.
     s.objects.push(crate::scene::SceneObject {
+        gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,
@@ -1333,6 +1335,7 @@ fn play_move_character_faces_movement() {
     use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
     let mut s = scene_with_floor();
     s.objects.push(crate::scene::SceneObject {
+        gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,
@@ -1440,6 +1443,7 @@ fn play_move_character_faces_movement() {
 fn walker_object(id: u64, pos: [f32; 3]) -> crate::scene::SceneObject {
     use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
     crate::scene::SceneObject {
+        gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,
@@ -5611,6 +5615,7 @@ fn play_bg_move_to_reaches_target() {
     // Агент: куб без физического тела (контроллер ноды — капсула-запрос
     // к миру Play), старт у юго-западного края пола.
     scene.objects.push(crate::scene::SceneObject {
+        gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,
@@ -6024,6 +6029,7 @@ fn group_hierarchy_attach_and_round_trip() {
     let template = content_scene(
         "группа".into(),
         vec![crate::scene::SceneObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -6492,6 +6498,7 @@ fn surface_override_survives_scene_round_trip() {
     );
     let base = world.instances.len();
     world.instances.push(WorldObject {
+        gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,
@@ -6614,6 +6621,7 @@ fn extract_splits_sectioned_object_into_surface_snapshots() {
     );
     let base = world.instances.len();
     world.instances.push(WorldObject {
+        gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
         footsteps: None,
@@ -6701,6 +6709,7 @@ fn play_physics_layer_matrix_stacks_or_passes() {
         body: GesBodyKind,
     ) -> crate::scene::SceneObject {
         crate::scene::SceneObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -7130,6 +7139,714 @@ fn interactable_respects_occlusion_range_and_press_edge() {
         event,
         super::GameEvent::Custom { name, .. } if name == "interact"
     )));
+    world.stop_play();
+}
+
+#[test]
+fn gameplay_properties_are_typed_and_persistent_without_ui() {
+    use crate::behavior_graph::{BgHost, BgValue};
+    use crate::scene::GameplayValue;
+
+    let mut scene = SceneData::demo();
+    let actor = scene.objects[0].id;
+    let mut fields = std::collections::BTreeMap::new();
+    fields.insert("solved".into(), GameplayValue::Bool(false));
+    fields.insert("attempts".into(), GameplayValue::Int(0));
+    fields.insert("target".into(), GameplayValue::Entity(88));
+    fields.insert("label".into(), GameplayValue::String("initial".into()));
+    fields.insert("position".into(), GameplayValue::Vec3([1.0, 2.0, 3.0]));
+    scene.objects[0]
+        .gameplay
+        .insert("CustomPuzzle".into(), fields);
+
+    let mut world = World::from_scene(&scene);
+    assert_eq!(
+        BgHost::gameplay_property_get(&world, actor, "CustomPuzzle", "solved"),
+        Some(BgValue::Bool(false))
+    );
+    assert!(BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "solved",
+        BgValue::Bool(true)
+    )
+    .is_err());
+    world.start_play();
+    BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "solved",
+        BgValue::Bool(true),
+    )
+    .unwrap();
+    BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "attempts",
+        BgValue::F32(4.0),
+    )
+    .unwrap();
+    BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "target",
+        BgValue::Entity(u64::MAX - 4),
+    )
+    .unwrap();
+    BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "label",
+        BgValue::Str("solved".into()),
+    )
+    .unwrap();
+    assert!(BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "attempts",
+        BgValue::F32(2.5)
+    )
+    .is_err());
+    assert!(BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "solved",
+        BgValue::F32(1.0)
+    )
+    .is_err());
+    assert!(BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "CustomPuzzle",
+        "position",
+        BgValue::Vec3([f32::NAN, 0.0, 0.0])
+    )
+    .is_err());
+    assert!(BgHost::gameplay_property_set(
+        &mut world,
+        actor,
+        "Missing",
+        "solved",
+        BgValue::Bool(false)
+    )
+    .is_err());
+
+    let saved = SceneData::from_world(&world);
+    let obj = &saved.objects[0];
+    assert_eq!(
+        obj.gameplay["CustomPuzzle"]["solved"],
+        GameplayValue::Bool(true)
+    );
+    assert_eq!(
+        obj.gameplay["CustomPuzzle"]["attempts"],
+        GameplayValue::Int(4)
+    );
+    assert_eq!(
+        obj.gameplay["CustomPuzzle"]["target"],
+        GameplayValue::Entity(u64::MAX - 4)
+    );
+    assert_eq!(
+        obj.gameplay["CustomPuzzle"]["position"],
+        GameplayValue::Vec3([1.0, 2.0, 3.0])
+    );
+}
+
+/// No item path, code or entity is hardcoded in the inventory runtime:
+/// data-authoring in .ges creates the full pickup -> key -> unlock lifecycle.
+#[test]
+fn escape_inventory_pickup_and_unlock_survive_scene_and_ui_roundtrip() {
+    use crate::scene::{GameplaySchemaRegistry, GameplayValue, GesRef, Interactable};
+    use graphon_ui::{CosmicFonts, UiDocument, UiRuntime, UiVmValue};
+
+    let schemas = GameplaySchemaRegistry::load_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/gameplay_components"),
+    )
+    .unwrap();
+    let mut scene = SceneData::demo();
+    let player = scene.objects[0].id;
+    let key = GesRef {
+        uid: 401,
+        path: "assets/props/key.gprefab".into(),
+    };
+    let wrong = GesRef {
+        uid: 402,
+        path: "assets/props/wrong.gprefab".into(),
+    };
+    let pickup_id = 960001;
+    let door_id = 960002;
+    let mut inventory = schemas.instantiate("ItemContainer").unwrap();
+    inventory.insert("capacity".into(), GameplayValue::Int(3));
+    inventory.insert("ui_owner".into(), GameplayValue::Entity(player));
+    scene.objects[0]
+        .gameplay
+        .insert("ItemContainer".into(), inventory);
+
+    let mut pickup = walker_object(pickup_id, [1.0, 0.0, 0.0]);
+    let mut pickup_props = schemas.instantiate("Pickup").unwrap();
+    pickup_props.insert("item".into(), GameplayValue::Asset(key.clone()));
+    pickup.gameplay.insert("Pickup".into(), pickup_props);
+    pickup.gameplay.insert(
+        "InventoryItem".into(),
+        schemas.instantiate("InventoryItem").unwrap(),
+    );
+    pickup.interactable = Some(Interactable::default());
+
+    let mut door = walker_object(door_id, [3.0, 0.0, 0.0]);
+    let mut lock = schemas.instantiate("Lock").unwrap();
+    lock.insert("key_item".into(), GameplayValue::Asset(key.clone()));
+    door.gameplay.insert("Lock".into(), lock);
+    scene.objects.push(pickup);
+    scene.objects.push(door);
+
+    let mut world = World::from_scene(&scene);
+    let before = world
+        .instances
+        .iter()
+        .map(|o| o.gameplay.clone())
+        .collect::<Vec<_>>();
+    assert!(world
+        .inventory_pickup(player, pickup_id)
+        .unwrap_err()
+        .contains("Play"));
+    assert!(world
+        .instances
+        .iter()
+        .map(|o| &o.gameplay)
+        .eq(before.iter()));
+    world.start_play();
+    let doc: UiDocument = serde_yaml_ng::from_str("version: 1\nelements: []\n").unwrap();
+    *world.ui.borrow_mut() = Some(UiRuntime::new(doc, CosmicFonts::new()));
+    assert!(!world.inventory_has(player, &key, 1));
+    assert!(world.inventory_unlock(player, door_id, false).is_err());
+    assert!(world.inventory_pickup(player, pickup_id).is_ok());
+    assert!(world.inventory_pickup(player, pickup_id).is_err());
+    assert!(world.inventory_select(player, Some(wrong.clone())).is_err());
+    world.inventory_select(player, Some(key.clone())).unwrap();
+    assert!(world.inventory_unlock(player, door_id, false).is_ok());
+    assert!(world.inventory_unlock(player, door_id, false).is_err());
+    assert!(world.inventory_has(player, &key, 1));
+    let pickup = world.instances.iter().find(|o| o.id == pickup_id).unwrap();
+    assert_eq!(
+        pickup.gameplay["Pickup"]["picked"],
+        GameplayValue::Bool(true)
+    );
+    assert!(!pickup.interactable.as_ref().unwrap().enabled);
+    assert_eq!(
+        world
+            .instances
+            .iter()
+            .find(|o| o.id == door_id)
+            .unwrap()
+            .gameplay["Lock"]["locked"],
+        GameplayValue::Bool(false)
+    );
+    let ui = world.ui.borrow();
+    let model = ui.as_ref().unwrap().view_models().instance(player).unwrap();
+    assert_eq!(
+        model.get("selected"),
+        Some(&UiVmValue::String("uid:401".into()))
+    );
+    let list = model.collection("items").unwrap();
+    assert_eq!(list.items().len(), 1);
+    assert_eq!(list.key_field(), Some("key"));
+    drop(ui);
+
+    let save = world.capture_save("inventory").unwrap();
+    let save = crate::world::save_data::SaveFile::from_yaml(&save.to_yaml().unwrap()).unwrap();
+    assert!(save
+        .runtime
+        .ui_view_models
+        .iter()
+        .any(|value| value.owner == player));
+    let ges = SceneData::from_world(&world).to_ges_string(None).unwrap();
+    let loaded =
+        SceneData::from_ges_str(&ges, &crate::asset_ids::AssetRegistry::default()).unwrap();
+    let mut restarted = World::from_scene(&loaded);
+    restarted.start_play();
+    assert!(restarted.inventory_has(player, &key, 1));
+    assert_eq!(
+        restarted.inventory_state(player).unwrap().selected,
+        Some(key)
+    );
+    assert_eq!(
+        restarted
+            .instances
+            .iter()
+            .find(|o| o.id == door_id)
+            .unwrap()
+            .gameplay["Lock"]["locked"],
+        GameplayValue::Bool(false)
+    );
+    assert!(restarted.inventory_pickup(player, pickup_id).is_err());
+    restarted
+        .inventory_remove(
+            player,
+            &GesRef {
+                uid: 401,
+                path: String::new(),
+            },
+            1,
+        )
+        .unwrap();
+    assert_eq!(restarted.inventory_state(player).unwrap().selected, None);
+}
+
+#[test]
+fn escape_inventory_ui_selection_updates_world_and_rejects_unknown_items() {
+    use crate::scene::{GameplaySchemaRegistry, GameplayValue, GesRef};
+    use graphon_ui::{CosmicFonts, UiDocument, UiRuntime, UiVmValue};
+
+    let schemas = GameplaySchemaRegistry::load_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/gameplay_components"),
+    )
+    .unwrap();
+    let mut scene = SceneData::demo();
+    let owner = scene.objects[0].id;
+    let mut inventory = schemas.instantiate("ItemContainer").unwrap();
+    inventory.insert("ui_owner".into(), GameplayValue::Entity(owner));
+    scene.objects[0]
+        .gameplay
+        .insert("ItemContainer".into(), inventory);
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+    let doc: UiDocument = serde_yaml_ng::from_str("version: 1\nelements: []\n").unwrap();
+    *world.ui.borrow_mut() = Some(UiRuntime::new(doc, CosmicFonts::new()));
+
+    let item = GesRef {
+        uid: 918_345,
+        path: "assets/items/author-defined.gprefab".into(),
+    };
+    world.inventory_add(owner, item.clone(), 1, 1).unwrap();
+    let key = format!("uid:{}", item.uid);
+    assert!(!world
+        .apply_inventory_ui_selection(owner, "not-selected", &UiVmValue::String(key.clone()))
+        .unwrap());
+    assert!(world
+        .apply_inventory_ui_selection(owner, "selected", &UiVmValue::String(key.clone()))
+        .unwrap());
+    assert_eq!(
+        world.inventory_state(owner).unwrap().selected,
+        Some(item.clone())
+    );
+    let ui = world.ui.borrow();
+    let selected = ui
+        .as_ref()
+        .unwrap()
+        .view_models()
+        .instance(owner)
+        .unwrap()
+        .get("selected")
+        .cloned();
+    assert_eq!(selected, Some(UiVmValue::String(key)));
+    drop(ui);
+
+    assert!(world
+        .apply_inventory_ui_selection(owner, "selected", &UiVmValue::String("uid:0".into()))
+        .is_err());
+    assert!(world
+        .apply_inventory_ui_selection(owner, "selected", &UiVmValue::Int(1))
+        .is_err());
+    assert_eq!(world.inventory_state(owner).unwrap().selected, Some(item));
+    assert!(world
+        .apply_inventory_ui_selection(owner, "selected", &UiVmValue::String(String::new()))
+        .unwrap());
+    assert_eq!(world.inventory_state(owner).unwrap().selected, None);
+}
+
+#[test]
+fn escape_inventory_failed_pickup_and_transfer_do_not_mutate_scene() {
+    use crate::scene::{GameplaySchemaRegistry, GameplayValue, GesRef, Interactable};
+    let schemas = GameplaySchemaRegistry::load_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/gameplay_components"),
+    )
+    .unwrap();
+    let mut scene = SceneData::demo();
+    let owner = scene.objects[0].id;
+    let target_id = 960100;
+    let pickup_id = 960101;
+    let mut inventory = schemas.instantiate("ItemContainer").unwrap();
+    inventory.insert("capacity".into(), GameplayValue::Int(1));
+    scene.objects[0]
+        .gameplay
+        .insert("ItemContainer".into(), inventory.clone());
+    let mut target = walker_object(target_id, [3.0, 0.0, 0.0]);
+    target.gameplay.insert("ItemContainer".into(), inventory);
+    let mut pickup = walker_object(pickup_id, [1.0, 0.0, 0.0]);
+    let asset = GesRef {
+        uid: 8801,
+        path: String::new(),
+    };
+    let mut fields = schemas.instantiate("Pickup").unwrap();
+    fields.insert("item".into(), GameplayValue::Asset(asset.clone()));
+    fields.insert("quantity".into(), GameplayValue::Int(2));
+    pickup.gameplay.insert("Pickup".into(), fields);
+    pickup.interactable = Some(Interactable::default());
+    scene.objects.extend([target, pickup]);
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+    assert!(world.inventory_pickup(owner, pickup_id).is_err());
+    assert_eq!(
+        world
+            .instances
+            .iter()
+            .find(|o| o.id == pickup_id)
+            .unwrap()
+            .gameplay["Pickup"]["picked"],
+        GameplayValue::Bool(false)
+    );
+    assert!(
+        world
+            .instances
+            .iter()
+            .find(|o| o.id == pickup_id)
+            .unwrap()
+            .interactable
+            .as_ref()
+            .unwrap()
+            .enabled
+    );
+    assert_eq!(world.inventory_state(owner).unwrap().stacks.len(), 0);
+    world.inventory_add(owner, asset.clone(), 1, 1).unwrap();
+    let other = GesRef {
+        uid: 8802,
+        path: String::new(),
+    };
+    world.inventory_add(target_id, other, 1, 1).unwrap();
+    assert!(world
+        .inventory_transfer(owner, target_id, &asset, 1, 1)
+        .is_err());
+    assert!(world.inventory_has(owner, &asset, 1));
+    assert!(world.inventory_has(
+        target_id,
+        &GesRef {
+            uid: 8802,
+            path: String::new()
+        },
+        1
+    ));
+    world
+        .inventory_remove(
+            target_id,
+            &GesRef {
+                uid: 8802,
+                path: String::new(),
+            },
+            1,
+        )
+        .unwrap();
+    world
+        .inventory_transfer(owner, target_id, &asset, 1, 1)
+        .unwrap();
+    assert!(!world.inventory_has(owner, &asset, 1));
+    assert!(world.inventory_has(target_id, &asset, 1));
+}
+
+/// Authorable Pickup/InventoryItem fields drive graph commands without
+/// altering the underlying Pickup or writing state into UI widgets.
+#[test]
+fn escape_inventory_graph_commands_share_transactional_world_state() {
+    use crate::scene::{GameplaySchemaRegistry, GameplayValue, GesRef, Interactable};
+    use graphon_behavior::BgHost;
+
+    let schemas = GameplaySchemaRegistry::load_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/gameplay_components"),
+    )
+    .unwrap();
+    let mut scene = SceneData::demo();
+    let owner = scene.objects[0].id;
+    let destination = 960201;
+    let source = 960202;
+    let container = schemas.instantiate("ItemContainer").unwrap();
+    scene.objects[0]
+        .gameplay
+        .insert("ItemContainer".into(), container.clone());
+    let mut target = walker_object(destination, [3.0, 0.0, 0.0]);
+    target.gameplay.insert("ItemContainer".into(), container);
+    let mut item_source = walker_object(source, [1.0, 0.0, 0.0]);
+    let item = GesRef {
+        uid: 9201,
+        path: String::new(),
+    };
+    let mut pickup = schemas.instantiate("Pickup").unwrap();
+    pickup.insert("item".into(), GameplayValue::Asset(item.clone()));
+    pickup.insert("quantity".into(), GameplayValue::Int(2));
+    item_source.gameplay.insert("Pickup".into(), pickup);
+    let mut inventory_item = schemas.instantiate("InventoryItem").unwrap();
+    inventory_item.insert("max_stack".into(), GameplayValue::Int(4));
+    item_source
+        .gameplay
+        .insert("InventoryItem".into(), inventory_item);
+    item_source.interactable = Some(Interactable::default());
+    scene.objects.extend([target, item_source]);
+
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+    assert!(!BgHost::inventory_has_component(&world, owner, source).unwrap());
+    assert!(BgHost::inventory_remove_component(&mut world, owner, source).is_err());
+    BgHost::inventory_add_component(&mut world, owner, source).unwrap();
+    assert!(BgHost::inventory_has_component(&world, owner, source).unwrap());
+    BgHost::inventory_select_component(&mut world, owner, source).unwrap();
+    BgHost::inventory_use_component(&mut world, owner, source, true).unwrap();
+    assert!(!BgHost::inventory_has_component(&world, owner, source).unwrap());
+    assert_eq!(
+        world.inventory_state(owner).unwrap().selected,
+        Some(item.clone())
+    );
+    assert!(BgHost::inventory_remove_component(&mut world, owner, source).is_err());
+    assert!(world.inventory_has(owner, &item, 1));
+    BgHost::inventory_add_component(&mut world, owner, source).unwrap();
+    BgHost::inventory_transfer_component(&mut world, owner, destination, source).unwrap();
+    assert!(!BgHost::inventory_has_component(&world, owner, source).unwrap());
+    assert!(BgHost::inventory_has_component(&world, destination, source).unwrap());
+    BgHost::inventory_remove_component(&mut world, destination, source).unwrap();
+    assert!(!world.inventory_has(destination, &item, 1));
+    assert!(BgHost::inventory_add_component(&mut world, owner, u64::MAX).is_err());
+    assert!(world.inventory_has(owner, &item, 1));
+    let pickup_object = world
+        .instances
+        .iter()
+        .find(|object| object.id == source)
+        .unwrap();
+    assert_eq!(
+        pickup_object.gameplay["Pickup"]["picked"],
+        GameplayValue::Bool(false)
+    );
+    assert!(pickup_object.interactable.as_ref().unwrap().enabled);
+    let mut usable = schemas.instantiate("Usable").unwrap();
+    usable.insert("target".into(), GameplayValue::Entity(u64::MAX));
+    usable.insert("use_event".into(), GameplayValue::String("accepted".into()));
+    usable.insert("consume".into(), GameplayValue::Bool(true));
+    let idx = world.instances.iter().position(|o| o.id == source).unwrap();
+    world.instances[idx]
+        .gameplay
+        .insert("Usable".into(), usable);
+    assert!(world.inventory_use_component(owner, source, false).is_err());
+    assert!(world.inventory_has(owner, &item, 1));
+    world.instances[idx]
+        .gameplay
+        .get_mut("Usable")
+        .unwrap()
+        .insert("target".into(), GameplayValue::Entity(destination));
+    world.inventory_use_component(owner, source, false).unwrap();
+    assert!(!world.inventory_has(owner, &item, 1));
+    assert!(world.drain_game_events().iter().any(|e| matches!(e,super::GameEvent::Custom {name,target,sender,entity,..} if name=="accepted" && *target==destination && *sender==owner && *entity==source)));
+}
+
+/// Pickup and key locks are wired to generic Interactable kinds; authored
+/// events and inventory owners are data, not hardcoded scene identifiers.
+#[test]
+fn escape_inventory_interaction_uses_component_settings_and_rejects_bad_keys() {
+    use crate::scene::{
+        GameplaySchemaRegistry, GameplayValue, GesRef, Interactable, InteractionKind,
+    };
+    let schemas = GameplaySchemaRegistry::load_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/gameplay_components"),
+    )
+    .unwrap();
+    let mut scene = SceneData::demo();
+    let owner = scene.objects[0].id;
+    let key = GesRef {
+        uid: 90321,
+        path: "assets/items/key.gprefab".into(),
+    };
+    let other = GesRef {
+        uid: 90322,
+        path: "assets/items/other.gprefab".into(),
+    };
+    let pickup_id = 971101;
+    let lock_id = 971102;
+    let code_id = 971103;
+    scene.objects[0].gameplay.insert(
+        "ItemContainer".into(),
+        schemas.instantiate("ItemContainer").unwrap(),
+    );
+    let mut pickup = walker_object(pickup_id, [1.0, 0.0, 0.0]);
+    let mut pickup_fields = schemas.instantiate("Pickup").unwrap();
+    pickup_fields.insert("item".into(), GameplayValue::Asset(key.clone()));
+    pickup_fields.insert("inventory_owner".into(), GameplayValue::Entity(owner));
+    pickup_fields.insert(
+        "pickup_event".into(),
+        GameplayValue::String("key-taken".into()),
+    );
+    pickup.gameplay.insert("Pickup".into(), pickup_fields);
+    pickup.interactable = Some(Interactable {
+        kind: InteractionKind::Pickup,
+        ..Default::default()
+    });
+    let mut lock = walker_object(lock_id, [2.0, 0.0, 0.0]);
+    let mut lock_fields = schemas.instantiate("Lock").unwrap();
+    lock_fields.insert("key_item".into(), GameplayValue::Asset(key.clone()));
+    lock_fields.insert("inventory_owner".into(), GameplayValue::Entity(owner));
+    lock_fields.insert("consume_key".into(), GameplayValue::Bool(true));
+    lock_fields.insert(
+        "unlock_event".into(),
+        GameplayValue::String("door-open".into()),
+    );
+    lock.gameplay.insert("Lock".into(), lock_fields);
+    lock.interactable = Some(Interactable {
+        kind: InteractionKind::Use,
+        ..Default::default()
+    });
+    let mut code = walker_object(code_id, [3.0, 0.0, 0.0]);
+    let mut code_fields = schemas.instantiate("Lock").unwrap();
+    code_fields.insert("code".into(), GameplayValue::String("4312".into()));
+    code.gameplay.insert("Lock".into(), code_fields);
+    scene.objects.extend([pickup, lock, code]);
+
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+    // A code lock is graph-driven; the inventory handler cannot open it.
+    assert_eq!(
+        world
+            .apply_inventory_interaction(owner, code_id, InteractionKind::Use)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        world
+            .apply_inventory_interaction(0, pickup_id, InteractionKind::Pickup)
+            .unwrap(),
+        Some("key-taken".into())
+    );
+    assert_eq!(
+        world.inventory_state(owner).unwrap().selected,
+        Some(key.clone())
+    );
+    assert!(world
+        .apply_inventory_interaction(0, pickup_id, InteractionKind::Pickup)
+        .is_err());
+    world.inventory_add(owner, other.clone(), 1, 1).unwrap();
+    world.inventory_select(owner, Some(other.clone())).unwrap();
+    assert!(world
+        .apply_inventory_interaction(0, lock_id, InteractionKind::Use)
+        .is_err());
+    assert_eq!(
+        world
+            .instances
+            .iter()
+            .find(|object| object.id == lock_id)
+            .unwrap()
+            .gameplay["Lock"]["locked"],
+        GameplayValue::Bool(true)
+    );
+    assert!(world.inventory_has(owner, &key, 1));
+    world.inventory_select(owner, Some(key.clone())).unwrap();
+    assert_eq!(
+        world
+            .apply_inventory_interaction(0, lock_id, InteractionKind::Use)
+            .unwrap(),
+        Some("door-open".into())
+    );
+    assert!(!world.inventory_has(owner, &key, 1));
+    assert_eq!(world.inventory_state(owner).unwrap().selected, None);
+    assert_eq!(
+        world
+            .instances
+            .iter()
+            .find(|object| object.id == lock_id)
+            .unwrap()
+            .gameplay["Lock"]["locked"],
+        GameplayValue::Bool(false)
+    );
+}
+
+/// Тип события и условия определяются компонентом .ges, без логики предмета в Rust.
+#[test]
+fn interaction_kind_events_and_condition_gate_keep_one_shot_atomic() {
+    use crate::behavior_graph::BgHost;
+    use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics, Interactable, InteractionKind};
+
+    let mut scene = SceneData::empty();
+    let mut switch = walker_object(9101, [2.0, 0.0, 0.0]);
+    switch.physics = Some(GesPhysics {
+        body: GesBodyKind::Static,
+        collider: GesColliderKind::Box,
+        ..Default::default()
+    });
+    switch.interactable = Some(Interactable {
+        kind: InteractionKind::Use,
+        distance: 3.0,
+        require_var: "power_on".into(),
+        success_event: "mechanism-activated".into(),
+        failure_event: "mechanism-denied".into(),
+        one_shot: true,
+        ..Default::default()
+    });
+    scene.objects.push(switch);
+
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+    world.play_cam.pos = Vec3::ZERO;
+    world.play_cam.yaw = 0.0;
+    world.play_cam.pitch = 0.0;
+    world.update_interaction();
+    assert_eq!(world.focused_interactable(), 9101);
+    let (distance, collider) = world.interaction_trace(9101).unwrap();
+    assert!(distance <= 3.0);
+    assert_eq!(collider, 9101);
+    world.drain_game_events();
+    let mut input = InputState::default();
+    input.set_action("interact", true);
+    world.play_update(&input, 1.0 / 60.0);
+    world.update_interaction();
+    let events = world.drain_game_events();
+    let names: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            super::GameEvent::Custom {
+                name, target: 9101, ..
+            } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(names.contains(&"interaction-failed"), "{names:?}");
+    assert!(names.contains(&"mechanism-denied"), "{names:?}");
+    assert!(!names.contains(&"interact"), "{names:?}");
+    assert!(
+        world.instances[0].interactable.as_ref().unwrap().enabled,
+        "an unmet condition must not consume a one-shot interaction"
+    );
+    world.stop_play();
+
+    // The identical component becomes usable by changing only data.
+    scene.objects[0]
+        .interactable
+        .as_mut()
+        .unwrap()
+        .require_var
+        .clear();
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+    world.play_cam.pos = Vec3::ZERO;
+    world.play_cam.yaw = 0.0;
+    world.play_cam.pitch = 0.0;
+    world.update_interaction();
+    let mut input = InputState::default();
+    input.set_action("interact", true);
+    world.play_update(&input, 1.0 / 60.0);
+    world.update_interaction();
+    let events = world.drain_game_events();
+    let names: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            super::GameEvent::Custom {
+                name, target: 9101, ..
+            } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(names.contains(&"interact"), "{names:?}");
+    assert!(names.contains(&"interaction-use"), "{names:?}");
+    assert!(names.contains(&"mechanism-activated"), "{names:?}");
+    assert!(!names.contains(&"interaction-failed"), "{names:?}");
+    assert!(!world.instances[0].interactable.as_ref().unwrap().enabled);
     world.stop_play();
 }
 
@@ -7605,4 +8322,435 @@ fn unified_sampler_world_picker_loads_only_selected_r8_array() {
         .textures
         .material_shape_generation(id, false)
         .is_none());
+}
+
+// Run the save and resume phases in separate processes so graph and UI caches
+// cannot mask missing persisted state. Only the child uses the project CWD.
+#[test]
+fn escape_room_asset_playthrough() {
+    use crate::behavior_graph::{BgHost, BgValue};
+    use crate::scene::GameplayValue;
+    const DT: f32 = 1.0 / 60.0;
+    let Some(path) = std::env::var_os("GRAPHON_TEST_ROOM_SAVE") else {
+        let path = std::env::temp_dir().join(format!("graphon_room_{}.gesave", std::process::id()));
+        for phase in ["start", "resume", "opening", "finished"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+                .args([
+                    "--exact",
+                    "world::tests::escape_room_asset_playthrough",
+                    "--nocapture",
+                ])
+                .env("GRAPHON_TEST_ROOM_SAVE", &path)
+                .env("GRAPHON_TEST_ROOM_PHASE", phase)
+                .status()
+                .unwrap();
+            assert!(status.success(), "phase {phase}");
+            if let Some(dir) = std::env::var_os("GRAPHON_ROOM_ARTIFACTS") {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::copy(&path, dir.join(format!("{phase}.gesave"))).unwrap();
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let assets = AssetRegistry::scan_read_only(std::path::Path::new("assets"));
+    crate::asset_ids::set_global_uids(assets.clone());
+    let scene = SceneData::from_ges_str(
+        &std::fs::read_to_string("assets/scenes/escape_room.ges").unwrap(),
+        &assets,
+    )
+    .unwrap();
+    let mut world = World::from_scene_in(&scene, &assets);
+    world.start_play();
+    let phase = std::env::var("GRAPHON_TEST_ROOM_PHASE").unwrap();
+    if phase == "start" {
+        let panel = world.find_by_tag("code.panel", false)[0];
+        world.ui_lang = "en".into();
+        world.rebuild_ui();
+        assert_eq!(
+            world
+                .ui
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .get_property(&format!("#{panel}/title.text.value")),
+            Ok(graphon_ui::UiValue::Str("Airlock code".into()))
+        );
+        world.ui_lang = scene.ui_lang.clone();
+        world.rebuild_ui();
+    }
+    if phase != "start" {
+        world
+            .apply_save(&super::SaveFile::load(&path).unwrap())
+            .unwrap();
+    }
+    let player = world.find_by_tag("player", false)[0];
+    let door = world.find_by_tag("exit.door", false)[0];
+    let idle = |w: &mut World| {
+        w.play_update(&InputState::default(), DT);
+        w.update(DT);
+    };
+    let interact = |w: &mut World, tag: &str| {
+        let id = w.find_by_tag(tag, false)[0];
+        let pos = w.world_transform_of(id).unwrap().w_axis.truncate();
+        let mut input = InputState::with_actions(vec!["interact".into(), "inspect_exit".into()]);
+        input.set_action("interact", true);
+        w.play_update(&input, DT);
+        w.play_cam.pos = pos + Vec3::Z * 0.9;
+        w.play_cam.yaw = -std::f32::consts::FRAC_PI_2;
+        w.play_cam.pitch = 0.0;
+        w.update_interaction();
+        assert_eq!(w.focused_interactable(), id, "{tag}");
+        for _ in 0..3 {
+            idle(w);
+        }
+    };
+    let flag = |w: &World, name: &str| {
+        w.bg_var(door, name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+    };
+    idle(&mut world);
+    if phase == "start" {
+        assert_eq!(flag(&world, "ready"), BgValue::Bool(false));
+        interact(&mut world, "hint");
+        assert!(world.inspection_focus().is_some());
+        let note_visible = |world: &World| {
+            world
+                .ui
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .get_property(&format!("#{door}/note.visible"))
+                .unwrap()
+        };
+        for _ in 0..15 {
+            idle(&mut world);
+        }
+        assert_eq!(note_visible(&world), graphon_ui::UiValue::Bool(true));
+        let mut exit = InputState::with_actions(vec!["inspect_exit".into()]);
+        exit.set_action("inspect_exit", true);
+        world.play_update(&exit, DT);
+        idle(&mut world);
+        assert!(world.inspection_focus().is_none());
+        assert_eq!(note_visible(&world), graphon_ui::UiValue::Bool(false));
+        interact(&mut world, "access.card");
+        assert_eq!(world.inventory_state(player).unwrap().stacks.len(), 1);
+        world.inventory_select(player, None).unwrap();
+        world.sync_ui_bindings();
+        let events = {
+            let mut ui = world.ui.borrow_mut();
+            let ui = ui.as_mut().unwrap();
+            ui.set_viewport([960.0, 540.0]);
+            assert_eq!(ui.sync_item_templates().0, Vec::<String>::new());
+            ui.bake();
+            ui.on_mouse_button(0, true, 35.0, 35.0);
+            ui.on_mouse_button(0, false, 35.0, 35.0);
+            ui.take_events()
+        };
+        assert!(
+            events
+                .iter()
+                .any(|e| e.kind == graphon_ui::UiEventKind::Change),
+            "{events:?}"
+        );
+        for event in events {
+            world.apply_ui_binding_event(&event);
+        }
+        assert!(world.inventory_state(player).unwrap().selected.is_some());
+        interact(&mut world, "relay.left");
+        let blue = world.find_by_tag("code.blue", false)[0];
+        let set_receiver = |world: &mut World, id| {
+            let button = world.instances.iter_mut().find(|o| o.id == blue).unwrap();
+            button
+                .gameplay
+                .get_mut("PuzzleOutput")
+                .unwrap()
+                .insert("receiver".into(), GameplayValue::Entity(id));
+        };
+        // Neither another receiver nor an unwired prefab may broadcast to the door.
+        for receiver in [player, 0] {
+            set_receiver(&mut world, receiver);
+            interact(&mut world, "code.blue");
+            assert_eq!(flag(&world, "armed"), BgValue::Bool(false));
+        }
+        set_receiver(&mut world, door);
+        interact(&mut world, "code.amber");
+        assert_eq!(flag(&world, "code"), BgValue::Bool(false));
+        interact(&mut world, "exit.door");
+        assert!(!world.sequence_is_playing());
+        assert!(world.mechanism_sequence_plays.is_empty());
+        let exit = world.instances.iter().find(|o| o.id == door).unwrap();
+        assert_eq!(exit.gameplay["Lock"]["locked"], GameplayValue::Bool(true));
+        interact(&mut world, "code.panel");
+        let panel = world.find_by_tag("code.panel", false)[0];
+        let click = |w: &mut World, x: f32, y: f32| {
+            {
+                let mut ui = w.ui.borrow_mut();
+                let ui = ui.as_mut().unwrap();
+                assert_eq!(
+                    ui.get_property(&format!("#{panel}/keypad.visible")),
+                    Ok(graphon_ui::UiValue::Bool(true))
+                );
+                ui.on_mouse_button(0, true, x, y);
+                ui.on_mouse_button(0, false, x, y);
+            }
+            for _ in 0..3 {
+                idle(w);
+            }
+        };
+        assert_eq!(world.cursor_capture_request.take(), Some(false));
+        world.save_to_file(&path, "panel").unwrap();
+        world
+            .apply_save(&super::SaveFile::load(&path).unwrap())
+            .unwrap();
+        assert_eq!(world.cursor_capture_request.take(), Some(false));
+        {
+            let mut ui = world.ui.borrow_mut();
+            let ui = ui.as_mut().unwrap();
+            ui.set_viewport([960.0, 540.0]);
+            assert_eq!(
+                ui.get_property(&format!("#{panel}/title.text.value")),
+                Ok(graphon_ui::UiValue::Str("Код шлюза".into()))
+            );
+            assert!(ui.on_key(graphon_ui::UiNavKey::Tab));
+            assert!(ui.has_focus());
+        }
+        if let Some(dir) = std::env::var_os("GRAPHON_ROOM_ARTIFACTS") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            world
+                .save_to_file(&dir.join("panel.gesave"), "panel")
+                .unwrap();
+        }
+        click(&mut world, 400.0, 250.0);
+        click(&mut world, 480.0, 325.0);
+        assert_eq!(
+            world
+                .ui
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .get_property(&format!("#{panel}/keypad.visible")),
+            Ok(graphon_ui::UiValue::Bool(false))
+        );
+        assert_eq!(flag(&world, "armed"), BgValue::Bool(true));
+        world.save_to_file(&path, "checkpoint").unwrap();
+        return;
+    }
+    assert!(world.inventory_state(player).unwrap().selected.is_some());
+    if phase == "resume" {
+        assert_eq!(flag(&world, "armed"), BgValue::Bool(true));
+        interact(&mut world, "code.amber");
+        assert_eq!(flag(&world, "code"), BgValue::Bool(true));
+        assert_eq!(flag(&world, "ready"), BgValue::Bool(false));
+        interact(&mut world, "relay.right");
+        assert_eq!(flag(&world, "ready"), BgValue::Bool(true));
+        interact(&mut world, "exit.door");
+        assert!(!world.sequence_is_playing());
+        for _ in 0..24 {
+            idle(&mut world);
+        }
+        world.sequence_update(DT * 0.25);
+        let play = &world.mechanism_sequence_plays[0];
+        assert_eq!(play.owner, door);
+        assert!(play.time > 0.0 && play.accum > 0.0);
+        let y = world.world_transform_of(door).unwrap().w_axis.y;
+        assert!(y > 1.55 && y < 4.85);
+        world.save_to_file(&path, "opening").unwrap();
+        return;
+    }
+    if phase == "opening" {
+        assert!(!world.sequence_is_playing());
+        let mut save = super::SaveFile::load(&path).unwrap();
+        let clocks = &mut save.runtime.mechanism_sequences;
+        assert_eq!(clocks.len(), 1);
+        let saved = clocks[0].clone();
+        let play = &world.mechanism_sequence_plays[0];
+        assert_eq!(play.owner, door);
+        // One idle frame has elapsed since loading.
+        assert!((play.time - saved.time - DT).abs() < 1e-6);
+        assert!((play.accum - saved.accum).abs() < 1e-6);
+        let time = play.time;
+        clocks.push(saved);
+        assert!(world
+            .apply_save(&save)
+            .unwrap_err()
+            .contains("duplicate mechanism"));
+        save.runtime.mechanism_sequences.pop();
+        save.runtime.mechanism_sequences[0].time = f32::NAN;
+        assert!(world
+            .apply_save(&save)
+            .unwrap_err()
+            .contains("invalid timeline clock"));
+        assert_eq!(world.mechanism_sequence_plays[0].time, time);
+        for _ in 0..55 {
+            idle(&mut world);
+        }
+        assert!(world.mechanism_sequence_plays.is_empty());
+        world.save_to_file(&path, "complete").unwrap();
+    }
+    assert_eq!(flag(&world, "complete"), BgValue::Bool(true));
+    world.sync_ui_bindings();
+    assert_eq!(
+        world
+            .ui
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .get_property(&format!("#{door}/complete.visible")),
+        Ok(graphon_ui::UiValue::Bool(true))
+    );
+    let exit = world.instances.iter().find(|o| o.id == door).unwrap();
+    assert_eq!(exit.gameplay["Lock"]["locked"], GameplayValue::Bool(false));
+    assert!(world.world_transform_of(door).unwrap().w_axis.y > 4.0);
+    assert!(world.physics_body_position(door).unwrap().y > 4.0);
+    let hit = world.play_physics.as_mut().unwrap().cast_ray_masked_ex(
+        Vec3::new(0.0, 1.5, -1.0),
+        -Vec3::Z,
+        2.0,
+        u16::MAX,
+        Some(player),
+    );
+    assert!(hit.is_none(), "passage blocked: {hit:?}");
+}
+
+#[test]
+fn escape_room_templates_round_trip_with_registered_schemas() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let schemas =
+        crate::scene::GameplaySchemaRegistry::load_dir(&root.join("gameplay_components")).unwrap();
+    let assets = AssetRegistry::scan_read_only(&root);
+    for name in [
+        "key",
+        "relay",
+        "panel",
+        "hint",
+        "exit",
+        "button",
+        "lever",
+        "locker",
+        "electronic",
+        "key_door",
+        "sequence",
+    ] {
+        let path = root.join(format!("prefabs/escape_{name}.gesp"));
+        let scene =
+            SceneData::from_ges_str(&std::fs::read_to_string(path).unwrap(), &assets).unwrap();
+        let saved = scene.to_ges_string(Some(&assets)).unwrap();
+        let read = SceneData::from_ges_str(&saved, &assets).unwrap();
+        assert!(!scene.objects.is_empty());
+        if name == "sequence" {
+            let mut template = scene.clone();
+            for object in &mut template.objects {
+                object.behavior_graph.clear();
+            }
+            let mut world = World::from_scene(&SceneData::empty());
+            for instance in [93, 94] {
+                let offset = world.instances.len();
+                world.spawn_prefab_from_template(
+                    instance,
+                    name,
+                    0,
+                    String::new(),
+                    &template,
+                    &[],
+                    Mat4::IDENTITY,
+                );
+                let spawned = &world.instances[offset..];
+                let door = spawned
+                    .iter()
+                    .find(|o| o.gameplay.contains_key("Mechanism"))
+                    .unwrap();
+                let outputs: Vec<_> = spawned
+                    .iter()
+                    .filter_map(|o| o.gameplay.get("PuzzleOutput"))
+                    .collect();
+                assert_eq!(outputs.len(), 2);
+                for output in outputs {
+                    assert_eq!(
+                        output["receiver"],
+                        crate::scene::GameplayValue::Entity(door.id)
+                    );
+                }
+            }
+        }
+        if name == "panel" {
+            let mut template = scene.clone();
+            for object in &mut template.objects {
+                object.behavior_graph.clear();
+            }
+            let mut world = World::from_scene(&SceneData::empty());
+            world.spawn_prefab_from_template(
+                93,
+                name,
+                0,
+                String::new(),
+                &template,
+                &[],
+                Mat4::IDENTITY,
+            );
+            let canvas = world
+                .instances
+                .iter()
+                .find_map(|o| o.canvas.as_ref())
+                .unwrap();
+            assert_eq!(canvas.doc, template.objects[0].canvas.as_ref().unwrap().doc);
+            assert_eq!(canvas.bindings.len(), 1);
+            let authored = crate::scene::author_object(&world, 0).unwrap();
+            assert_eq!(authored.canvas.unwrap().doc, canvas.doc);
+        }
+        for object in scene.objects {
+            let other = read.objects.iter().find(|o| o.id == object.id).unwrap();
+            assert_eq!(other.gameplay, object.gameplay);
+            for (component, fields) in object.gameplay {
+                schemas.schemas[&component].validate(&fields).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn escape_external_condition_reads_named_graph_and_rejects_broken_references() {
+    use crate::behavior_graph::{BehaviorGraph, BgValue, BgVar};
+    use crate::scene::{GameplayValue, Interactable};
+    let mut scene = SceneData::empty();
+    let mut target = walker_object(11, [1.0, 0.0, 0.0]);
+    target.gameplay.insert(
+        "PuzzleCondition".into(),
+        [
+            ("actor".into(), GameplayValue::Entity(12)),
+            ("variable".into(), GameplayValue::String("powered".into())),
+            ("invert".into(), GameplayValue::Bool(true)),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    scene
+        .objects
+        .extend([target, walker_object(12, [3.0, 0.0, 0.0])]);
+    let mut world = World::from_scene(&scene);
+    let mut graph = BehaviorGraph::new("source");
+    graph.vars.push(BgVar {
+        name: "powered".into(),
+        value: BgValue::Bool(false),
+    });
+    world.behavior_graphs.insert(90, graph);
+    world.instances[1].behavior_graph = vec![90];
+    world.start_play();
+    let action = Interactable::default();
+    assert_eq!(world.interaction_requirement_error(11, &action), None);
+    assert!(world.bg_set_var(12, "powered", BgValue::Bool(true)));
+    assert!(world.interaction_requirement_error(11, &action).is_some());
+    world.instances[0]
+        .gameplay
+        .get_mut("PuzzleCondition")
+        .unwrap()
+        .insert("actor".into(), GameplayValue::Entity(99));
+    assert_eq!(
+        world.interaction_requirement_error(11, &action),
+        Some("Не найден объект условия")
+    );
 }

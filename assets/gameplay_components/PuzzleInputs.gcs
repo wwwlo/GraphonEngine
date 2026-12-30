@@ -1,0 +1,10 @@
+name: PuzzleInputs
+label: Входы головоломки
+description: Входы головоломки для этого экземпляра.
+properties:
+  first:
+    label: Первое реле
+    default: {"kind":"entity","data":0}
+  second:
+    label: Второе реле
+    default: {"kind":"entity","data":0}

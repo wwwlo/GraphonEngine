@@ -29,3 +29,6 @@ logs/forward_stage*.log
 **/.graphon/asset_index.yaml.journal
 **/.graphon/asset_index.yaml.tmp.*
 **/.graphon/asset_index.yaml.bak.*
+
+# локальные логи тестирования и сборки Escape Room (файлы сохраняются на диске)
+/logs/escape-room-*.log

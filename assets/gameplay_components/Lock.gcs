@@ -1,0 +1,25 @@
+name: Lock
+label: Замок
+description: Условие открытия по ключу, коду или событию графа.
+properties:
+  locked:
+    label: Закрыт
+    default: {"kind":"bool","data":true}
+  key_item:
+    label: Предмет-ключ
+    default: {"kind":"asset","data":{"uid":0,"path":""}}
+  inventory_owner:
+    label: Контейнер ключа (0 — взаимодействующий персонаж)
+    default: {kind: entity, data: 0}
+  consume_key:
+    label: Израсходовать ключ после открытия
+    default: {kind: bool, data: false}
+  code:
+    label: Код
+    default: {"kind":"string","data":""}
+  unlock_event:
+    label: Событие открытия
+    default: {"kind":"string","data":""}
+  denied_event:
+    label: Событие отказа
+    default: {"kind":"string","data":""}

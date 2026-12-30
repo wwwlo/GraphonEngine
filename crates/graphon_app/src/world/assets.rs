@@ -1046,6 +1046,7 @@ mod surface_remap_tests {
 
     fn object_with(mesh: MeshId, mats: Vec<(u32, &str)>) -> WorldObject {
         WorldObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,

@@ -85,6 +85,7 @@ impl World {
             sound_surfaces: Default::default(),
             footsteps: None,
             interactable: None,
+            gameplay: Default::default(),
         };
         let idx = self.scene_scatter.len();
         self.scene_scatter
@@ -122,6 +123,7 @@ impl World {
             owner.sound_surfaces = Default::default();
             owner.footsteps = None;
             owner.interactable = None;
+            owner.gameplay.clear();
             self.scene_scatter
                 .push(WorldScatterField { owner, seed_id });
         }
@@ -143,9 +145,15 @@ mod tests {
             }],
         });
         let old_id = scene.objects[0].id;
+        scene.objects[0]
+            .gameplay
+            .entry("Pickup".into())
+            .or_default();
         let mut world = World::from_scene(&scene);
         assert!(world.instances[0].grass.is_none(), "surface is not owner");
+        assert!(world.instances[0].gameplay.contains_key("Pickup"));
         let field = &world.scene_scatter[0];
+        assert!(field.owner.gameplay.is_empty());
         let basis = field.owner.instance.transform;
         assert_eq!(field.seed_id, old_id);
         assert_ne!(field.owner.id, old_id);

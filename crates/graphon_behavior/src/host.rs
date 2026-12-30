@@ -599,6 +599,84 @@ pub trait BgHost {
         false
     }
 
+    /// Typed project-authored component property. Implementations must not
+    /// inspect GUI state: this is persistent gameplay data on the entity.
+    fn gameplay_property_get(
+        &self,
+        _entity: u64,
+        _component: &str,
+        _property: &str,
+    ) -> Option<BgValue> {
+        None
+    }
+
+    /// Write only existing properties of a matching scalar type; return a
+    /// diagnostic on missing entities, properties or invalid values.
+    fn gameplay_property_set(
+        &mut self,
+        _entity: u64,
+        _component: &str,
+        _property: &str,
+        _value: BgValue,
+    ) -> Result<(), String> {
+        Err("игровые компоненты недоступны".into())
+    }
+
+    /// Generic inventory actions backed by project-authored component data.
+    /// A host without inventory support takes the graph's error port.
+    /// Operate on the item described by a project-authored Pickup component.
+    /// The component is a data source; these commands never mark it picked.
+    fn inventory_add_component(&mut self, _owner: u64, _source: u64) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_remove_component(&mut self, _owner: u64, _source: u64) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_has_component(&self, _owner: u64, _source: u64) -> Result<bool, String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_select_component(&mut self, _owner: u64, _source: u64) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_use_component(
+        &mut self,
+        _owner: u64,
+        _source: u64,
+        _consume: bool,
+    ) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_transfer_component(
+        &mut self,
+        _owner: u64,
+        _destination: u64,
+        _source: u64,
+    ) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_pickup_component(&mut self, _owner: u64, _pickup: u64) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_combine_component(&mut self, _owner: u64, _recipe: u64) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
+    fn inventory_unlock_component(
+        &mut self,
+        _owner: u64,
+        _lock: u64,
+        _consume: bool,
+    ) -> Result<(), String> {
+        Err("inventory unavailable".into())
+    }
+
     /// Активная игровая камера (0 — свободный вид/нет сущности).
     fn active_camera(&self) -> u64 {
         0

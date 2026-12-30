@@ -1,0 +1,154 @@
+version: 1
+elements:
+- name: armed
+  visible: false
+  transform:
+    anchor_min:
+    - 1
+    - 0
+    anchor_max:
+    - 1
+    - 0
+    offsets:
+    - -196
+    - 12
+    - -12
+    - 52
+  components:
+  - panel:
+      color:
+      - 0.02
+      - 0.12
+      - 0.15
+      - 0.95
+      corner_radius: 7
+  - text:
+      value: "@relay.armed"
+      align: center
+      size: 17
+      color:
+      - 0.67
+      - 0.98
+      - 0.91
+      - 0.99
+- name: code
+  visible: false
+  transform:
+    anchor_min:
+    - 1
+    - 0
+    anchor_max:
+    - 1
+    - 0
+    offsets:
+    - -196
+    - 60
+    - -12
+    - 100
+  components:
+  - panel:
+      color:
+      - 0.02
+      - 0.12
+      - 0.15
+      - 0.95
+      corner_radius: 7
+  - text:
+      value: "@relay.code"
+      align: center
+      size: 17
+      color:
+      - 0.67
+      - 0.98
+      - 0.91
+      - 0.99
+- name: ready
+  visible: false
+  transform:
+    anchor_min:
+    - 1
+    - 0
+    anchor_max:
+    - 1
+    - 0
+    offsets:
+    - -196
+    - 108
+    - -12
+    - 148
+  components:
+  - panel:
+      color:
+      - 0.02
+      - 0.12
+      - 0.15
+      - 0.95
+      corner_radius: 7
+  - text:
+      value: "@relay.ready"
+      align: center
+      size: 17
+      color:
+      - 0.67
+      - 0.98
+      - 0.91
+      - 0.99
+- name: complete
+  visible: false
+  transform:
+    anchor_min:
+    - 1
+    - 0
+    anchor_max:
+    - 1
+    - 0
+    offsets:
+    - -196
+    - 156
+    - -12
+    - 196
+  components:
+  - panel:
+      color:
+      - 0.02
+      - 0.12
+      - 0.15
+      - 0.95
+      corner_radius: 7
+  - text:
+      value: "@relay.complete"
+      align: center
+      size: 17
+      color:
+      - 0.67
+      - 0.98
+      - 0.91
+      - 0.99
+
+- name: prompt
+  transform:
+    anchor_min: [0.5, 1]
+    anchor_max: [0.5, 1]
+    offsets: [-200, -78, 200, -32]
+  components:
+  - text: {value: "", align: center, size: 20}
+- name: note
+  visible: false
+  transform:
+    anchor_min: [0.5, 1]
+    anchor_max: [0.5, 1]
+    offsets: [-238, -112, 238, -20]
+  components:
+  - panel: {color: [0.035, 0.062, 0.1, 0.97], corner_radius: 10}
+- name: clue
+  parent: note
+  transform:
+    offsets: [12, 8, 464, 46]
+  components:
+  - text: {value: "@relay.note", size: 20, align: center}
+- name: controls
+  parent: note
+  transform:
+    offsets: [12, 46, 464, 82]
+  components:
+  - text: {value: "@relay.controls", size: 16, align: center, color: [0.67, 0.98, 0.91, 1]}

@@ -253,6 +253,92 @@ fn build_tree(
     (roots, children)
 }
 
+fn unresolved_reference(world: &World, value: &crate::scene::GameplayValue) -> bool {
+    use crate::scene::GameplayValue;
+    match value {
+        GameplayValue::Entity(id) => *id != 0 && !world.entity_exists(*id),
+        GameplayValue::Asset(asset) => {
+            let path = asset.path.strip_prefix("assets/").unwrap_or(&asset.path);
+            if asset.uid != 0 {
+                world.assets.path_of(asset.uid).is_none()
+            } else {
+                !path.is_empty()
+                    && !path.starts_with("procedural:")
+                    && world.assets.uid_of(path).is_none()
+            }
+        }
+        GameplayValue::List(items) => items.iter().any(|item| unresolved_reference(world, item)),
+        GameplayValue::Object(fields) => fields
+            .values()
+            .any(|item| unresolved_reference(world, item)),
+        _ => false,
+    }
+}
+
+fn interaction_filter(world: &World, flat: &[FlatNode], query: &str) -> Option<HashSet<u64>> {
+    use crate::scene::InteractionKind;
+    let kind = match query {
+        "@interact" | "@no-collider" | "@missing" => None,
+        "@pickup" => Some(InteractionKind::Pickup),
+        "@inspect" => Some(InteractionKind::Inspect),
+        "@use" => Some(InteractionKind::Use),
+        "@press" => Some(InteractionKind::Press),
+        _ => return None,
+    };
+    // A matched child must stay reachable even under a non-interactive group.
+    let parents: HashMap<_, _> = flat.iter().map(|n| (n.id, n.parent)).collect();
+    let mut colliders = HashSet::new();
+    if query == "@no-collider" {
+        let targets: HashSet<_> = world
+            .instances
+            .iter()
+            .filter(|o| o.interactable.is_some())
+            .map(|o| o.id)
+            .collect();
+        for object in world
+            .instances
+            .iter()
+            .filter(|o| o.physics.is_some() && !o.nav_source)
+        {
+            let mut current = Some(object.id);
+            while let Some(id) = current {
+                if !colliders.insert(id) || targets.contains(&id) {
+                    break;
+                }
+                current = parents.get(&id).copied().flatten();
+            }
+        }
+    }
+    let mut visible = HashSet::new();
+    for object in &world.instances {
+        if query == "@missing" {
+            if !object
+                .gameplay
+                .values()
+                .flat_map(|fields| fields.values())
+                .any(|value| unresolved_reference(world, value))
+            {
+                continue;
+            }
+        } else {
+            let Some(component) = &object.interactable else {
+                continue;
+            };
+            if colliders.contains(&object.id) || kind.is_some_and(|kind| component.kind != kind) {
+                continue;
+            }
+        }
+        let mut current = Some(object.id);
+        while let Some(id) = current {
+            if !visible.insert(id) {
+                break;
+            }
+            current = parents.get(&id).copied().flatten();
+        }
+    }
+    Some(visible)
+}
+
 /// Видимость строки при фильтре: имя содержит подстроку (без регистра).
 #[cfg(test)]
 fn matches_filter(name: &str, query: &str) -> bool {
@@ -543,11 +629,15 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             ui.small(format!("{} об.", world.instances.len()));
         });
     });
-    let search_resp = ui.add(
-        egui::TextEdit::singleline(&mut session.outliner.search)
-            .desired_width(ui.available_width())
-            .hint_text("Фильтр…"),
-    );
+    let search_resp = ui
+        .add(
+            egui::TextEdit::singleline(&mut session.outliner.search)
+                .desired_width(ui.available_width())
+                .hint_text("Фильтр…"),
+        )
+        .on_hover_text(
+            "@interact — все взаимодействия. По типу действия — @press, @pickup, @use, @inspect.\n@no-collider — нет коллайдера. @missing — ссылки компонентов вне сцены или реестра ассетов.",
+        );
     // Delete/Ctrl+D прямо в панели (не работают, пока фокус в строке
     // поиска или идёт переименование — там клавиши у текстовых полей).
     if !world.playing
@@ -1654,6 +1744,7 @@ mod tests {
         use graphon_render::snapshot::MaterialSnapshot;
         let t = glam::Mat4::IDENTITY;
         crate::world::WorldObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -1758,6 +1849,62 @@ mod tests {
         let (roots, children) = build_tree(&nodes, &Default::default());
         assert_eq!(roots, vec![0]);
         assert_eq!(children[0], vec![1]);
+    }
+
+    #[test]
+    fn escape_outliner_interaction_filter_keeps_ancestors_and_action_kind() {
+        let mut world = World::from_scene(&crate::scene::SceneData::empty());
+        world.instances = vec![
+            obj("root", 1, None),
+            obj("child", 2, Some(1)),
+            obj("other", 3, None),
+        ];
+        world.instances[1].interactable = Some(crate::scene::Interactable {
+            kind: crate::scene::InteractionKind::Pickup,
+            ..Default::default()
+        });
+        world.instances[2].interactable = Some(Default::default());
+        let flat: Vec<_> = world
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(i, o)| FlatNode {
+                node: OutNode::Object(i),
+                id: o.id,
+                parent: o.parent,
+            })
+            .collect();
+        assert_eq!(
+            interaction_filter(&world, &flat, "@pickup"),
+            Some(HashSet::from([1, 2]))
+        );
+        assert_eq!(
+            interaction_filter(&world, &flat, "@interact"),
+            Some(HashSet::from([1, 2, 3]))
+        );
+        assert_eq!(
+            interaction_filter(&world, &flat, "@press"),
+            Some(HashSet::from([3]))
+        );
+        assert!(interaction_filter(&world, &flat, "child").is_none());
+        world.instances[1].physics = None;
+        assert!(interaction_filter(&world, &flat, "@no-collider")
+            .unwrap()
+            .contains(&2));
+        world.instances[1]
+            .gameplay
+            .entry("custom".into())
+            .or_default()
+            .insert(
+                "links".into(),
+                crate::scene::GameplayValue::List(vec![crate::scene::GameplayValue::Entity(
+                    u64::MAX,
+                )]),
+            );
+        assert_eq!(
+            interaction_filter(&world, &flat, "@missing"),
+            Some(HashSet::from([1, 2]))
+        );
     }
 
     /// Фильтр: подстрока без учёта регистра; пустой фильтр пропускает всех.

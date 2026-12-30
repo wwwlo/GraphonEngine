@@ -158,11 +158,14 @@ mod fog_volume;
 mod footsteps;
 mod graphs;
 mod hierarchy;
+mod inspect;
 mod interaction;
+mod inventory;
 mod load;
 mod local_post_assets;
 mod machine;
 mod material_pass;
+mod mechanism;
 mod multiscene;
 pub mod navmesh;
 mod nla;
@@ -733,6 +736,7 @@ pub struct WorldObject {
     /// система выключена.
     pub footsteps: Option<crate::scene::FootstepRig>,
     pub interactable: Option<crate::scene::Interactable>,
+    pub gameplay: crate::scene::GameplayComponents,
 }
 
 /// Пустышка мира (этап 20): transform-only нода иерархии — носитель детей
@@ -1559,6 +1563,8 @@ pub struct World {
     /// захватить обратно. Авто-возврат бесплатен: вход в Play захватывает,
     /// выход отпускает (app.rs).
     pub cursor_capture_request: Option<bool>,
+    /// Last explicit UI graph policy survives the window consuming the request.
+    graph_cursor_capture: Option<bool>,
     /// Партикл-системы (этап 17): авторские ноды; пулы симуляции — в
     /// `particle_sim` (кадр снапшота — `particle_frame`). Симуляция и
     /// рендер гасятся флагом (A/B-фототесты GRAPHON_PARTICLES=0).
@@ -1754,6 +1760,8 @@ pub struct World {
     camera_control_enabled: bool,
     /// Текущий доступный объект по лучу камеры, только в Play.
     interaction_focus: Option<interaction::InteractionFocus>,
+    /// Ephemeral Play-only 3D inspection; authoring remains in Inspect.gcs.
+    inspect_session: Option<inspect::InspectSession>,
     /// Latch ввода до первого fixed-шага: грани нажатий не теряются.
     play_fixed_input_state: crate::input::InputState,
     /// События геймплея кадра (этап 23): столкновения физики + позже урон.
@@ -2201,6 +2209,9 @@ pub struct World {
     /// Рантайм-плеер Play (время/аккумулятор); вне Play — None.
     /// В снимок мира не входит: Stop восстанавливает контент, плеер снят.
     pub(crate) sequence_play: Option<crate::world::sequence::SequencePlayback>,
+    /// Independent, non-camera mechanism timelines. Runtime-only; never
+    /// replaces or pauses the primary cinematic sequence transport.
+    pub(crate) mechanism_sequence_plays: Vec<crate::world::sequence::MechanismSequencePlayback>,
     /// Аккумулятор fixed-шага секвенции, секунды.
     pub(crate) sequence_accum: f32,
     /// Live-record из Play (этап Э7): активная запись поз. Runtime-only,
@@ -3041,6 +3052,57 @@ impl crate::behavior_graph::BgHost for World {
         Ok(handle)
     }
 
+    fn inventory_add_component(&mut self, owner: u64, source: u64) -> Result<(), String> {
+        self.inventory_add_component(owner, source)
+    }
+
+    fn inventory_remove_component(&mut self, owner: u64, source: u64) -> Result<(), String> {
+        self.inventory_remove_component(owner, source)
+    }
+
+    fn inventory_has_component(&self, owner: u64, source: u64) -> Result<bool, String> {
+        self.inventory_has_component(owner, source)
+    }
+
+    fn inventory_select_component(&mut self, owner: u64, source: u64) -> Result<(), String> {
+        self.inventory_select_component(owner, source)
+    }
+
+    fn inventory_use_component(
+        &mut self,
+        owner: u64,
+        source: u64,
+        consume: bool,
+    ) -> Result<(), String> {
+        self.inventory_use_component(owner, source, consume)
+    }
+
+    fn inventory_transfer_component(
+        &mut self,
+        owner: u64,
+        destination: u64,
+        source: u64,
+    ) -> Result<(), String> {
+        self.inventory_transfer_component(owner, destination, source)
+    }
+
+    fn inventory_pickup_component(&mut self, owner: u64, pickup: u64) -> Result<(), String> {
+        self.inventory_pickup(owner, pickup)
+    }
+
+    fn inventory_combine_component(&mut self, owner: u64, recipe: u64) -> Result<(), String> {
+        self.inventory_combine(owner, recipe)
+    }
+
+    fn inventory_unlock_component(
+        &mut self,
+        owner: u64,
+        lock: u64,
+        consume: bool,
+    ) -> Result<(), String> {
+        self.inventory_unlock(owner, lock, consume)
+    }
+
     fn active_camera(&self) -> u64 {
         self.play_source_camera_id().unwrap_or(0)
     }
@@ -3086,6 +3148,9 @@ impl crate::behavior_graph::BgHost for World {
     }
 
     fn set_interactable_enabled(&mut self, entity: u64, enabled: bool) -> bool {
+        if !self.playing {
+            return false;
+        }
         let Some(component) = self
             .instances
             .iter_mut()
@@ -3096,6 +3161,82 @@ impl crate::behavior_graph::BgHost for World {
         };
         component.enabled = enabled;
         true
+    }
+
+    fn gameplay_property_get(
+        &self,
+        entity: u64,
+        component: &str,
+        property: &str,
+    ) -> Option<crate::behavior_graph::BgValue> {
+        use crate::behavior_graph::BgValue;
+        use crate::scene::GameplayValue;
+        let value = self
+            .instances
+            .iter()
+            .find(|object| object.id == entity)?
+            .gameplay
+            .get(component)?
+            .get(property)?;
+        match value {
+            GameplayValue::Bool(value) => Some(BgValue::Bool(*value)),
+            GameplayValue::Float(value) if value.is_finite() => Some(BgValue::F32(*value)),
+            GameplayValue::Int(value) if value.unsigned_abs() <= 16_777_216 => {
+                Some(BgValue::F32(*value as f32))
+            }
+            GameplayValue::String(value) => Some(BgValue::Str(value.clone())),
+            GameplayValue::Vec3(value) if value.iter().all(|v| v.is_finite()) => {
+                Some(BgValue::Vec3(*value))
+            }
+            GameplayValue::Entity(value) => Some(BgValue::Entity(*value)),
+            _ => None,
+        }
+    }
+
+    fn gameplay_property_set(
+        &mut self,
+        entity: u64,
+        component: &str,
+        property: &str,
+        value: crate::behavior_graph::BgValue,
+    ) -> Result<(), String> {
+        if !self.playing {
+            return Err("Изменение игровых свойств доступно только в Play".into());
+        }
+        use crate::behavior_graph::BgValue;
+        use crate::scene::GameplayValue;
+        let fields = self
+            .instances
+            .iter_mut()
+            .find(|object| object.id == entity)
+            .ok_or_else(|| format!("объект #{entity} не найден"))?
+            .gameplay
+            .get_mut(component)
+            .ok_or_else(|| format!("компонент {component} отсутствует"))?;
+        let current = fields
+            .get_mut(property)
+            .ok_or_else(|| format!("свойство {component}.{property} отсутствует"))?;
+        let next = match (&*current, value) {
+            (GameplayValue::Bool(_), BgValue::Bool(value)) => GameplayValue::Bool(value),
+            (GameplayValue::Float(_), BgValue::F32(value)) if value.is_finite() => {
+                GameplayValue::Float(value)
+            }
+            (GameplayValue::Int(_), BgValue::F32(value))
+                if value.is_finite() && value.fract() == 0.0 && value.abs() <= 16_777_216.0 =>
+            {
+                GameplayValue::Int(value as i64)
+            }
+            (GameplayValue::String(_), BgValue::Str(value)) => GameplayValue::String(value),
+            (GameplayValue::Vec3(_), BgValue::Vec3(value))
+                if value.iter().all(|v| v.is_finite()) =>
+            {
+                GameplayValue::Vec3(value)
+            }
+            (GameplayValue::Entity(_), BgValue::Entity(value)) => GameplayValue::Entity(value),
+            _ => return Err(format!("неверный тип {component}.{property}")),
+        };
+        *current = next;
+        Ok(())
     }
 
     fn sequence_start(&mut self, rel: &str) -> bool {
@@ -3298,6 +3439,7 @@ impl crate::behavior_graph::BgHost for World {
     /// false — меню с кликабельным UI (курсор отпущен и виден),
     /// true — вернуть захват (FPS-режим).
     fn ui_set_cursor_captured(&mut self, captured: bool) -> Result<(), String> {
+        self.graph_cursor_capture = Some(captured);
         self.cursor_capture_request = Some(captured);
         Ok(())
     }

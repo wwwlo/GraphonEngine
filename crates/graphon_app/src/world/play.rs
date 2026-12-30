@@ -1522,6 +1522,15 @@ impl World {
     /// Событие попадает в покадровую и fixed-очереди один раз. Каждый
     /// потребитель дренирует свою копию независимо.
     pub(crate) fn queue_play_event(&mut self, event: GameEvent) {
+        if let GameEvent::Custom {
+            name,
+            sender,
+            target,
+            ..
+        } = &event
+        {
+            log::trace!(target: "gameplay", "{:.3} #{sender} -> #{target} {name}", self.play_time_s);
+        }
         self.queue_fixed_bg_event(bg_event_of(&event));
         self.play_events.push(event);
     }
@@ -1571,6 +1580,7 @@ impl World {
     ) -> u64 {
         let id = new_scene_id();
         let obj = WorldObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -2323,6 +2333,7 @@ impl World {
         self.weather_preview = false;
         self.time_state = self.time_of_day.clock.initial_state();
         self.time_overrides = Default::default();
+        self.initialize_mechanism_states();
         self.deformable_load_error = None;
         // Ignore components whose nodes were deleted in Edit and may still
         // live in the undo history. They cannot create hidden physics bodies.
@@ -2409,6 +2420,7 @@ impl World {
         }
         self.reset_play_controls();
         self.interaction_focus = None;
+        self.inspect_session = None;
         // Ручной взгляд — новая сессия: скриптовые камеры снова ведут.
         self.play_cam_manual = false;
         self.play_fx.clear();
@@ -2685,6 +2697,8 @@ impl World {
 
     /// Выход из Play: мир восстановит редактор из снимка ([`World::restore`]).
     pub fn stop_play(&mut self) {
+        self.graph_cursor_capture = None;
+        self.cursor_capture_request = None;
         if !self.playing {
             return;
         }
@@ -2728,6 +2742,7 @@ impl World {
         // делает World::restore из снимка редактора.
         self.play_physics = None;
         self.play_deformable_colliders.clear();
+        self.reset_inspection_without_events();
         self.reset_play_controls();
         self.interaction_focus = None;
         self.physics_accum = 0.0;
@@ -3816,6 +3831,24 @@ impl World {
                 // одноимённым plain-элементом.
                 let (target, path) = ui_event_target(&ev.path);
                 let mut data = std::collections::BTreeMap::new();
+                if target != 0 && ev.kind == graphon_ui::UiEventKind::Click {
+                    if let Some(fields) = self
+                        .instances
+                        .iter()
+                        .find(|o| o.id == target)
+                        .and_then(|o| o.gameplay.get("UiElements"))
+                    {
+                        for (alias, value) in fields {
+                            if matches!(value, crate::scene::GameplayValue::String(name) if name == &path)
+                            {
+                                data.insert(
+                                    format!("ui_alias:{alias}"),
+                                    crate::behavior_graph::BgValue::Bool(true),
+                                );
+                            }
+                        }
+                    }
+                }
                 data.insert(
                     "path".to_string(),
                     crate::behavior_graph::BgValue::Str(path),
@@ -5340,6 +5373,15 @@ impl World {
         if !self.playing {
             return;
         }
+        if self.inspect_session.is_some() {
+            // Inspect consumes only its configured actions; gameplay graphs
+            // never receive stale movement/fire edges during an inspection.
+            self.play_input_state = input.clone();
+            self.play_input_state.release_all();
+            self.play_fixed_input_state.release_all();
+            self.update_inspection(input, dt);
+            return;
+        }
         if self.update_vehicle_advanced(input) {
             self.play_input_state.release_all();
             self.play_fixed_input_state.release_all();
@@ -5402,6 +5444,11 @@ impl World {
     /// camera_pose_decompose start_play), local — через инверс родителя.
     /// Дети у камеры невозможны (лист иерархии) — recompute не нужен.
     pub(crate) fn sync_play_camera_to_node(&mut self) {
+        // Inspection is a temporary view. Do not write its orbit pose into
+        // the authored camera entity (and therefore into .ges/.gesave).
+        if self.inspect_session.is_some() {
+            return;
+        }
         let Some(src_id) = self.play_source_camera_id() else {
             return;
         };
@@ -5568,6 +5615,7 @@ mod physics_children {
         kind: graphon_physics::BodyKind,
     ) -> crate::world::WorldObject {
         crate::world::WorldObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,

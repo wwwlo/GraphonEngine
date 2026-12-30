@@ -182,6 +182,52 @@ impl InputMapAsset {
                         Binding::Pad(gilrs::Button::East),
                     ],
                 },
+                // Режим осмотра: имена и привязки изменяются через .geim;
+                // конкретный предмет может переназначить action в Inspect.gcs.
+                InputAction {
+                    name: "inspect_exit".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::Backspace),
+                        Binding::Pad(gilrs::Button::East),
+                    ],
+                },
+                InputAction {
+                    name: "inspect_zoom_in".into(),
+                    bindings: vec![Binding::WheelUp],
+                },
+                InputAction {
+                    name: "inspect_zoom_out".into(),
+                    bindings: vec![Binding::WheelDown],
+                },
+                InputAction {
+                    name: "inspect_hotspot_next".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::ArrowRight),
+                        Binding::Pad(gilrs::Button::DPadRight),
+                    ],
+                },
+                InputAction {
+                    name: "inspect_hotspot_prev".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::ArrowLeft),
+                        Binding::Pad(gilrs::Button::DPadLeft),
+                    ],
+                },
+                InputAction {
+                    name: "inspect_hotspot_activate".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::Enter),
+                        Binding::Pad(gilrs::Button::South),
+                    ],
+                },
+                InputAction {
+                    name: "inspect_roll_left".into(),
+                    bindings: vec![Binding::Key(KeyCode::KeyQ)],
+                },
+                InputAction {
+                    name: "inspect_roll_right".into(),
+                    bindings: vec![Binding::Key(KeyCode::KeyR)],
+                },
                 InputAction {
                     name: "fire".into(),
                     bindings: vec![Binding::Mouse(MouseButton::Left)],
@@ -619,6 +665,14 @@ mod tests {
             "vehicle_advanced_next",
             "vehicle_advanced_accept",
             "vehicle_advanced_cancel",
+            "inspect_exit",
+            "inspect_zoom_in",
+            "inspect_zoom_out",
+            "inspect_hotspot_next",
+            "inspect_hotspot_prev",
+            "inspect_hotspot_activate",
+            "inspect_roll_left",
+            "inspect_roll_right",
             "fire",
             "reload",
             "pause",
@@ -680,6 +734,27 @@ mod tests {
 
     /// Колесо: импульс тикает кадр и отпускается сам.
     #[test]
+    fn inspect_actions_use_input_map_and_are_rebindable() {
+        let mut manager = InputManager::new(InputMapAsset::default_map());
+        manager.wheel(true);
+        assert!(manager.state().pressed("inspect_zoom_in"));
+        manager.end_frame();
+        manager.set_key(KeyCode::Backspace, true);
+        assert!(manager.state().pressed("inspect_exit"));
+
+        let mut map = InputMapAsset::default_map();
+        map.actions
+            .iter_mut()
+            .find(|action| action.name == "inspect_exit")
+            .unwrap()
+            .bindings = vec![Binding::Key(KeyCode::KeyX)];
+        manager.set_map(map);
+        manager.set_key(KeyCode::Backspace, false);
+        manager.set_key(KeyCode::KeyX, true);
+        assert!(manager.state().pressed("inspect_exit"));
+    }
+
+    #[test]
     fn manager_wheel_pulse() {
         let mut map = InputMapAsset::default_map();
         map.actions.push(InputAction {
@@ -723,6 +798,14 @@ mod tests {
                 "vehicle_advanced_next",
                 "vehicle_advanced_accept",
                 "vehicle_advanced_cancel",
+                "inspect_exit",
+                "inspect_zoom_in",
+                "inspect_zoom_out",
+                "inspect_hotspot_next",
+                "inspect_hotspot_prev",
+                "inspect_hotspot_activate",
+                "inspect_roll_left",
+                "inspect_roll_right",
                 "fire",
                 "reload",
                 "pause",

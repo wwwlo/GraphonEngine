@@ -226,6 +226,41 @@ pub(crate) fn splitmix64(z0: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// Тип действия объекта; не предписывает игровую логику предмета.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionKind {
+    #[default]
+    Press,
+    Pickup,
+    Use,
+    Inspect,
+}
+
+impl InteractionKind {
+    pub fn event_name(self) -> &'static str {
+        match self {
+            Self::Press => "interaction-press",
+            Self::Pickup => "interaction-pickup",
+            Self::Use => "interaction-use",
+            Self::Inspect => "interaction-inspect",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Press => "Нажать",
+            Self::Pickup => "Взять",
+            Self::Use => "Использовать",
+            Self::Inspect => "Осмотреть",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Компонент физически доступного игрового объекта.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -238,6 +273,20 @@ pub struct Interactable {
     pub prompt: String,
     #[serde(skip_serializing_if = "is_false")]
     pub one_shot: bool,
+    /// Semantics are provided by Behavior Graph, not hardcoded item scripts.
+    #[serde(skip_serializing_if = "InteractionKind::is_default")]
+    pub kind: InteractionKind,
+    /// Optional bool variable on this object's Behavior Graph.
+    /// A missing variable is not treated as an unlocked condition.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub require_var: String,
+    #[serde(skip_serializing_if = "is_false")]
+    pub invert_requirement: bool,
+    /// Optional data-authored events on success and rejection.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub success_event: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub failure_event: String,
 }
 
 impl Default for Interactable {
@@ -248,6 +297,11 @@ impl Default for Interactable {
             action: "interact".into(),
             prompt: String::new(),
             one_shot: false,
+            kind: InteractionKind::Press,
+            require_var: String::new(),
+            invert_requirement: false,
+            success_event: String::new(),
+            failure_event: String::new(),
         }
     }
 }
@@ -352,6 +406,8 @@ pub struct SceneObject {
     pub footsteps: Option<FootstepRig>,
     /// None — объект не участвует в игровом взаимодействии.
     pub interactable: Option<Interactable>,
+    /// Type-safe components; names resolve to editable .gcs project schemas.
+    pub gameplay: GameplayComponents,
 }
 
 /// Оверрайд материала одной поверхности (41b): индекс в списке поверхностей
@@ -2673,6 +2729,8 @@ pub struct GesMesh {
     pub footsteps: Option<FootstepRig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interactable: Option<Interactable>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gameplay: GameplayComponents,
 }
 
 /// Оверрайд материала поверхности в файле (41b). Прозрачность PBR-импорта
@@ -3621,6 +3679,7 @@ impl Default for GesMesh {
             sound_surfaces: SurfaceBindings::default(),
             footsteps: None,
             interactable: None,
+            gameplay: Default::default(),
         }
     }
 }

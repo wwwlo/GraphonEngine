@@ -328,6 +328,8 @@ pub enum BgParamOptions {
     GraphVarF32,
     /// Имя Vec3-переменной графа.
     GraphVarVec3,
+    /// Имя логической переменной графа.
+    GraphVarBool,
 }
 
 impl BgParamOptions {

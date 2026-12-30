@@ -161,6 +161,83 @@ impl UiVmValue {
     }
 }
 
+/// Typed save representation; unlike the authoring YAML, lists and vectors
+/// are explicitly tagged so a list of three numbers never becomes Vec3.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum UiVmSavedValue {
+    Bool(bool),
+    Int(i64),
+    Float(f32),
+    String(String),
+    Color([f32; 4]),
+    Vec2([f32; 2]),
+    Vec3([f32; 3]),
+    List(Vec<UiVmSavedValue>),
+    Object(BTreeMap<String, UiVmSavedValue>),
+}
+
+impl From<&UiVmValue> for UiVmSavedValue {
+    fn from(value: &UiVmValue) -> Self {
+        match value {
+            UiVmValue::Bool(value) => Self::Bool(*value),
+            UiVmValue::Int(value) => Self::Int(*value),
+            UiVmValue::Float(value) => Self::Float(*value),
+            UiVmValue::String(value) => Self::String(value.clone()),
+            UiVmValue::Color(value) => Self::Color(*value),
+            UiVmValue::Vec2(value) => Self::Vec2(*value),
+            UiVmValue::Vec3(value) => Self::Vec3(*value),
+            UiVmValue::List(items) => Self::List(items.iter().map(Self::from).collect()),
+            UiVmValue::Object(fields) => Self::Object(
+                fields
+                    .iter()
+                    .map(|(name, value)| (name.clone(), Self::from(value)))
+                    .collect(),
+            ),
+        }
+    }
+}
+
+impl From<UiVmSavedValue> for UiVmValue {
+    fn from(value: UiVmSavedValue) -> Self {
+        match value {
+            UiVmSavedValue::Bool(value) => Self::Bool(value),
+            UiVmSavedValue::Int(value) => Self::Int(value),
+            UiVmSavedValue::Float(value) => Self::Float(value),
+            UiVmSavedValue::String(value) => Self::String(value),
+            UiVmSavedValue::Color(value) => Self::Color(value),
+            UiVmSavedValue::Vec2(value) => Self::Vec2(value),
+            UiVmSavedValue::Vec3(value) => Self::Vec3(value),
+            UiVmSavedValue::List(items) => Self::List(items.into_iter().map(Self::from).collect()),
+            UiVmSavedValue::Object(fields) => Self::Object(
+                fields
+                    .into_iter()
+                    .map(|(name, value)| (name, Self::from(value)))
+                    .collect(),
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiVmPropertySnapshot {
+    pub value: UiVmSavedValue,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_ids: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiVmOwnerSnapshot {
+    pub owner: u64,
+    #[serde(default)]
+    pub dynamic: bool,
+    pub properties: BTreeMap<String, UiVmPropertySnapshot>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiVmProperty {
     #[serde(rename = "type")]
@@ -242,6 +319,7 @@ struct Slot {
 }
 
 /// A finite change journal plus per-property revisions. Subscribers retain only ids.
+#[derive(Clone)]
 pub struct UiViewModelInstance {
     schema: UiViewModelSchema,
     slots: Vec<Slot>,
@@ -291,6 +369,105 @@ impl UiViewModelInstance {
             .expect("generated ViewModel schema");
         instance.dynamic = true;
         instance
+    }
+
+    fn snapshot(&self, owner: u64) -> UiVmOwnerSnapshot {
+        let properties = self
+            .slots
+            .iter()
+            .map(|slot| {
+                let collection = self
+                    .names
+                    .get(&slot.name)
+                    .and_then(|id| self.collections.get(id));
+                let property = UiVmPropertySnapshot {
+                    value: UiVmSavedValue::from(&slot.value),
+                    item_ids: collection
+                        .map(|items| items.items().iter().map(|item| item.id.0).collect())
+                        .unwrap_or_default(),
+                    key_field: collection.and_then(|items| items.key_field().map(str::to_owned)),
+                    next_id: collection.map(UiObservableCollection::next_id_hint),
+                };
+                (slot.name.clone(), property)
+            })
+            .collect();
+        UiVmOwnerSnapshot {
+            owner,
+            dynamic: self.dynamic,
+            properties,
+        }
+    }
+
+    fn restore_snapshot(&mut self, saved: &UiVmOwnerSnapshot) -> Result<(), String> {
+        for (name, property) in &saved.properties {
+            let value = UiVmValue::from(property.value.clone());
+            if self.id(name).is_none() {
+                if !self.dynamic {
+                    return Err(format!(
+                        "ViewModel #{}: unknown property '{name}'",
+                        saved.owner
+                    ));
+                }
+                self.ensure_and_set(name, UiVmValue::default_for(value.ty()))?;
+            }
+            let id = self.id(name).expect("property exists after registration");
+            if !value.matches_type(self.slots[id.0].ty) || !value.is_valid() {
+                return Err(format!(
+                    "ViewModel #{}: incompatible value for '{name}'",
+                    saved.owner
+                ));
+            }
+            if let UiVmValue::List(values) = &value {
+                if values.len() != property.item_ids.len() {
+                    return Err(format!(
+                        "ViewModel #{}: invalid item ids for '{name}'",
+                        saved.owner
+                    ));
+                }
+                let items = property
+                    .item_ids
+                    .iter()
+                    .zip(values)
+                    .map(|(id, value)| crate::UiCollectionItem {
+                        id: crate::UiItemId(*id),
+                        value: value.clone(),
+                    })
+                    .collect();
+                let mut collection = UiObservableCollection::new(items)?;
+                if let Some(field) = property.key_field.as_deref() {
+                    if field.is_empty() {
+                        return Err("ViewModel: empty saved collection key field".into());
+                    }
+                    collection.set_key_field(field)?;
+                    if collection
+                        .items()
+                        .iter()
+                        .map(|item| item.id.0)
+                        .ne(property.item_ids.iter().copied())
+                    {
+                        return Err(format!(
+                            "ViewModel #{}: key mismatch for '{name}'",
+                            saved.owner
+                        ));
+                    }
+                }
+                if let Some(next_id) = property.next_id {
+                    collection.restore_next_id(next_id)?;
+                }
+                self.collections.insert(id, collection);
+            } else if !property.item_ids.is_empty()
+                || property.key_field.is_some()
+                || property.next_id.is_some()
+            {
+                return Err(format!(
+                    "ViewModel #{}: collection metadata on '{name}'",
+                    saved.owner
+                ));
+            }
+            self.slots[id.0].value = value;
+            self.mark_changed(id);
+        }
+        Ok(())
     }
 
     pub fn schema(&self) -> &UiViewModelSchema {
@@ -548,6 +725,47 @@ impl UiViewModelRegistry {
         self.instances.get(&owner)
     }
 
+    /// Capture gameplay-facing ViewModel data separately from the rendered UI document.
+    pub fn snapshots(&self) -> Vec<UiVmOwnerSnapshot> {
+        let mut snapshots: Vec<_> = self
+            .instances
+            .iter()
+            .map(|(&owner, instance)| instance.snapshot(owner))
+            .collect();
+        snapshots.sort_by_key(|snapshot| snapshot.owner);
+        snapshots
+    }
+
+    /// Validate every owner in isolation before committing any restored state.
+    /// A failed restoration cannot leave half-restored inventory collections.
+    pub fn restore_snapshots(&mut self, snapshots: &[UiVmOwnerSnapshot]) -> Result<(), String> {
+        let mut staged = HashMap::new();
+        for saved in snapshots {
+            if staged.contains_key(&saved.owner) {
+                return Err(format!("duplicate saved ViewModel owner {}", saved.owner));
+            }
+            let mut instance = match self.instances.get(&saved.owner) {
+                Some(instance) if instance.dynamic == saved.dynamic => instance.clone(),
+                Some(_) => return Err(format!("ViewModel #{} changed schema kind", saved.owner)),
+                None if saved.dynamic => UiViewModelInstance::dynamic(saved.owner),
+                None => {
+                    return Err(format!(
+                        "ViewModel #{} has no registered schema",
+                        saved.owner
+                    ))
+                }
+            };
+            instance.restore_snapshot(saved)?;
+            staged.insert(saved.owner, instance);
+        }
+        for (owner, instance) in staged {
+            if self.instances.insert(owner, instance).is_none() {
+                self.bump_generation(owner);
+            }
+        }
+        Ok(())
+    }
+
     pub fn instance_mut(&mut self, owner: u64) -> Option<&mut UiViewModelInstance> {
         self.instances.get_mut(&owner)
     }
@@ -643,6 +861,72 @@ impl UiVmSubscription {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_round_trip_preserves_collection_id_and_typed_nested_list() {
+        use crate::{UiCollectionCommand, UiCollectionItem, UiItemId};
+
+        let schema = UiViewModelSchema::from_yaml(
+            "name: Inventory\nproperties:\n  items: {type: list, default: []}\n  selected: {type: entity_ref, default: 0}\n",
+        )
+        .unwrap();
+        let mut source = UiViewModelRegistry::default();
+        source.register(91, schema.clone()).unwrap();
+        let inventory = source.instance_mut(91).unwrap();
+        inventory
+            .mutate_collection(
+                "items",
+                UiCollectionCommand::Insert {
+                    index: 0,
+                    item: UiCollectionItem {
+                        id: UiItemId(500),
+                        value: UiVmValue::List(vec![
+                            UiVmValue::Int(1),
+                            UiVmValue::Int(2),
+                            UiVmValue::Int(3),
+                        ]),
+                    },
+                },
+            )
+            .unwrap();
+        inventory.set("selected", UiVmValue::Int(500)).unwrap();
+        let yaml = serde_yaml_ng::to_string(&source.snapshots()).unwrap();
+        let saved: Vec<UiVmOwnerSnapshot> = serde_yaml_ng::from_str(&yaml).unwrap();
+
+        let mut restored = UiViewModelRegistry::default();
+        restored.register(91, schema).unwrap();
+        restored.restore_snapshots(&saved).unwrap();
+        let inventory = restored.instance(91).unwrap();
+        assert_eq!(inventory.get("selected"), Some(&UiVmValue::Int(500)));
+        assert_eq!(
+            inventory.get("items"),
+            Some(&UiVmValue::List(vec![UiVmValue::List(vec![
+                UiVmValue::Int(1),
+                UiVmValue::Int(2),
+                UiVmValue::Int(3),
+            ])]))
+        );
+        assert_eq!(
+            inventory.collection("items").unwrap().items()[0].id,
+            UiItemId(500)
+        );
+        assert_eq!(inventory.collection("items").unwrap().next_id_hint(), 501);
+
+        let mut malformed = saved.clone();
+        malformed[0].properties.get_mut("items").unwrap().item_ids[0] = 0;
+        assert!(restored.restore_snapshots(&malformed).is_err());
+        assert_eq!(
+            restored
+                .instance(91)
+                .unwrap()
+                .collection("items")
+                .unwrap()
+                .items()[0]
+                .id,
+            UiItemId(500),
+            "invalid snapshot must not modify existing models"
+        );
+    }
 
     #[test]
     fn view_model_key_field_preserves_selection_identity_on_sort() {

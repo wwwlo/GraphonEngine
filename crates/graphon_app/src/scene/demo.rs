@@ -189,6 +189,7 @@ impl SceneData {
                    material: &SceneMaterial,
                    transparent: bool| {
             SceneObject {
+                gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),
                 footsteps: None,

@@ -1,0 +1,27 @@
+name: InventoryItem
+label: Предмет инвентаря
+description: Имя, визуальные ресурсы, категория и правила стакования.
+properties:
+  display_name:
+    label: Название
+    default: {"kind":"string","data":""}
+  description:
+    label: Описание
+    default: {"kind":"string","data":""}
+  icon:
+    label: Иконка
+    default: {"kind":"asset","data":{"uid":0,"path":""}}
+  model:
+    label: 3D-модель
+    default: {"kind":"asset","data":{"uid":0,"path":""}}
+  category:
+    label: Категория
+    default: {"kind":"string","data":""}
+  max_stack:
+    label: Макс. в стеке
+    default: {"kind":"int","data":1}
+    min: 1
+    max: 999999
+  combine_event:
+    label: Событие комбинации
+    default: {"kind":"string","data":""}

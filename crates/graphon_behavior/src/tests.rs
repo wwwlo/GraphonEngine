@@ -2703,3 +2703,45 @@ fn time_of_day_calendar_graph_receives_exact_timestamp_and_date() {
         BgValue::Str(String::new())
     );
 }
+
+#[test]
+fn bool_variables_validate_and_copy_between_slots() {
+    let mut g = BehaviorGraph::new("flags");
+    g.vars = vec![
+        BgVar {
+            name: "source".into(),
+            value: BgValue::Bool(true),
+        },
+        BgVar {
+            name: "result".into(),
+            value: BgValue::Bool(false),
+        },
+    ];
+    g.nodes = vec![
+        n(1, "on-start", 0.0, 0.0, &[]),
+        n(
+            2,
+            "get-var-bool",
+            0.0,
+            100.0,
+            &[("var", BgParamValue::Str("source".into()))],
+        ),
+        n(
+            3,
+            "set-var-bool",
+            200.0,
+            0.0,
+            &[("var", BgParamValue::Str("result".into()))],
+        ),
+    ];
+    g.edges = vec![e(1, 0, 3, 0), e(2, 0, 3, 1)];
+    let plan = compile_core(&g).unwrap();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    tick_fake(&mut FakeHost::default(), 0.0, &IDLE, &plan, &mut rt);
+    assert_eq!(rt.vars[1], BgValue::Bool(true));
+    g.vars[0].value = BgValue::F32(0.0);
+    assert!(compile_core(&g).is_err());
+    g.vars[0].value = BgValue::Bool(true);
+    g.vars.pop();
+    assert!(matches!(compile_core(&g), Err(BgError::UnknownVar { .. })));
+}

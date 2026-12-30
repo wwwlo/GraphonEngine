@@ -201,7 +201,7 @@ impl RefsIndex {
                 .collect();
             register_uses(&mut index, &rel, uses);
         }
-        // Item templates (.guit) may include nested templates and images.
+        // Canvas documents and nested item templates can both reference .guit and images.
         let mut item_templates = Vec::new();
         walk_item_templates(root, "", &mut item_templates);
         for rel in item_templates {
@@ -443,6 +443,27 @@ impl RefsIndex {
                     if let Some(asset) = asset_rel_from_key(&mount.template) {
                         uses.push(asset);
                     }
+                }
+            }
+            if scene.ui_doc.is_some()
+                || scene.objects.iter().any(|o| o.canvas.is_some())
+                || scene.groups.iter().any(|o| o.canvas.is_some())
+                || scene.cameras.iter().any(|o| o.canvas.is_some())
+            {
+                let dictionary = format!("ui/loc/{}.yaml", scene.ui_lang);
+                if root.join(&dictionary).is_file() {
+                    uses.push(dictionary);
+                }
+            }
+            for object in &scene.objects {
+                for value in object.gameplay.values().flat_map(|fields| fields.values()) {
+                    value.visit_references(&mut |reference| {
+                        if let crate::scene::GameplayValue::Asset(asset) = reference {
+                            if let Some(rel) = asset_rel_from_key(&asset.path) {
+                                uses.push(rel);
+                            }
+                        }
+                    });
                 }
             }
             for key in scene.audio_buffer_refs() {
@@ -787,7 +808,7 @@ fn walk_item_templates(root: &Path, rel: &str, out: &mut Vec<String>) {
         };
         if kind.is_dir() {
             walk_item_templates(root, &path, out);
-        } else if path.ends_with(".guit") {
+        } else if path.ends_with(".guit") || path.ends_with(".gui") {
             out.push(path);
         }
     }
@@ -1007,6 +1028,27 @@ nodes:
         std::fs::create_dir_all(t.0.join("scenes")).unwrap();
         let mut scene = crate::scene::SceneData::demo();
         scene.ui_doc = Some("ui/hud.gui".into());
+        scene.ui_lang = "en".into();
+        std::fs::create_dir_all(t.0.join("ui/loc")).unwrap();
+        std::fs::write(t.0.join("ui/loc/en.yaml"), "title: Hello").unwrap();
+        std::fs::write(
+            t.0.join("ui/hud.gui"),
+            "item_template: ui/templates/list.guit",
+        )
+        .unwrap();
+        scene.objects[0]
+            .gameplay
+            .entry("Custom".into())
+            .or_default()
+            .insert(
+                "items".into(),
+                crate::scene::GameplayValue::List(vec![crate::scene::GameplayValue::Asset(
+                    crate::scene::GesRef {
+                        uid: 0,
+                        path: "prefabs/key.gesp".into(),
+                    },
+                )]),
+            );
         scene.objects[0].canvas = Some(crate::scene::SceneCanvas {
             doc: "ui/inventory.gui".into(),
             view_model: "ui/viewmodels/inventory.guivm".into(),
@@ -1024,7 +1066,13 @@ nodes:
         )
         .unwrap();
         let index = RefsIndex::build(&t.0);
+        assert_eq!(
+            index.users_of("ui/templates/list.guit"),
+            &["ui/hud.gui".to_string()]
+        );
         for dependency in [
+            "prefabs/key.gesp",
+            "ui/loc/en.yaml",
             "ui/hud.gui",
             "ui/inventory.gui",
             "ui/viewmodels/inventory.guivm",

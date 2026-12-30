@@ -62,13 +62,18 @@ impl World {
 
     /// Догрузить UI-источник с диска и пересобрать рантайм.
     pub fn load_ui_source(&mut self, rel: &str) -> Result<(), String> {
+        self.cache_ui_source(rel)?;
+        self.rebuild_ui();
+        Ok(())
+    }
+
+    fn cache_ui_source(&mut self, rel: &str) -> Result<(), String> {
         let path = on_disk(rel);
         let text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let doc: graphon_ui::UiDocument =
             serde_yaml_ng::from_str(&text).map_err(|e| format!("разбор .gui: {e}"))?;
         self.ui_src.insert(rel.to_string(), doc);
-        self.rebuild_ui();
         Ok(())
     }
 
@@ -345,6 +350,13 @@ impl World {
             runtime.take_template_resources_dirty();
             load_doc_ease_curves(&mut runtime);
             *self.ui.borrow_mut() = Some(runtime);
+            for object in &self.instances {
+                if object.gameplay.contains_key("ItemContainer") {
+                    if let Err(error) = self.sync_inventory_view_model(object.id) {
+                        log::warn!("inventory #{}: {error}", object.id);
+                    }
+                }
+            }
         }
     }
 
@@ -382,7 +394,26 @@ impl World {
             }
         }
         for (owner, name) in sources {
-            let Some(value) = self.bg_var(owner, &name) else {
+            let source = match name.as_str() {
+                "@inspect_active" => Some(crate::behavior_graph::BgValue::Bool(
+                    self.inspect_session.is_some(),
+                )),
+                "@interaction_prompt" => {
+                    let prompt = self
+                        .interaction_focus
+                        .filter(|_| self.inspect_session.is_none())
+                        .and_then(|focus| {
+                            self.instances
+                                .iter()
+                                .find(|object| object.id == focus.target)
+                        })
+                        .and_then(|object| object.interactable.as_ref())
+                        .map_or("", |component| component.prompt.as_str());
+                    Some(crate::behavior_graph::BgValue::Str(prompt.into()))
+                }
+                _ => self.bg_var(owner, &name),
+            };
+            let Some(value) = source else {
                 continue;
             };
             let declared_type = {
@@ -507,6 +538,15 @@ impl World {
                     continue;
                 }
             };
+            match self.apply_inventory_ui_selection(write.owner, &write.source, &write.value) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    rejected = true;
+                    log::warn!("UI inventory selection: {error}");
+                    continue;
+                }
+            }
             let Some(current) = self.bg_var(write.owner, &write.source) else {
                 // A declared ViewModel may be an independent source (e.g. UI
                 // settings). Behavior ownership is optional, not mandatory.
@@ -691,9 +731,8 @@ pub fn load_ui_doc(world: &mut World, rel: &str) -> Result<(), String> {
 /// сущностей (объекты, пустышки, камеры). Точка входа из загрузчика мира
 /// (world/load.rs).
 pub fn load_scene_ui(world: &mut World) {
-    // Порядок важен: канвасы грузим ПЕРВЫМИ — каждый load_ui_source
-    // пересобирает рантайм, и ранний rebuild (по глобальному ui_doc) иначе
-    // WARN'ит про ещё не загруженные канвасы (шум с Этапа 4.1).
+    // Collect every source before compiling bindings. A partial runtime
+    // reports valid sibling canvases as missing and resets their ViewModels.
     let mut canvas_rels: Vec<String> = Vec::new();
     let mut collect = |c: &crate::scene::SceneCanvas| {
         if !canvas_rels.contains(&c.doc) {
@@ -709,17 +748,20 @@ pub fn load_scene_ui(world: &mut World) {
     {
         collect(c);
     }
-    for rel in &canvas_rels {
-        if let Err(e) = world.load_ui_source(rel) {
-            log::warn!("канвас «{rel}»: {e}");
+    if let Some(rel) = &world.ui_doc {
+        if !canvas_rels.contains(rel) {
+            canvas_rels.push(rel.clone());
         }
     }
-    // Глобальный документ последним: его rebuild видит все канвасы.
-    if let Some(rel) = world.ui_doc.clone() {
-        if let Err(e) = world.load_ui_source(&rel) {
+    if canvas_rels.is_empty() {
+        return;
+    }
+    for rel in &canvas_rels {
+        if let Err(e) = world.cache_ui_source(rel) {
             log::warn!("UI-документ «{rel}»: {e}");
         }
     }
+    world.rebuild_ui();
 }
 
 /// Пересобрать рантайм, только если `rel` — активный документ сцены

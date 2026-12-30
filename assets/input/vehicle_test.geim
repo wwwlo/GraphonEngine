@@ -9,6 +9,22 @@ actions:
   bindings: [ControlLeft, ControlRight]
 - name: interact
   bindings: [KeyE, PadWest]
+- name: inspect_exit
+  bindings: [Backspace, PadEast]
+- name: inspect_zoom_in
+  bindings: [WheelUp]
+- name: inspect_zoom_out
+  bindings: [WheelDown]
+- name: inspect_hotspot_next
+  bindings: [ArrowRight, PadDPadRight]
+- name: inspect_hotspot_prev
+  bindings: [ArrowLeft, PadDPadLeft]
+- name: inspect_hotspot_activate
+  bindings: [Enter, PadSouth]
+- name: inspect_roll_left
+  bindings: [KeyQ]
+- name: inspect_roll_right
+  bindings: [KeyR]
 - name: vehicle_exit
   bindings: [KeyF, PadEast]
 - name: vehicle_handbrake

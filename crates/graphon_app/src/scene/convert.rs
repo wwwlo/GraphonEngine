@@ -1638,6 +1638,7 @@ pub(super) fn scatter_owner_node(
         animation_machine: o.animation_machine.clone(),
         skeleton: o.skeleton.clone(),
         mesh: Some(GesMesh {
+            gameplay: o.gameplay.clone(),
             source: mesh_ref(&o.mesh, assets),
             transparent: o.transparent,
             cast_shadows: o.cast_shadows,
@@ -1976,6 +1977,7 @@ pub(crate) fn walk_nodes(
                     }
                 };
                 out.objects.push(SceneObject {
+                    gameplay: mesh.gameplay.clone(),
                     id,
                     name,
                     mesh: mesh_key_into(reg, &mesh.source, &mut out.warnings),
@@ -2550,6 +2552,20 @@ impl SceneData {
                     match serde_yaml_ng::from_value::<Option<Interactable>>(value.clone()) {
                         Ok(v) => o.interactable = v,
                         Err(e) => log::warn!("патч interactable: {e}"),
+                    }
+                }
+                "gameplay.overrides" => {
+                    match serde_yaml_ng::from_value::<super::patch::GameplayOverrides>(
+                        value.clone(),
+                    ) {
+                        Ok(edits) => edits.apply(&mut o.gameplay),
+                        Err(e) => log::warn!("патч gameplay.overrides: {e}"),
+                    }
+                }
+                "gameplay" => {
+                    match serde_yaml_ng::from_value::<GameplayComponents>(value.clone()) {
+                        Ok(v) => o.gameplay = v,
+                        Err(e) => log::warn!("патч gameplay: {e}"),
                     }
                 }
                 // LOD (49g): 0..3 фиксация, Null — сброс оверрайда

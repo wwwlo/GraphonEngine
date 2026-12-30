@@ -47,6 +47,19 @@ fn main() {
     // Play: снимок не нужен (смоук один заход), симуляция — как в App.
     world.start_play();
 
+    let checkpoint = std::env::var_os("GRAPHON_SMOKE_SAVE");
+    if let Some(path) = &checkpoint {
+        let save = graphon_app::world::SaveFile::load(Path::new(&path)).expect("read checkpoint");
+        world.apply_save(&save).expect("restore checkpoint");
+    }
+    if let Some(ui) = world.ui.borrow_mut().as_mut() {
+        ui.set_viewport([WIDTH as f32, HEIGHT as f32]);
+        assert!(
+            ui.sync_item_templates().0.is_empty(),
+            "invalid item templates"
+        );
+    }
+
     let frames: u32 = std::env::var("GRAPHON_SMOKE_FRAMES")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -107,7 +120,7 @@ fn main() {
             if i == 110 {
                 input.look.0 += 220.0;
             }
-        } else {
+        } else if checkpoint.is_none() {
             input.move_forward = if i < frames / 2 { 1.0 } else { 0.0 };
             if i == frames / 2 {
                 input.look.0 += 220.0; // резкий доворот: репроекция, сцена смещается

@@ -283,6 +283,7 @@ fn capsule_and_binding_contract() {
     assert!(stage_groups(Stage::Prepare, false)[2].is_empty());
     // Packed vec4<f16> weights occupy 8 bytes in the minimum storage binding.
     assert_eq!(stage_groups(Stage::NedoEncode, true)[0][1].min_size, 8);
+    assert_eq!(stage_groups(Stage::NedoEncode, false)[0][1].min_size, 16);
 }
 
 #[test]

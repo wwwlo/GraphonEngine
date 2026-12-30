@@ -389,6 +389,52 @@ fn vehicle_hud_scroll_reaches_last_command_at_960x540() {
 }
 
 #[test]
+fn escape_panel_labels_stay_inside_and_above_translucent_backgrounds() {
+    let doc: UiDocument =
+        serde_yaml_ng::from_str(include_str!("../../../assets/ui/escape_bag.gui")).unwrap();
+    let controls =
+        ["title", "key_blue", "key_amber", "key_close"].map(|name| (name, doc.find(name).unwrap()));
+    let mut rt = runtime_with_font(doc);
+    rt.set_property("keypad.visible", UiValue::Bool(true))
+        .unwrap();
+    rt.set_property("title.text.value", UiValue::Str("Код шлюза".into()))
+        .unwrap();
+    for (name, _) in &controls[1..] {
+        rt.set_property(
+            &format!("{name}.button.text"),
+            UiValue::Str("Кнопка".into()),
+        )
+        .unwrap();
+    }
+    for [width, height] in [[960, 540], [1280, 720]] {
+        rt.set_viewport([width as f32, height as f32]);
+        let frame = rt.bake();
+        let mut pixels = vec![0; (width * height * 4) as usize];
+        crate::render::rasterize(
+            &frame,
+            rt.atlas().image(),
+            rt.atlas().size(),
+            &mut pixels,
+            [width, height],
+            crate::render::UiView::identity(),
+        );
+        for (name, index) in controls {
+            let rect = rt.layout_rect(index).unwrap();
+            let rows = (0..rect.h as usize)
+                .filter(|row| {
+                    (0..rect.w as usize).any(|col| {
+                        let pixel =
+                            ((rect.y as usize + row) * width as usize + rect.x as usize + col) * 4;
+                        pixels[pixel..pixel + 3].iter().all(|c| *c > 190)
+                    })
+                })
+                .count();
+            assert!(rows >= 9, "{name}: {rows} visible rows at {width}");
+        }
+    }
+}
+
+#[test]
 fn vehicle_hud_button_labels_are_vertically_centered() {
     let doc: UiDocument =
         serde_yaml_ng::from_str(include_str!("../../../assets/ui/vehicle_hud.gui")).unwrap();

@@ -1,0 +1,77 @@
+name: Inspect
+label: Осмотр
+description: Параметры камеры осмотра, управления и точек интереса; режим исполняется только в Play.
+properties:
+  camera:
+    label: Камера начальной точки осмотра (0 — текущая)
+    default: {kind: entity, data: 0}
+  transition:
+    label: Время входа в осмотр (сек.)
+    default: {kind: float, data: 0.0}
+    min: 0
+    max: 5
+  zoom_min:
+    label: Минимальная дистанция
+    default: {kind: float, data: 0.5}
+    min: 0.01
+    max: 100
+  zoom_max:
+    label: Максимальная дистанция
+    default: {kind: float, data: 3.0}
+    min: 0.01
+    max: 100
+  zoom_step:
+    label: Шаг приближения
+    default: {kind: float, data: 0.25}
+    min: 0.01
+    max: 20
+  rotation_limit:
+    label: Предел вращения (yaw, pitch, roll; градусы)
+    default: {kind: vec3, data: [180, 90, 180]}
+  rotation_sensitivity:
+    label: Чувствительность мыши (градусов/пиксель)
+    default: {kind: float, data: 0.13}
+    min: 0
+    max: 5
+  roll_step:
+    label: Шаг вращения roll (градусы)
+    default: {kind: float, data: 8}
+    min: 0
+    max: 180
+  hotspots:
+    label: Точки интереса (Entity references)
+    default: {kind: list, data: []}
+    element_default: {kind: entity, data: 0}
+  exit_action:
+    label: Action выхода
+    default: {kind: string, data: inspect_exit}
+  zoom_in_action:
+    label: Action приближения
+    default: {kind: string, data: inspect_zoom_in}
+  zoom_out_action:
+    label: Action отдаления
+    default: {kind: string, data: inspect_zoom_out}
+  hotspot_next_action:
+    label: Action следующей точки
+    default: {kind: string, data: inspect_hotspot_next}
+  hotspot_prev_action:
+    label: Action предыдущей точки
+    default: {kind: string, data: inspect_hotspot_prev}
+  hotspot_activate_action:
+    label: Action активации точки
+    default: {kind: string, data: inspect_hotspot_activate}
+  roll_left_action:
+    label: Action поворота roll влево
+    default: {kind: string, data: inspect_roll_left}
+  roll_right_action:
+    label: Action поворота roll вправо
+    default: {kind: string, data: inspect_roll_right}
+  begin_event:
+    label: Дополнительное событие начала
+    default: {kind: string, data: ""}
+  close_event:
+    label: Дополнительное событие выхода
+    default: {kind: string, data: ""}
+  hotspot_event:
+    label: Дополнительное событие точки интереса
+    default: {kind: string, data: ""}

@@ -15,7 +15,7 @@ use std::sync::Arc;
 #[test]
 fn registry_core_plus_domain_count() {
     let core = graphon_behavior::core_registry();
-    assert_eq!(core.all().count(), 155, "состав реестра ядра");
+    assert_eq!(core.all().count(), 157, "состав реестра ядра");
 
     let domain_count = [
         super::combat_defs(),
@@ -29,6 +29,8 @@ fn registry_core_plus_domain_count() {
         super::actor_nodes::actor_defs(),
         super::deformable_nodes::deformable_defs(),
         super::alife_nodes::alife_defs(),
+        super::gameplay_nodes::gameplay_defs(),
+        super::inventory_nodes::inventory_defs(),
     ]
     .iter()
     .map(Vec::len)

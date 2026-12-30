@@ -13,6 +13,31 @@ pub(super) fn interaction_defs() -> Vec<Arc<dyn BgNodeDef>> {
             title: "При взаимодействии",
         }),
         Arc::new(InteractionEvent {
+            kind: "on-interaction-press",
+            event: "interaction-press",
+            title: "При нажатии",
+        }),
+        Arc::new(InteractionEvent {
+            kind: "on-interaction-pickup",
+            event: "interaction-pickup",
+            title: "При попытке подобрать",
+        }),
+        Arc::new(InteractionEvent {
+            kind: "on-interaction-use",
+            event: "interaction-use",
+            title: "При использовании",
+        }),
+        Arc::new(InteractionEvent {
+            kind: "on-interaction-inspect",
+            event: "interaction-inspect",
+            title: "При осмотре",
+        }),
+        Arc::new(InteractionEvent {
+            kind: "on-interaction-failed",
+            event: "interaction-failed",
+            title: "При отказе взаимодействия",
+        }),
+        Arc::new(InteractionEvent {
             kind: "on-interaction-focus-enter",
             event: "interaction-focus-enter",
             title: "При наведении на объект",

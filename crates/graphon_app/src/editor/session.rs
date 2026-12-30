@@ -166,6 +166,8 @@ pub struct ParticleGraphDiagnostic {
 
 pub struct EditorSession {
     pub(crate) workspace_dock: super::dock_layout::DockLayout,
+    /// Loaded project .gcs descriptors; explicitly reloaded from Inspector.
+    pub gameplay_schemas: Option<Result<crate::scene::GameplaySchemaRegistry, String>>,
     /// Панель показана (F1 или крестик окна скрывают; Context жив всегда).
     pub visible: bool,
     /// Выделенный объект (индекс в World::instances) — выбор кликом по

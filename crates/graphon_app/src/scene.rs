@@ -49,7 +49,9 @@ pub use fog_medium::{
     FogRuleOp,
 };
 mod demo;
+mod gameplay_components;
 pub mod gei;
+mod inventory;
 mod local_post_profile;
 mod patch;
 mod post_effect_order;
@@ -68,6 +70,8 @@ pub(crate) use author::*;
 pub(crate) use convert::*;
 pub use defs::*;
 pub use demo::{HOPPER_BEHAVIOR, HOPPER_NAME};
+pub use gameplay_components::*;
+pub use inventory::*;
 pub(crate) use patch::*;
 
 impl SceneData {
@@ -1503,6 +1507,7 @@ nodes: []
     fn tags_round_trip() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -1659,6 +1664,7 @@ nodes:
     fn layer_round_trip_and_patch() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -1730,6 +1736,7 @@ nodes:
         let mut scene = scene_with_camera();
         scene.lights.last_mut().unwrap().cast_shadows = false;
         scene.objects.push(SceneObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,
@@ -3445,6 +3452,7 @@ nodes:
         let mut scene = SceneData::demo();
         scene.objects = (0..30_000)
             .map(|i| SceneObject {
+                gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),
                 footsteps: None,
@@ -4156,6 +4164,7 @@ color_over_lifetime:
         let mut template = crate::scene::content_scene(
             "с частицами".into(),
             vec![crate::scene::SceneObject {
+                gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),
                 footsteps: None,
@@ -4994,9 +5003,15 @@ fn interactable_component_round_trips() {
         distance: 3.0,
         prompt: "Нажать кнопку".into(),
         one_shot: true,
+        kind: InteractionKind::Inspect,
+        require_var: "power_on".into(),
+        success_event: "inspect-note".into(),
+        failure_event: "inspect-locked".into(),
         ..Default::default()
     });
     let text = scene.to_ges_string(None).unwrap();
+    assert!(text.contains("kind: inspect"));
+    assert!(text.contains("require_var: power_on"));
     let loaded = SceneData::from_ges_str(&text, &registry).unwrap();
     assert_eq!(
         loaded.objects[0].interactable,
@@ -5007,4 +5022,117 @@ fn interactable_component_round_trips() {
         world.instances[0].interactable,
         scene.objects[0].interactable
     );
+}
+
+#[test]
+fn gameplay_component_ges_world_prefab_patch_round_trip() {
+    let registry = AssetRegistry::default();
+    let mut scene = SceneData::demo();
+    let schema_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/gameplay_components");
+    let schemas = GameplaySchemaRegistry::load_dir(&schema_dir).unwrap();
+    for component in [
+        "Inspect",
+        "InventoryItem",
+        "ItemCombination",
+        "ItemContainer",
+        "Lock",
+        "Mechanism",
+        "Pickup",
+        "PuzzleCondition",
+        "PuzzleInputs",
+        "PuzzleOutput",
+        "PuzzleState",
+        "UiElements",
+        "Usable",
+    ] {
+        let defaults = schemas.instantiate(component).unwrap();
+        schemas.schemas[component].validate(&defaults).unwrap();
+    }
+    let mut lock = schemas.instantiate("Lock").unwrap();
+    lock.insert("code".into(), GameplayValue::String("2468".into()));
+    lock.insert("locked".into(), GameplayValue::Bool(true));
+    scene.objects[0]
+        .gameplay
+        .insert("Lock".into(), lock.clone());
+    let target_id = scene.objects[0].id;
+    scene.objects[0].gameplay.insert(
+        "CustomComponent".into(),
+        std::collections::BTreeMap::from([("target".into(), GameplayValue::Entity(target_id))]),
+    );
+    let yaml = scene.to_ges_string(None).unwrap();
+    assert!(yaml.contains("gameplay:"));
+    let loaded = SceneData::from_ges_str(&yaml, &registry).unwrap();
+    assert_eq!(loaded.objects[0].gameplay, scene.objects[0].gameplay);
+    let world = World::from_scene(&loaded);
+    assert_eq!(world.instances[0].gameplay, scene.objects[0].gameplay);
+    assert_eq!(
+        SceneData::from_world(&world).objects[0].gameplay,
+        scene.objects[0].gameplay
+    );
+
+    let mut template = SceneData::demo();
+    let node_id = template.objects[0].id;
+    let patches = diff_object(&template.objects[0], &scene.objects[0]);
+    assert!(patches
+        .iter()
+        .any(|(field, _)| field == "gameplay.overrides"));
+    for (prop, value) in patches {
+        template.apply_patch(
+            &GesPatch::Set {
+                node: node_id,
+                prop,
+                value,
+            },
+            &registry,
+        );
+    }
+    assert_eq!(template.objects[0].gameplay, scene.objects[0].gameplay);
+    let mut local = template.clone();
+    local.objects[0]
+        .gameplay
+        .get_mut("Lock")
+        .unwrap()
+        .insert("locked".into(), GameplayValue::Bool(false));
+    let mut overrides = Vec::new();
+    upsert_set_patches(
+        &mut overrides,
+        node_id,
+        diff_object(&template.objects[0], &local.objects[0]),
+    );
+    let serialized = serde_yaml_ng::to_string(&overrides).unwrap();
+    template.objects[0]
+        .gameplay
+        .get_mut("Lock")
+        .unwrap()
+        .insert("code".into(), GameplayValue::String("new".into()));
+    template.apply_patches(
+        &serde_yaml_ng::from_str::<Vec<GesPatch>>(&serialized).unwrap(),
+        &registry,
+    );
+    let lock = &template.objects[0].gameplay["Lock"];
+    assert_eq!(lock["locked"], GameplayValue::Bool(false));
+    assert_eq!(lock["code"], GameplayValue::String("new".into()));
+    // Legacy files replaced the whole component map.
+    template.apply_patch(
+        &GesPatch::Set {
+            node: node_id,
+            prop: "gameplay".into(),
+            value: serde_yaml_ng::to_value(&scene.objects[0].gameplay).unwrap(),
+        },
+        &registry,
+    );
+    assert_eq!(template.objects[0].gameplay, scene.objects[0].gameplay);
+    let revert = diff_object(&scene.objects[0], &SceneData::demo().objects[0]);
+    for (prop, value) in revert {
+        template.apply_patch(
+            &GesPatch::Set {
+                node: node_id,
+                prop,
+                value,
+            },
+            &registry,
+        );
+    }
+    assert!(template.objects[0].gameplay.is_empty());
 }

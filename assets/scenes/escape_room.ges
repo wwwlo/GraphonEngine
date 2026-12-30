@@ -1,0 +1,1281 @@
+scene:
+  version: 1
+  name: Релейная
+settings:
+  camera:
+    orbit_radius: 12.0
+    height: 6.0
+    target:
+    - 0
+    - 1.3
+    - -1
+  sun:
+    dir:
+    - 0.25
+    - 0.65
+    - 0.72
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 3.0
+  ambient:
+    sky:
+    - 0.34
+    - 0.46
+    - 0.66
+    sky_gain: 0.12
+    ground:
+    - 0.32
+    - 0.26
+    - 0.2
+    ground_gain: 0.08
+  sequence:
+    path: sequences/escape_exit.geseq
+nodes:
+- id: 1
+  name: Floor
+  transform:
+    pos:
+    - 0.0
+    - -0.5
+    - 0.0
+    scale:
+    - 10
+    - 1
+    - 14
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.048
+      - 0.076
+      - 0.115
+      metalness: 0.35
+      roughness: 0.48
+      emissive: 0
+- id: 2
+  name: Player
+  tags:
+  - player
+  transform:
+    pos:
+    - 0
+    - 1.2
+    - 3.55
+  physics:
+    body: kinematic
+    collider: capsule
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.2
+      - 0.5
+      - 0.9
+      roughness: 0.6
+    gameplay:
+      ItemContainer:
+        capacity:
+          kind: int
+          data: 8
+        items:
+          kind: list
+          data: []
+        selected:
+          kind: asset
+          data:
+            uid: 0
+            path: ''
+        ui_owner:
+          kind: entity
+          data: 14
+        ui_items_property:
+          kind: string
+          data: items
+        ui_selected_property:
+          kind: string
+          data: selected
+  behavior_graph:
+    path: behaviors/fps_controller.geb
+  children:
+  - id: 3
+    name: Player camera
+    kind: camera
+    transform:
+      pos:
+      - 0.0
+      - 0.85
+      - 0.0
+    camera:
+      active: true
+      fly: true
+      fov: 64
+    behavior_graph:
+      path: behaviors/first_person.geb
+- id: 50
+  name: Стена
+  transform:
+    pos:
+    - -3
+    - 2
+    - -2
+    scale:
+    - 4
+    - 5.6
+    - 0.35
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.11
+      - 0.18
+      - 0.23
+      metalness: 0.2
+      roughness: 0.48
+      emissive: 0
+- id: 52
+  name: Стена
+  transform:
+    pos:
+    - -5.0
+    - 2
+    - 1.5
+    scale:
+    - 0.35
+    - 5.6
+    - 7
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.11
+      - 0.18
+      - 0.23
+      metalness: 0.2
+      roughness: 0.48
+      emissive: 0
+- id: 51
+  name: Стена
+  transform:
+    pos:
+    - 3
+    - 2
+    - -2
+    scale:
+    - 4
+    - 5.6
+    - 0.35
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.11
+      - 0.18
+      - 0.23
+      metalness: 0.2
+      roughness: 0.48
+      emissive: 0
+- id: 53
+  name: Стена
+  transform:
+    pos:
+    - 5.0
+    - 2
+    - 1.5
+    scale:
+    - 0.35
+    - 5.6
+    - 7
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.11
+      - 0.18
+      - 0.23
+      metalness: 0.2
+      roughness: 0.48
+      emissive: 0
+- id: 54
+  name: Стена
+  transform:
+    pos:
+    - 0
+    - 2
+    - 5
+    scale:
+    - 10
+    - 5.6
+    - 0.35
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.11
+      - 0.18
+      - 0.23
+      metalness: 0.2
+      roughness: 0.48
+      emissive: 0
+- id: 55
+  name: Перемычка
+  transform:
+    pos:
+    - 0
+    - 3.95
+    - -2
+    scale:
+    - 2
+    - 1.7
+    - 0.35
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.048
+      - 0.076
+      - 0.115
+      metalness: 0.35
+      roughness: 0.48
+      emissive: 0
+- id: 10
+  name: Карта доступа
+  transform:
+    pos:
+    - -2.32
+    - 1.45
+    - 0
+    scale:
+    - 0.55
+    - 0.35
+    - 0.08
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.96
+      - 0.48
+      - 0.04
+      roughness: 0.55
+    interactable:
+      action: interact
+      distance: 3.0
+      prompt: Взять карту
+      kind: pickup
+    gameplay:
+      Pickup:
+        item:
+          kind: asset
+          data:
+            path: prefabs/escape_key.gesp
+        quantity:
+          kind: int
+          data: 1
+        picked:
+          kind: bool
+          data: false
+        inventory_owner:
+          kind: entity
+          data: 0
+        auto_select:
+          kind: bool
+          data: true
+        pickup_event:
+          kind: string
+          data: ''
+      InventoryItem:
+        display_name:
+          kind: string
+          data: Карта
+        description:
+          kind: string
+          data: Пропуск в шлюз
+        icon:
+          kind: asset
+          data:
+            uid: 0
+            path: ''
+        model:
+          kind: asset
+          data:
+            uid: 0
+            path: ''
+        category:
+          kind: string
+          data: ''
+        max_stack:
+          kind: int
+          data: 1
+        combine_event:
+          kind: string
+          data: ''
+  tags:
+  - access.card
+  behavior_graph:
+    path: behaviors/escape_collect.geb
+- id: 11
+  name: Подставка
+  transform:
+    pos:
+    - -2.32
+    - 0.61
+    - 0
+    scale:
+    - 0.75
+    - 1.22
+    - 0.55
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.048
+      - 0.076
+      - 0.115
+      metalness: 0.35
+      roughness: 0.48
+      emissive: 0
+- id: 12
+  name: Реле 1
+  transform:
+    pos:
+    - -2.8
+    - 1.5
+    - -1.7
+    scale:
+    - 0.55
+    - 0.8
+    - 0.23
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.15
+      - 0.74
+      - 0.41
+      roughness: 0.55
+    interactable:
+      action: interact
+      distance: 3.0
+      prompt: Включить реле
+      kind: press
+    gameplay:
+      Mechanism:
+        target:
+          kind: entity
+          data: 0
+        animation:
+          kind: asset
+          data:
+            uid: 0
+            path: ''
+        animation_clip:
+          kind: string
+          data: ''
+        animation_fade:
+          kind: float
+          data: 0.12
+        timeline:
+          kind: asset
+          data:
+            uid: 0
+            path: ''
+        initial_state:
+          kind: string
+          data: idle
+        activate_event:
+          kind: string
+          data: ''
+        active_state:
+          kind: string
+          data: active
+        state:
+          kind: string
+          data: ''
+        activated:
+          kind: bool
+          data: false
+        repeatable:
+          kind: bool
+          data: false
+  tags:
+  - relay.left
+- id: 13
+  name: Реле 2
+  transform:
+    pos:
+    - 2.8
+    - 1.5
+    - -1.7
+    scale:
+    - 0.55
+    - 0.8
+    - 0.23
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.15
+      - 0.74
+      - 0.41
+      roughness: 0.55
+    interactable:
+      action: interact
+      distance: 3.0
+      prompt: Включить реле
+      kind: press
+    gameplay:
+      Mechanism:
+        target:
+          kind: entity
+          data: 0
+        animation:
+          kind: asset
+          data:
+            uid: 0
+            path: ''
+        animation_clip:
+          kind: string
+          data: ''
+        animation_fade:
+          kind: float
+          data: 0.12
+        timeline:
+          kind: asset
+          data:
+            uid: 0
+            path: ''
+        initial_state:
+          kind: string
+          data: idle
+        activate_event:
+          kind: string
+          data: ''
+        active_state:
+          kind: string
+          data: active
+        state:
+          kind: string
+          data: ''
+        activated:
+          kind: bool
+          data: false
+        repeatable:
+          kind: bool
+          data: false
+  tags:
+  - relay.right
+- id: 14
+  name: Панель
+  transform:
+    pos:
+    - -1.75
+    - 1.5
+    - -1.72
+    scale:
+    - 1.22
+    - 1.25
+    - 0.22
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.048
+      - 0.076
+      - 0.115
+      metalness: 0.35
+      roughness: 0.48
+      emissive: 0
+    interactable:
+      action: interact
+      distance: 3.0
+      prompt: Открыть панель
+    gameplay:
+      PuzzleOutput:
+        receiver: {kind: entity, data: 20}
+      UiElements:
+        panel: {kind: string, data: keypad}
+        close: {kind: string, data: key_close}
+        first: {kind: string, data: key_blue}
+        second: {kind: string, data: key_amber}
+  canvas:
+    doc:
+      path: ui/escape_bag.gui
+    view_model: ui/viewmodels/escape_bag.guivm
+    bindings:
+    - var: selected
+      path: bag.grid_view.selected_key
+      mode: two_way
+  behavior_graph:
+    path: behaviors/escape_panel.geb
+  tags:
+  - code.panel
+- id: 15
+  name: Синий
+  transform:
+    pos:
+    - -2.0
+    - 1.5
+    - -1.54
+    scale:
+    - 0.38
+    - 0.44
+    - 0.14
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.045
+      - 0.35
+      - 0.95
+      roughness: 0.55
+    interactable:
+      action: interact
+      distance: 3.0
+      prompt: Нажать
+      kind: press
+    gameplay:
+      PuzzleOutput:
+        receiver: {kind: entity, data: 20}
+  tags:
+  - code.blue
+  behavior_graph:
+    path: behaviors/escape_blue.geb
+- id: 16
+  name: Янтарный
+  transform:
+    pos:
+    - -1.5
+    - 1.5
+    - -1.54
+    scale:
+    - 0.38
+    - 0.44
+    - 0.14
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.96
+      - 0.48
+      - 0.04
+      roughness: 0.55
+    interactable:
+      action: interact
+      distance: 3.0
+      prompt: Нажать
+      kind: press
+    gameplay:
+      PuzzleOutput:
+        receiver: {kind: entity, data: 20}
+  tags:
+  - code.amber
+  behavior_graph:
+    path: behaviors/escape_amber.geb
+- id: 17
+  name: Подсказка
+  transform:
+    pos:
+    - 1.65
+    - 1.5
+    - -1.72
+    scale:
+    - 1.1
+    - 0.8
+    - 0.2
+  physics:
+    collider: box
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.84
+      - 0.8
+      - 0.68
+      roughness: 0.55
+    interactable:
+      action: interact
+      distance: 3.0
+      prompt: Осмотреть
+      kind: inspect
+    gameplay:
+      Inspect:
+        transition: {kind: float, data: 0.22}
+        camera:
+          kind: entity
+          data: 0
+        zoom_min:
+          kind: float
+          data: 0.5
+        zoom_max:
+          kind: float
+          data: 3.0
+        zoom_step:
+          kind: float
+          data: 0.25
+        rotation_limit:
+          kind: vec3
+          data:
+          - 180
+          - 90
+          - 180
+        rotation_sensitivity:
+          kind: float
+          data: 0.13
+        roll_step:
+          kind: float
+          data: 8
+        hotspots:
+          kind: list
+          data: []
+        exit_action:
+          kind: string
+          data: inspect_exit
+        zoom_in_action:
+          kind: string
+          data: inspect_zoom_in
+        zoom_out_action:
+          kind: string
+          data: inspect_zoom_out
+        hotspot_next_action:
+          kind: string
+          data: inspect_hotspot_next
+        hotspot_prev_action:
+          kind: string
+          data: inspect_hotspot_prev
+        hotspot_activate_action:
+          kind: string
+          data: inspect_hotspot_activate
+        roll_left_action:
+          kind: string
+          data: inspect_roll_left
+        roll_right_action:
+          kind: string
+          data: inspect_roll_right
+        begin_event:
+          kind: string
+          data: ''
+        close_event:
+          kind: string
+          data: ''
+        hotspot_event:
+          kind: string
+          data: ''
+  tags:
+  - hint
+- id: 18
+  name: Метка
+  transform:
+    pos:
+    - 1.42
+    - 1.51
+    - -1.598
+    scale:
+    - 0.32
+    - 0.38
+    - 0.04
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.045
+      - 0.35
+      - 0.95
+      roughness: 0.55
+- id: 19
+  name: Метка
+  transform:
+    pos:
+    - 1.88
+    - 1.51
+    - -1.598
+    scale:
+    - 0.32
+    - 0.38
+    - 0.04
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.96
+      - 0.48
+      - 0.04
+      roughness: 0.55
+- id: 20
+  name: Шлюз
+  transform:
+    pos:
+    - 0
+    - 1.55
+    - -2
+    scale:
+    - 2
+    - 3.1
+    - 0.3
+  physics:
+    collider: box
+    body: kinematic
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.16
+      - 0.24
+      - 0.3
+      metalness: 0.54
+      roughness: 0.48
+      emissive: 0
+    interactable:
+      action: interact
+      distance: 3.0
+      prompt: Применить карту
+      kind: use
+      require_var: ready
+    gameplay:
+      PuzzleInputs:
+        first: {kind: entity, data: 12}
+        second: {kind: entity, data: 13}
+      Lock:
+        locked:
+          kind: bool
+          data: true
+        key_item:
+          kind: asset
+          data:
+            path: prefabs/escape_key.gesp
+        inventory_owner:
+          kind: entity
+          data: 0
+        consume_key:
+          kind: bool
+          data: false
+        code:
+          kind: string
+          data: ''
+        unlock_event:
+          kind: string
+          data: ''
+        denied_event:
+          kind: string
+          data: ''
+      Mechanism:
+        target:
+          kind: entity
+          data: 0
+        animation:
+          kind: asset
+          data:
+            uid: 0
+            path: ''
+        animation_clip:
+          kind: string
+          data: ''
+        animation_fade:
+          kind: float
+          data: 0.12
+        timeline:
+          kind: asset
+          data:
+            path: sequences/escape_exit.geseq
+        initial_state:
+          kind: string
+          data: closed
+        activate_event:
+          kind: string
+          data: ''
+        active_state:
+          kind: string
+          data: opened
+        state:
+          kind: string
+          data: ''
+        activated:
+          kind: bool
+          data: false
+        repeatable:
+          kind: bool
+          data: false
+  tags:
+  - exit.door
+  behavior_graph:
+    path: behaviors/escape_exit.geb
+  canvas:
+    doc:
+      path: ui/escape_status.gui
+    view_model: ui/viewmodels/escape_status.guivm
+    bindings:
+    - var: armed
+      path: armed.visible
+    - var: code
+      path: code.visible
+    - var: ready
+      path: ready.visible
+    - var: complete
+      path: complete.visible
+    - var: "@inspect_active"
+      path: note.visible
+    - var: "@interaction_prompt"
+      path: prompt.text.value
+- id: 119
+  name: Стойка шлюза
+  transform:
+    pos:
+    - -1.04
+    - 1.58
+    - -1.78
+    scale:
+    - 0.12
+    - 3.16
+    - 0.2
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.018
+      - 0.03
+      - 0.045
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 120
+  name: Подсветка
+  transform:
+    pos:
+    - -1.044
+    - 1.58
+    - -1.669
+    scale:
+    - 0.033
+    - 2.95
+    - 0.02
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.05
+      - 0.76
+      - 0.77
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 1.5
+- id: 121
+  name: Кромка настила
+  transform:
+    pos:
+    - -0.86
+    - 0.004
+    - 1.1
+    scale:
+    - 0.034
+    - 0.008
+    - 5.75
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.93
+      - 0.33
+      - 0.03
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 122
+  name: Ниша реле
+  transform:
+    pos:
+    - -2.8
+    - 1.5
+    - -1.81
+    scale:
+    - 0.79
+    - 1.08
+    - 0.1
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.018
+      - 0.03
+      - 0.045
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 123
+  name: Опора
+  transform:
+    pos:
+    - -3.55
+    - 2
+    - -1.77
+    scale:
+    - 0.28
+    - 5.6
+    - 0.24
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.048
+      - 0.076
+      - 0.115
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 124
+  name: Линия стены
+  transform:
+    pos:
+    - -3
+    - 0.43
+    - -1.797
+    scale:
+    - 3.86
+    - 0.085
+    - 0.065
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.93
+      - 0.33
+      - 0.03
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 125
+  name: Цоколь
+  transform:
+    pos:
+    - -3
+    - 0.13
+    - -1.762
+    scale:
+    - 3.86
+    - 0.26
+    - 0.13
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.018
+      - 0.03
+      - 0.045
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 126
+  name: Стойка шлюза
+  transform:
+    pos:
+    - 1.04
+    - 1.58
+    - -1.78
+    scale:
+    - 0.12
+    - 3.16
+    - 0.2
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.018
+      - 0.03
+      - 0.045
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 127
+  name: Подсветка
+  transform:
+    pos:
+    - 1.044
+    - 1.58
+    - -1.669
+    scale:
+    - 0.033
+    - 2.95
+    - 0.02
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.05
+      - 0.76
+      - 0.77
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 1.5
+- id: 128
+  name: Кромка настила
+  transform:
+    pos:
+    - 0.86
+    - 0.004
+    - 1.1
+    scale:
+    - 0.034
+    - 0.008
+    - 5.75
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.93
+      - 0.33
+      - 0.03
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 129
+  name: Ниша реле
+  transform:
+    pos:
+    - 2.8
+    - 1.5
+    - -1.81
+    scale:
+    - 0.79
+    - 1.08
+    - 0.1
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.018
+      - 0.03
+      - 0.045
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 130
+  name: Опора
+  transform:
+    pos:
+    - 3.55
+    - 2
+    - -1.77
+    scale:
+    - 0.28
+    - 5.6
+    - 0.24
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.048
+      - 0.076
+      - 0.115
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 131
+  name: Линия стены
+  transform:
+    pos:
+    - 3
+    - 0.43
+    - -1.797
+    scale:
+    - 3.86
+    - 0.085
+    - 0.065
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.93
+      - 0.33
+      - 0.03
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 132
+  name: Цоколь
+  transform:
+    pos:
+    - 3
+    - 0.13
+    - -1.762
+    scale:
+    - 3.86
+    - 0.26
+    - 0.13
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.018
+      - 0.03
+      - 0.045
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 133
+  name: Рама шлюза
+  transform:
+    pos:
+    - 0
+    - 3.23
+    - -1.75
+    scale:
+    - 2.2
+    - 0.26
+    - 0.24
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.018
+      - 0.03
+      - 0.045
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 134
+  name: Светильник
+  transform:
+    pos:
+    - 0
+    - 3.22
+    - -1.61
+    scale:
+    - 1.45
+    - 0.062
+    - 0.048
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.05
+      - 0.76
+      - 0.77
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 1.8
+- id: 135
+  name: Подсветка карты
+  transform:
+    pos:
+    - -2.32
+    - 1.205
+    - 0
+    scale:
+    - 0.78
+    - 0.055
+    - 0.6
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.93
+      - 0.33
+      - 0.03
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0.75
+- id: 136
+  name: Полоса считывателя
+  transform:
+    pos:
+    - -2.32
+    - 1.05
+    - 0.28
+    scale:
+    - 0.6
+    - 0.085
+    - 0.015
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.018
+      - 0.03
+      - 0.045
+      metalness: 0.25
+      roughness: 0.48
+      emissive: 0
+- id: 137
+  name: Индикатор
+  transform:
+    pos:
+    - -2.53
+    - 1.05
+    - 0.296
+    scale:
+    - 0.08
+    - 0.032
+    - 0.02
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo:
+      - 0.05
+      - 0.76
+      - 0.77
+      emissive: 1.5

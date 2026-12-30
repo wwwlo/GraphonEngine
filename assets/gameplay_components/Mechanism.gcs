@@ -1,0 +1,58 @@
+name: Mechanism
+label: Механизм
+description: Цель, анимация и универсальные события активации.
+properties:
+  target:
+    label: Управляемый объект
+    default: {"kind":"entity","data":0}
+  animation:
+    label: Набор анимаций (.gean, необязательно)
+    default: {"kind":"asset","data":{"uid":0,"path":""}}
+  animation_clip:
+    label: Клип или тег анимации
+    default: {kind: string, data: ""}
+  animation_fade:
+    label: Длительность перехода анимации (с)
+    default: {kind: float, data: 0.12}
+    min: 0
+    max: 10
+  hinge_impulse:
+    label: Угловой импульс шарнира (Н·м·с)
+    default: {kind: float, data: 0.0}
+  timeline:
+    label: Timeline
+    default: {"kind":"asset","data":{"uid":0,"path":""}}
+  sound:
+    label: Звук активации (аудиоассет)
+    default: {kind: asset, data: {uid: 0, path: ""}}
+  sound_bus:
+    label: Аудиошина (пусто — мастер)
+    default: {kind: string, data: ""}
+  sound_gain:
+    label: Громкость звука
+    default: {kind: float, data: 1.0}
+    min: 0
+    max: 4
+  sound_pitch:
+    label: Скорость воспроизведения звука
+    default: {kind: float, data: 1.0}
+    min: 0.1
+    max: 4
+  initial_state:
+    label: Начальное состояние
+    default: {"kind":"string","data":""}
+  activate_event:
+    label: Событие активации
+    default: {"kind":"string","data":""}
+  active_state:
+    label: Состояние после активации
+    default: {kind: string, data: active}
+  state:
+    label: Текущее состояние (пусто — initial_state)
+    default: {kind: string, data: ""}
+  activated:
+    label: Активирован
+    default: {kind: bool, data: false}
+  repeatable:
+    label: Разрешить повторное включение
+    default: {kind: bool, data: false}

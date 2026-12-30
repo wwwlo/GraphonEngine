@@ -380,6 +380,7 @@ impl World {
             }
             let new_index = self.instances.len();
             self.instances.push(WorldObject {
+                gameplay: crate::scene::remap_gameplay_entities(&o.gameplay, &id_map),
                 grass: None,
                 scatter: None,
                 sound_surfaces: o.sound_surfaces.clone(),
@@ -419,8 +420,7 @@ impl World {
                 script_params: o.script_params.clone(),
                 enabled: o.enabled,
                 tags: o.tags.clone(),
-
-                canvas: None,
+                canvas: o.canvas.clone(),
             });
             self.note_instance_inserted(new_index);
         }
@@ -1095,7 +1095,16 @@ impl World {
             } else {
                 local
             };
+            let id_map: std::collections::HashMap<u64, u64> = inst
+                .template
+                .objects
+                .iter()
+                .map(|object| object.id)
+                .chain(inst.template.groups.iter().map(|group| group.id))
+                .map(|id| (id, crate::scene::derived_id(inst.instance_id, id)))
+                .collect();
             return Some(EntityValue::Object(WorldObject {
+                gameplay: crate::scene::remap_gameplay_entities(&t.gameplay, &id_map),
                 id: sid,
                 name: t.name.clone(),
                 ragdoll: t.ragdoll,

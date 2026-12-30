@@ -121,7 +121,7 @@ pub(super) struct HierarchyRows {
     active_scene: u32,
     expanded: HashSet<u64>,
     query: String,
-    camera: Option<HashSet<u64>>,
+    visible_ids: Option<HashSet<u64>>,
     rows: Vec<Row>,
     selection_order: Vec<u64>,
     visible_index: HashMap<u64, usize>,
@@ -297,11 +297,22 @@ impl HierarchyRows {
                 &graphon_render::passes::cull::Frustum::from_view_proj(proj * view),
             )
         });
-        if !topology_dirty && !visibility_dirty && camera == self.camera {
+        // Gameplay components can change without altering the hierarchy.
+        let interaction = interaction_filter(world, &self.flat, query);
+        let filter_by_name = interaction.is_none() && !query.is_empty();
+        let visible_ids = if let Some(mut matches) = interaction {
+            if let Some(visible) = camera {
+                matches.retain(|id| visible.contains(id));
+            }
+            Some(matches)
+        } else {
+            camera
+        };
+        if !topology_dirty && !visibility_dirty && visible_ids == self.visible_ids {
             return;
         }
         self.revision = self.revision.wrapping_add(1);
-        self.camera = camera;
+        self.visible_ids = visible_ids;
         self.query.clear();
         self.query.push_str(query);
         self.expanded.clone_from(&outliner.expanded);
@@ -331,11 +342,14 @@ impl HierarchyRows {
                 let key = &self.details[i];
                 let flat = self.flat[i];
                 if !key.passes_layer_tag
-                    || self.camera.as_ref().is_some_and(|c| !c.contains(&flat.id))
+                    || self
+                        .visible_ids
+                        .as_ref()
+                        .is_some_and(|c| !c.contains(&flat.id))
                 {
                     continue;
                 }
-                if !needle.is_empty() {
+                if filter_by_name {
                     let matched = if matches!(flat.node, OutNode::Decal(_)) {
                         world
                             .entity_name(flat.node.slot())
@@ -736,6 +750,30 @@ mod tests {
     }
 
     #[test]
+    fn escape_filter_reveals_nested_rows_and_tracks_component_edits() {
+        let scene = crate::scene::SceneData::demo();
+        let mut world = World::from_scene(&scene);
+        let mut session = crate::editor::test_session();
+        session.reset_scenes("tree.ges".into(), &scene, &world);
+        let parent = world.instances[0].id;
+        let child = world.instances[1].id;
+        world.instances[0].parent = None;
+        world.instances[1].parent = Some(parent);
+        world.instances[1].interactable = Some(crate::scene::Interactable {
+            kind: crate::scene::InteractionKind::Pickup,
+            ..Default::default()
+        });
+        session.outliner.search = "@pickup".into();
+        let mut model = HierarchyRows::default();
+        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.));
+        model.refresh(&world, &session, viewport);
+        assert_eq!(model.selection_order, [parent, child]);
+        world.instances[1].interactable = None;
+        model.refresh(&world, &session, viewport);
+        assert!(model.selection_order.is_empty());
+    }
+
+    #[test]
     fn cached_rows_match_reference_through_reorder_rename_and_scene_replacement() {
         let scene = crate::scene::SceneData::demo();
         let mut world = World::from_scene(&scene);
@@ -757,7 +795,7 @@ mod tests {
                 &names,
                 q,
                 !q.is_empty(),
-                m.camera.as_ref(),
+                m.visible_ids.as_ref(),
             );
             assert_eq!(m.selection_order, legacy);
             assert_eq!(m.rows.iter().filter(|r| matches!(r, Row::World)).count(), 1);

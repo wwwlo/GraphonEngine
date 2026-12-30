@@ -3271,6 +3271,7 @@ mod tests {
     fn parallel_scatter_models_match_serial_order_and_values() {
         let mut world = World::new();
         world.instances.push(WorldObject {
+            gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
             footsteps: None,

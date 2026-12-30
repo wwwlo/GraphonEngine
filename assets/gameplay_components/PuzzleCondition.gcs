@@ -1,0 +1,13 @@
+name: PuzzleCondition
+label: Условие загадки
+description: Внешний объект, логическая переменная и инверсия проверки.
+properties:
+  actor:
+    label: Объект с переменной
+    default: {"kind":"entity","data":0}
+  variable:
+    label: Имя Bool-переменной
+    default: {"kind":"string","data":""}
+  invert:
+    label: Инверсия
+    default: {"kind":"bool","data":false}

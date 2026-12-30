@@ -1,0 +1,17 @@
+version: 3
+name: Рычаг
+duration: 0.45
+autoplay: false
+bindings:
+  1: "@owner"
+tracks:
+- kind: transform
+  entity: 1
+  keys:
+  - t: 0.0
+    pos: [0, 0, 0]
+    scale: [1, 1, 1]
+  - t: 0.45
+    pos: [0, 0, 0]
+    rot: [1.15, 0, 0]
+    scale: [1, 1, 1]

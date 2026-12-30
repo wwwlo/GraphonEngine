@@ -1639,6 +1639,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         })
         .collect();
     Some(SceneObject {
+        gameplay: o.gameplay.clone(),
         id: o.id,
         name: o.name.clone(),
         mesh: if let Some(original) = world.play_deformable_mesh_aliases.get(&o.id) {
@@ -1841,8 +1842,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
             }),
         surfaces,
         parent: o.parent,
-
-        canvas: None,
+        canvas: o.canvas.clone(),
         // Звуковые поверхности и риг шагов: авторские данные едут из мира
         // как есть (shared-модель scene::SurfaceBindings/FootstepRig).
         sound_surfaces: o.sound_surfaces.clone(),

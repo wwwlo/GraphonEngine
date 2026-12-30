@@ -204,6 +204,23 @@ impl UiObservableCollection {
         &self.items
     }
 
+    /// Stable item identities and monotonic allocation survive save/load.
+    pub fn key_field(&self) -> Option<&str> {
+        self.key_field.as_deref()
+    }
+
+    pub fn next_id_hint(&self) -> u64 {
+        self.next_id
+    }
+
+    pub fn restore_next_id(&mut self, next_id: u64) -> Result<(), String> {
+        if next_id < self.next_id || next_id == 0 {
+            return Err("saved collection next_id is below the allocated range".into());
+        }
+        self.next_id = next_id;
+        Ok(())
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }

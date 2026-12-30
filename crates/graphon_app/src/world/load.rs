@@ -366,11 +366,21 @@ impl World {
                 instance.prev_transform = composed;
             }
         }
+        // Index only authored gameplay data once. A linear search for each
+        // spawned mesh would turn large grass/instance scenes into O(n²).
+        let gameplay_by_id: std::collections::HashMap<u64, crate::scene::GameplayComponents> =
+            scene
+                .objects
+                .iter()
+                .filter(|object| !object.gameplay.is_empty())
+                .map(|object| (object.id, object.gameplay.clone()))
+                .collect();
         let instances: Vec<WorldObject> = instance_tuples
             .into_iter()
             .map(
                 |(id, name, parent, instance, physics, enabled, tags, layer, grass, scatter)| {
                     WorldObject {
+                        gameplay: gameplay_by_id.get(&id).cloned().unwrap_or_default(),
                         id,
                         name,
                         parent,
@@ -634,6 +644,7 @@ impl World {
             player_control_epoch: 0,
             camera_control_enabled: true,
             interaction_focus: None,
+            inspect_session: None,
             play_fixed_input_state: crate::input::InputState::default(),
             play_events: Vec::new(),
             play_frame_event_base: 0,
@@ -687,6 +698,7 @@ impl World {
             quit_request: false,
             cursor_request: None,
             cursor_capture_request: None,
+            graph_cursor_capture: None,
             particles_enabled: true,
             particles: scene.to_particles(),
             particle_sim: crate::particles::ParticleSimulator::default(),
@@ -860,6 +872,7 @@ impl World {
             sequence_rel: None,
             sequence_layers: Vec::new(),
             sequence_play: None,
+            mechanism_sequence_plays: Vec::new(),
             sequence_accum: 0.0,
             sequence_record: None,
             sequence_record_accum: 0.0,

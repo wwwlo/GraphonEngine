@@ -1,0 +1,24 @@
+name: Pickup
+label: Подбор
+description: Настройки переносимого в игровой инвентарь предмета.
+properties:
+  item:
+    label: Ассет предмета
+    default: {"kind":"asset","data":{"uid":0,"path":""}}
+  quantity:
+    label: Количество
+    default: {"kind":"int","data":1}
+    min: 1
+    max: 999999
+  picked:
+    label: Уже подобран
+    default: {kind: bool, data: false}
+  inventory_owner:
+    label: Контейнер назначения (0 — взаимодействующий персонаж)
+    default: {kind: entity, data: 0}
+  auto_select:
+    label: Выбрать предмет при подборе, если ничего не выбрано
+    default: {kind: bool, data: true}
+  pickup_event:
+    label: Событие после подбора
+    default: {"kind":"string","data":""}
