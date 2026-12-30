@@ -220,7 +220,10 @@ impl EditorSession {
         let idx = world.groups.len() - 1;
         let group = &mut world.groups[idx];
         group.name = format!("Reflection Plane {}", self.spawned);
-        group.reflection_plane = Some(crate::scene::SceneReflectionPlane::default());
+        group.reflection_plane = Some(crate::scene::SceneReflectionPlane {
+            bounded: true,
+            ..Default::default()
+        });
         if let Some(Command::GroupAdd { idx: add_idx, node }) = self.undo.last_mut() {
             if *add_idx == idx { *node = group.clone(); }
         }

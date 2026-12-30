@@ -12,6 +12,30 @@ const N: usize = MAX_PLANAR_CAPTURES;
 pub(crate) type Sizes = [Option<(u32, u32)>; N];
 pub(crate) type Params = [[f32; 24]; N];
 
+/// The publication prefix stays compatible with P1/P2 exports. Receiver
+/// bounds, unlike a capture's VP, describe the *current* recipient. Updating
+/// them must not render a new image or wait behind the capture budget.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct PlanarMaterialUniform {
+    captures: Params,
+    bounds: [[[f32; 4]; 2]; N],
+}
+
+const _: () = assert!(std::mem::size_of::<PlanarMaterialUniform>() as u64
+    == crate::resources::PLANAR_TABLE_BYTES);
+
+impl PlanarMaterialUniform {
+    pub(crate) fn new(mut captures: Params, slots: &PlanarSlotMap) -> Self {
+        let bounds = std::array::from_fn(|i| {
+            let footprint = slots.captures[i].and_then(|p| p.bounds);
+            captures[i][23] = f32::from_bits(u32::from(footprint.is_some()));
+            footprint.map_or([[0.; 4]; 2], |m| [m.row(0).to_array(), m.row(2).to_array()])
+        });
+        Self { captures, bounds }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PlaneKey {
     scene: u64,

@@ -16,6 +16,7 @@ impl GroupNode {
                 0.5
             },
             shadows: settings.shadows,
+            bounds: None,
         };
 
         // Plane normals transform as covectors, including for a sheared parent hierarchy.
@@ -23,12 +24,23 @@ impl GroupNode {
         let linear = Mat3::from_mat4(self.transform);
         let det = linear.determinant();
         if self.id != 0 && self.transform.is_finite() && det.is_finite() && det != 0.0 {
-            if let Some(normal) = (linear.inverse().transpose() * Vec3::Y).try_normalize() {
-                let offset = normal.dot(self.transform.w_axis.truncate());
+            let inverse = linear.inverse();
+            let origin = self.transform.w_axis.truncate();
+            if settings.bounded {
+                // Invert the composed affine transform, not just its rotation or TRS
+                // decomposition: rotated children under nonuniform parents may shear.
+                let mut world_to_local = glam::Mat4::from_mat3(inverse);
+                world_to_local.w_axis = (-(inverse * origin)).extend(1.0);
+                if self.transform.row(3) == glam::Vec4::W && world_to_local.is_finite() {
+                    capture.bounds = Some(world_to_local);
+                }
+            }
+            if let Some(normal) = (inverse.transpose() * Vec3::Y).try_normalize() {
+                let offset = normal.dot(origin);
                 if offset.is_finite() {
                     capture.normal = normal;
                     capture.offset = offset;
-                    capture.enabled = settings.enabled;
+                    capture.enabled = settings.enabled && (!settings.bounded || capture.bounds.is_some());
                 }
             }
         }
@@ -105,6 +117,15 @@ mod tests {
     }
 
     #[test]
+    fn reflection_plane_serialization_preserves_finite_mode_and_legacy_absence() {
+        let finite: SceneReflectionPlane = serde_yaml_ng::from_str("bounded: true").unwrap();
+        let finite_yaml = serde_yaml_ng::to_string(&finite).unwrap();
+        assert!(finite_yaml.contains("bounded: true"), "{finite_yaml}");
+        let legacy: SceneReflectionPlane = serde_yaml_ng::from_str("enabled: true\nscale: 0.5\nshadows: true").unwrap();
+        assert!(!serde_yaml_ng::to_string(&legacy).unwrap().contains("bounded:"));
+    }
+
+    #[test]
     fn reflection_plane_scene_roundtrip_stable_ids_and_parent_space() {
         let mut scene = SceneData::empty();
         assert!(!scene
@@ -114,7 +135,7 @@ mod tests {
         let mut parent = group(12, None, false);
         parent.pos = [3., 6., 1.];
         parent.rot_z = 0.6;
-        parent.scale = [0.5, 2.0, 3.0];
+        parent.scale = [-0.5, 2.0, 3.0];
         let mut mirror = group(20, Some(12), true);
         mirror.pos = [0., 2., 1.];
         mirror.rot_x = 0.7;
@@ -122,6 +143,7 @@ mod tests {
             enabled: true,
             scale: 0.75,
             shadows: false,
+            bounded: true,
         });
         scene.groups = vec![parent, mirror, group(8, None, true)];
         let yaml = scene.to_ges_string(None).unwrap();
@@ -137,6 +159,12 @@ mod tests {
         let capture = &planes[1].capture;
         assert!(capture.enabled && !capture.shadows);
         assert_eq!(capture.scale, 0.75);
+        assert!(planes[0].capture.bounds.is_none(), "legacy plane is infinite");
+        let inverse = capture.bounds.expect("finite selected plane");
+        for local in [Vec3::ZERO, Vec3::new(0.5, 0., -0.5), Vec3::new(0.7, 0.3, -1.2)] {
+            let from_world = inverse.transform_point3(matrix.transform_point3(local));
+            assert!(from_world.abs_diff_eq(local, 1e-5), "{local:?} -> {from_world:?}");
+        }
         // All three transformed points on local XZ must still lie on the world mirror.
         for point in [Vec3::ZERO, Vec3::X, Vec3::Z] {
             assert!(
@@ -147,13 +175,15 @@ mod tests {
         world.set_editor_hidden(12, true);
         let hidden = world.reflection_plane_snapshots();
         assert!(hidden[0].capture.enabled && !hidden[1].capture.enabled);
+        world.set_editor_hidden(12, false);
         world
             .groups
             .iter_mut()
-            .find(|g| g.id == 8)
+            .find(|g| g.id == 20)
             .unwrap()
             .transform = Mat4::from_scale(Vec3::ZERO);
-        assert!(!world.reflection_plane_snapshots()[0].capture.enabled);
+        let invalid = world.reflection_plane_snapshots()[1].capture;
+        assert!(!invalid.enabled && invalid.bounds.is_none());
     }
 
     #[test]
@@ -216,6 +246,7 @@ mod tests {
             enabled: false,
             scale: 0.25,
             shadows: false,
+            bounded: true,
         };
         let patch = GesPatch::Set {
             node: 29,
@@ -258,9 +289,11 @@ mod tests {
         let mut session = crate::editor::test_session();
         session.add_reflection_plane(&mut world, (10., 10.));
         let original = world.groups[session.selected_group.unwrap()].id;
+        assert!(world.reflection_plane_snapshots()[0].capture.bounds.is_some());
         session.duplicate_selected(&mut world);
         let duplicate = world.groups[session.selected_group.unwrap()].id;
         assert_ne!(original, duplicate);
+        assert!(world.reflection_plane_snapshots().iter().all(|p| p.capture.bounds.is_some()));
         assert_eq!(world.reflection_plane_snapshots().len(), 2);
         session.delete_selected(&mut world);
         assert_eq!(world.reflection_plane_snapshots()[0].id, original);
@@ -270,6 +303,7 @@ mod tests {
             .groups
             .iter()
             .any(|g| g.id == duplicate && g.reflection_plane.is_some()));
+        assert!(world.reflection_plane_snapshots().iter().all(|p| p.capture.bounds.is_some()));
         session.redo(&mut world);
         assert_eq!(world.reflection_plane_snapshots().len(), 1);
     }

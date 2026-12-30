@@ -284,7 +284,10 @@ pub fn planar_target_size(internal: (u32, u32), scale: f32) -> (u32, u32) {
 /// PlanarParams: 16×f32 зеркальный view_proj + plane_y/enabled/inv_res —
 /// 80 Б, слот 96. Пишется prepare'ем каждый кадр при включённой плоскости.
 pub const PLANAR_PARAMS_SIZE: u64 = 96;
-pub const PLANAR_TABLE_BYTES: u64 = 4 * PLANAR_PARAMS_SIZE;
+// Preserve the original four 96-byte records; affine X/Z rows follow the
+// complete array so previously exported shaders retain the same slot offsets.
+pub const PLANAR_TABLE_BYTES: u64 =
+    crate::snapshot::MAX_PLANAR_CAPTURES as u64 * (PLANAR_PARAMS_SIZE + 32);
 /// Байт-смещение страницы параметров (выравнивание динамического offset'а
 /// uniform — 256 Б).
 pub fn sg_params_page_offset(page: usize) -> u32 {

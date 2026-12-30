@@ -1143,8 +1143,8 @@ impl Renderer {
             self.resources.planar_clusters_had_lights = num_lights > 0;
         }
         self.resources.planar_frame_params = table;
-        uploads.write_buffer(&self.resources.planar_params_buffer, 0,
-            frame_uniform_as_bytes(table.as_flattened()));
+        let material = super::planar_updates::PlanarMaterialUniform::new(table, &slots);
+        uploads.write_buffer(&self.resources.planar_params_buffer, 0, bytemuck::bytes_of(&material));
         // Reflection-пробы (Этап 4 плана «аналог HDRP»): rolling-слот
         // кадра (бюджет — одна проба за кадр) и шесть uniform'ов граней
         // (та же сборка, что у зеркала: mirror=Some гасит SSR/GI/туман/

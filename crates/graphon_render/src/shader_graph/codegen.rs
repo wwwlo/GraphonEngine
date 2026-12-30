@@ -6404,7 +6404,7 @@ impl<'g> Codegen<'g> {
                 "{indent}let sg{id}_uv = sg{id}_p.xy / sg{id}_p.w * vec2f(0.5, -0.5) + vec2f(0.5) + {offset};"
             ),
             format!(
-                "{indent}let sg{id}_ok = sg_planar_enabled(object) > 0.5 && sg{id}_p.w > 0.0 && all(sg{id}_uv >= vec2f(0.0)) && all(sg{id}_uv <= vec2f(1.0));"
+                "{indent}let sg{id}_ok = sg_planar_receiver_enabled(object, in.world) > 0.5 && sg{id}_p.w > 0.0 && all(sg{id}_uv >= vec2f(0.0)) && all(sg{id}_uv <= vec2f(1.0));"
             ),
             format!("{indent}let sg{id}_1 = select(0.0, 1.0, sg{id}_ok);"),
             format!(

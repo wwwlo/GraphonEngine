@@ -150,6 +150,10 @@ pub(crate) fn inspect_group(
     if let Some(plane) = &mut reflection_plane {
         section_ui(ui, "grp_reflection_plane", "Планарное отражение", |ui| {
             dirty_plane |= ui.checkbox(&mut plane.enabled, "Захват включён").changed();
+            dirty_plane |= ui.checkbox(&mut plane.bounded, "Ограничить область").changed();
+            if plane.bounded {
+                ui.weak("Размер: 1 × 1 м при единичном масштабе. Меняйте масштаб X и Z в трансформе.");
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label("Масштаб захвата");
                 dirty_plane |= ui.add(egui::DragValue::new(&mut plane.scale)

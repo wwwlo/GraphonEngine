@@ -54,6 +54,7 @@ fn orientation(side: f32) -> Quat {
 fn plane(side: f32) -> PlanarSnapshot {
     let normal = orientation(side) * Vec3::Z;
     PlanarSnapshot {
+        bounds: None,
         enabled: true,
         offset: normal.dot(center(side)),
         normal,
@@ -325,6 +326,20 @@ fn planar_p1_glass_receivers_select_their_own_captures_gpu() {
         "Glass: one graph, two mirrors",
         [0, 1],
     );
+    s.reflection_planes[0].capture.bounds = Some(Mat4::IDENTITY);
+    check_at(&mut h, &s, "fogged", "Glass: A outside local XZ, B unbounded", [2, 1]);
+    // Do not rely solely on weight: a graph may connect color directly.
+    // Outside must supply zero even to that graph, not the fetched color.
+    let color_only = receiver.replace("from_node: 4, from_port: 0, to_node: 1", "from_node: 2, from_port: 0, to_node: 1");
+    s.surface_graphs.push(graph(904, &color_only));
+    for i in [0, 1] { s.instances[i].material.shader = 904; }
+    s.scene_asset_material_revision += 1;
+    let [outside, inside] = witnesses(&mut h, &s, "fogged");
+    assert!(outside.iter().all(|v| v.is_finite() && v.abs() < 0.02), "{outside:?}");
+    assert!(inside[1] > 0.45, "{inside:?}");
+    for i in [0, 1] { s.instances[i].material.shader = 901; }
+    s.scene_asset_material_revision += 1;
+    s.reflection_planes[0].capture.bounds = None;
     s.reflection_planes.remove(1);
     check_at(&mut h, &s, "fogged", "Glass: missing B", [0, 2]);
 }
@@ -367,4 +382,8 @@ fn planar_p1_each_mirror_controls_its_own_mini_csm_gpu() {
 
 mod p2_acceptance {
     include!("planar_p2_acceptance.rs");
+}
+
+mod bounds_acceptance {
+    include!("planar_bounds_acceptance.rs");
 }

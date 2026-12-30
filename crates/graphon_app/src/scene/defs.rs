@@ -519,11 +519,14 @@ pub struct SceneReflectionPlane {
     pub enabled: bool,
     pub scale: f32,
     pub shadows: bool,
+    /// Absent in older scenes, whose captures extend over the entire plane.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bounded: bool,
 }
 
 impl Default for SceneReflectionPlane {
     fn default() -> Self {
-        Self { enabled: true, scale: 0.5, shadows: true }
+        Self { enabled: true, scale: 0.5, shadows: true, bounded: false }
     }
 }
 

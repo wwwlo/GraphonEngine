@@ -588,7 +588,7 @@ fn planar_shape_ok(id: u64, r: &Rhs) -> Result<(), String> {
     let checks: [(bool, &str); 4] = [
         (
             cmp_lit(conds[0], "planar_params.enabled", ">", "0.5")
-                || matches!(conds[0], Rhs::Bin(op,l,r) if op == ">" && l.render() == "sg_planar_enabled(object)" && r.render() == "0.5"),
+                || matches!(conds[0], Rhs::Bin(op,l,r) if op == ">" && matches!(l.render().as_str(), "sg_planar_enabled(object)" | "sg_planar_receiver_enabled(object, in.world)") && r.render() == "0.5"),
             "enabled > 0.5",
         ),
         (cmp_lit(conds[1], &p_w, ">", "0.0"), "p.w > 0.0"),

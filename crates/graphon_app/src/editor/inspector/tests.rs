@@ -1394,7 +1394,7 @@ fn reflection_plane_inspector_controls_visible_in_narrow_panel() {
             _ => None,
         }).collect::<Vec<_>>();
     }
-    for label in ["Планарное отражение", "Захват включён", "Масштаб захвата", "Тени в отражении"] {
+    for label in ["Планарное отражение", "Захват включён", "Ограничить область", "масштаб X и Z", "Масштаб захвата", "Тени в отражении"] {
         assert!(visible.iter().any(|s| s.contains(label)), "missing {label}: {visible:?}");
     }
 }

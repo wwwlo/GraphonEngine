@@ -708,6 +708,7 @@ impl EditorUi {
                 // вызов здесь — не повторять гэп оверлея навмеша (модуль есть,
                 // тогл есть, а вызова в кадре не было).
                 crate::editor::probe_overlay::probe_overlay_ui(ctx, world, session);
+                super::reflection_plane_overlay::show(ctx, world, session);
                 // Мини-график frame-time в углу вьюпорта («Стата», этап 4
                 // плана «Профайлер»): тогл — лента, таб «Вид» → «стата».
                 if session.profiler_panel.overlay {

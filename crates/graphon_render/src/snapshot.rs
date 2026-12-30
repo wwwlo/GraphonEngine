@@ -1486,6 +1486,10 @@ fn default_shadow_near_pad() -> f32 {
 /// атлас-марш в fs_forward зеркала; default off (второй теневой проход).
 #[derive(Clone, Copy, Debug)]
 pub struct PlanarSnapshot {
+    /// Receiver-only footprint: inverse world transform of the local unit XZ
+    /// rectangle. None preserves the infinite legacy reflector. It does not
+    /// restrict which geometry the mirrored camera can see.
+    pub bounds: Option<glam::Mat4>,
     pub enabled: bool,
     pub offset: f32,
     pub normal: glam::Vec3,
@@ -1496,6 +1500,7 @@ pub struct PlanarSnapshot {
 impl Default for PlanarSnapshot {
     fn default() -> Self {
         Self {
+            bounds: None,
             enabled: false,
             offset: 0.0,
             normal: glam::Vec3::Y,
@@ -1525,7 +1530,13 @@ impl PlanarSlotMap {
     pub fn resolve(legacy: PlanarSnapshot, planes: &[ReflectionPlaneSnapshot]) -> Self {
         let valid = |p: PlanarSnapshot| p.enabled && p.offset.is_finite()
             && p.normal.is_finite() && p.normal.length_squared().is_finite()
-            && p.normal.length_squared() > 1e-12 && p.scale.is_finite();
+            && p.normal.length_squared() > 1e-12 && p.scale.is_finite()
+            && p.bounds.is_none_or(|m| {
+                // Refuse malformed explicit inputs instead of becoming unbounded.
+                // f64 avoids overflow/underflow for finite nonuniform scales.
+                m.is_finite() && m.x_axis.w == 0. && m.y_axis.w == 0. && m.z_axis.w == 0.
+                    && (m.w_axis.w - 1.).abs() <= 1e-5 && m.as_dmat4().determinant() != 0.
+            });
         let mut slots = PlanarSlotMap::default();
         slots.captures[0] = valid(legacy).then_some(legacy);
         if planes.is_empty() { return slots; }

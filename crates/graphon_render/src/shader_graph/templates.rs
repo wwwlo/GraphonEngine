@@ -189,12 +189,14 @@ pub const SG_PLANAR_DECLS: &str = concat!(
     "    enabled: f32,\n",
     "    inv_res_x: f32,\n",
     "    inv_res_y: f32,\n",
-    "    size: vec2u, mip_count: u32, _pad: u32,\n",
+    "    size: vec2u, mip_count: u32, bounded: u32,\n",
     "}\nstruct PlanarParams { captures: array<PlanarCapture, 4>,\n",
+    "    bounds: array<mat2x4f, 4>,\n",
     "}\n\n",
     "@group(1) @binding(4) var<uniform> planar_params: PlanarParams;\n",
     "@group(1) @binding(5) var planar_reflect_tex: texture_2d_array<f32>;\n\n",
     include_str!("planar_sample.wgsl"),
+    include_str!("planar_receiver.wgsl"),
 );
 
 /// Декларации planar-отражения для glass-шаблонов (Этап 9 доработки
@@ -210,12 +212,14 @@ pub const SG_PLANAR_DECLS_GLASS: &str = concat!(
     "    enabled: f32,\n",
     "    inv_res_x: f32,\n",
     "    inv_res_y: f32,\n",
-    "    size: vec2u, mip_count: u32, _pad: u32,\n",
+    "    size: vec2u, mip_count: u32, bounded: u32,\n",
     "}\nstruct PlanarParams { captures: array<PlanarCapture, 4>,\n",
+    "    bounds: array<mat2x4f, 4>,\n",
     "}\n\n",
     "@group(1) @binding(7) var<uniform> planar_params: PlanarParams;\n",
     "@group(1) @binding(8) var planar_reflect_tex: texture_2d_array<f32>;\n\n",
     include_str!("planar_sample.wgsl"),
+    include_str!("planar_receiver.wgsl"),
 );
 
 /// Декларации запечённого diffuse GI (APV) для surface-графов. Численная

@@ -2333,6 +2333,23 @@ fn sg9x_planar_reflection_surface_scope_codegen() {
         post_stage: Default::default(),
         render_state: SgRenderState::default(),
     };
+    // Current and pre-bounds generated exports must import strictly, both
+    // with an embedded graph (SSR policy) and via structural reconstruction.
+    for tagged in [false, true] {
+        let mut g = g.clone();
+        g.render_state.screen_space_reflections = !tagged;
+        let current = fragment_source_export(MESH_WGSL, &g, &NoFnSource).unwrap().replace("\r\n", "\n");
+        assert_eq!(current.starts_with(SG_EXPORT_HEADER), tagged);
+        let old = current
+            .replace(&include_str!("../planar_receiver.wgsl").replace("\r\n", "\n"), "")
+            .replace("    bounds: array<mat2x4f, 4>,\n", "")
+            .replace("mip_count: u32, bounded: u32,", "mip_count: u32, _pad: u32,")
+            .replace("sg_planar_receiver_enabled(object, in.world)", "sg_planar_enabled(object)");
+        let back = crate::shader_graph_import::wgsl_to_graph(&old).unwrap();
+        assert!(back.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::PlanarReflection)));
+        let forged = old.replacen("sg_planar_enabled(object) > 0.5", "sg_planar_enabled(object) > 0.7", 1);
+        assert!(crate::shader_graph_import::wgsl_to_graph(&forged).is_err());
+    }
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(
@@ -2497,6 +2514,10 @@ fn sg9x_planar_reflection_roughness_roundtrip() {
         .replace("planar_params.view_proj * vec4f(in.world", "sg_planar_vp(object) * vec4f(in.world")
         .replace("planar_params.enabled > 0.5", "sg_planar_enabled(object) > 0.5")
         .replace("textureSampleLevel(planar_reflect_tex, material_sampler, sg92_uv, clamp(sg91, 0.0, 1.0) * f32(textureNumLevels(planar_reflect_tex) - 1u))", "sg_planar_sample(object, sg92_uv, sg91)");
+    let finite = indexed.replace("sg_planar_enabled(object) > 0.5",
+        "sg_planar_receiver_enabled(object, in.world) > 0.5");
+    let (bounded_graph, _) = crate::shader_graph_import::handwritten_to_graph(&finite, "finite_planar").unwrap();
+    assert!(bounded_graph.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::PlanarReflection)));
     let (indexed_graph, _) = crate::shader_graph_import::handwritten_to_graph(&indexed, "indexed_planar").unwrap();
     let indexed_id = indexed_graph.nodes.iter().find(|n| matches!(n.kind,SgNodeKind::PlanarReflection)).unwrap().id;
     assert!(indexed_graph.edges.iter().any(|e|e.to_node == indexed_id && e.to_port == 1));

@@ -1236,6 +1236,7 @@ impl World {
                 normal: self.planar_plane_normal,
                 scale: self.planar_reflection_scale,
                 shadows: self.planar_shadows_enabled,
+                bounds: None,
             };
         let slots = graphon_render::snapshot::PlanarSlotMap::resolve(planar, &reflection_planes);
         let (instance_snaps, mut snapshot_stats) = instance_snaps.finish();
