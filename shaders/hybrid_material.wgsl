@@ -1,7 +1,7 @@
 // Native renderer stages appended *only* to an engine-owned Glass template.
 // Group 2 must agree with resources::hybrid_kbuffer::material_layout.
 @group(2) @binding(0) var<storage, read_write> graphon_hybrid_counts: array<atomic<u32>>;
-@group(2) @binding(1) var<storage, read_write> graphon_hybrid_slots: array<vec2u>;
+@group(2) @binding(1) var<storage, read_write> graphon_hybrid_slots: array<atomic<u32>>;
 @group(2) @binding(2) var<uniform> graphon_hybrid_draw: vec4u; // primitive base, width, draw index, K
 @group(2) @binding(3) var<uniform> graphon_hybrid_rank: vec4u;
 
@@ -25,7 +25,7 @@ fn fs_hybrid_gather(in: GlassVsOut, @builtin(primitive_index) primitive: u32) {
     // resolved depth layer, not the opaque scene. Extra candidates can only force Sorted.
     let slot = atomicAdd(&graphon_hybrid_counts[GRAPHON_HYBRID_HEADER_WORDS + pixel], 1u);
     if (slot < k) {
-        graphon_hybrid_slots[pixel * k + slot] = graphon_hybrid_key(in.pos, primitive);
+        graphon_slot_write(pixel, slot, k, graphon_hybrid_rank.z, graphon_hybrid_key(in.pos, primitive));
     }
 }
 
@@ -34,9 +34,10 @@ fn graphon_hybrid_selected(pos: vec4f, primitive: u32) -> bool {
     let k = graphon_hybrid_draw.w;
     let rank = graphon_hybrid_rank.x;
     let count = atomicLoad(&graphon_hybrid_counts[GRAPHON_HYBRID_HEADER_WORDS + pixel]);
-    // Slots are right-aligned (nearest always K-1). Never examine unwritten/stale slots.
+    // Logical ranks remain right-aligned (nearest always K-1), but physical valid
+    // records are a dense prefix. Unused and stale slots are never read.
     if (count > k || rank >= k || k - rank > count) { return false; }
-    return all(graphon_hybrid_slots[pixel * k + rank] == graphon_hybrid_key(pos, primitive));
+    return all(graphon_slot_read(pixel, rank - (k - count), k, graphon_hybrid_rank.z) == graphon_hybrid_key(pos, primitive));
 }
 
 struct GraphonHybridOutput {

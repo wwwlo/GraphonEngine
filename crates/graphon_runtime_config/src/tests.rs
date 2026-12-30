@@ -164,6 +164,21 @@ fn forward_fill_matched_depth_is_opt_in_at_launch() {
 }
 
 #[test]
+fn oit_hdr_mip_deferral_is_an_explicit_restart_toggle() {
+    let key = Key::OitDeferHdrMips;
+    assert_eq!(key.spec().env, "GRAPHON_OIT_DEFER_HDR_MIPS");
+    assert_eq!(key.spec().apply, Apply::Restart);
+    assert_eq!(key.spec().default, Value::Bool(true));
+    let mut prefs = Overrides::default();
+    let running = state(&prefs, &[]);
+    prefs.set(key, Value::Bool(false)).unwrap();
+    assert!(running.is_pending(key, &prefs));
+    assert!(!running.apply_live(key, &prefs));
+    let launch = state(&prefs, &[("GRAPHON_OIT_DEFER_HDR_MIPS", "1")]);
+    assert_eq!(launch.current(key).value, Value::Bool(true));
+}
+
+#[test]
 fn proxy_segment_masks_are_independent_from_triangle_masks_and_require_restart() {
     let key = Key::ALL
         .iter()

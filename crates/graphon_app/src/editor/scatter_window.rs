@@ -121,6 +121,125 @@ fn source_material_of_mesh(
     crate::editor::spawn::gem_scatter_material_of_ref(world, &key)
 }
 
+/// Replace only the selected variant's material. Its mesh, weights and point
+/// membership stay unchanged; clearing restores the original mesh material.
+fn change_variant_material(
+    world: &mut World,
+    field: usize,
+    type_index: usize,
+    variant_index: usize,
+    change: crate::editor::inspector::PickChange,
+) -> Result<bool, String> {
+    use crate::editor::inspector::PickChange;
+    let Some(variant) = scatter_host(world, field)
+        .and_then(|host| host.types.get(type_index))
+        .and_then(|ty| ty.variants.get(variant_index))
+    else {
+        return Ok(false);
+    };
+    let (mesh, current_uid) = (variant.mesh, variant.material_asset);
+    let (material, uid) = match change {
+        PickChange::None => return Ok(false),
+        PickChange::Assign(path) => {
+            if current_uid != 0 && world.material_asset_uid_of(&path) == Some(current_uid) {
+                return Ok(false);
+            }
+            let uid = world.load_material_asset(&path)?;
+            if uid == current_uid {
+                return Ok(false);
+            }
+            (None, uid)
+        }
+        PickChange::Clear => source_material_of_mesh(world, mesh)
+            .map(|(snapshot, uid)| (Some(snapshot), uid))
+            .unwrap_or((None, 0)),
+    };
+    let Some(variant) = scatter_host_mut(world, field)
+        .and_then(|host| host.types.get_mut(type_index))
+        .and_then(|ty| ty.variants.get_mut(variant_index))
+    else {
+        return Ok(false);
+    };
+    if variant.material_asset == uid && variant.material == material {
+        return Ok(false);
+    }
+    variant.material_asset = uid;
+    variant.material = material;
+    world.touch();
+    Ok(true)
+}
+
+fn variant_material_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    field: usize,
+    type_index: usize,
+    variant_index: usize,
+) {
+    use crate::editor::inspector::{material_ref_pick_ui, PickChange};
+    let Some(variant) = scatter_host(world, field)
+        .and_then(|host| host.types.get(type_index))
+        .and_then(|ty| ty.variants.get(variant_index))
+    else {
+        return;
+    };
+    let uid = variant.material_asset;
+    let inline = variant.material.is_some();
+    let current = world
+        .material_paths
+        .get(&uid)
+        .map(|path| crate::scene::GesRef {
+            uid,
+            path: path.clone(),
+        });
+    // Keep the caption short in the narrow dock, with full path on hover.
+    let change = ui
+        .horizontal_wrapped(|ui| {
+            ui.label("Материал варианта:");
+            let (change, _) = material_ref_pick_ui(
+                ui,
+                egui::Id::new(("scatter_variant_material", field, type_index, variant_index)),
+                &[crate::content_browser::AssetKind::Material],
+                &world.assets,
+                current.as_ref(),
+                |path| crate::sg_blackboard::clip_middle(path, 22),
+            );
+            if (uid != 0 || inline)
+                && ui
+                    .small_button("По мешу")
+                    .on_hover_text("Восстановить исходный материал меша")
+                    .clicked()
+            {
+                PickChange::Clear
+            } else {
+                change
+            }
+        })
+        .inner;
+    if uid != 0 && current.is_none() {
+        ui.colored_label(ui.visuals().error_fg_color, "Материал не найден");
+    } else if uid == 0 {
+        ui.label(
+            egui::RichText::new(if inline {
+                "Материал исходного меша"
+            } else {
+                "Материал поля"
+            })
+            .weak()
+            .small(),
+        );
+    }
+    match change_variant_material(world, field, type_index, variant_index, change) {
+        Ok(true) => session.mark_dirty(),
+        Ok(false) => {}
+        Err(error) => session.add_toast(
+            crate::toast::Kind::Error,
+            format!("Не удалось изменить материал: {error}"),
+        ),
+    }
+}
+
 /// Плитка сетки «Растительность»: виртуальный слой (легаси-поле или слой
 /// scatter-хоста) — имя, меш превью, число точек.
 struct LayerEntry {
@@ -669,6 +788,9 @@ fn panel_contents(
                         remove_vi = Some(vi);
                     }
                 });
+                if let Some(ti) = type_index {
+                    variant_material_ui(ui, world, session, sel, ti, vi);
+                }
             }
             if let (Some(vi), Some(ti)) = (remove_vi, type_index) {
                 if let Some(host) = scatter_host_mut(world, sel) {
@@ -729,32 +851,6 @@ fn panel_contents(
                         .small(),
                 );
             }
-            // Материал назначать нечем: вариант тянет его из источника
-            // меша автоматически (снимок + общий extract-.gmat) —
-            // показываем, что подтянулось (первый вариант).
-            let mat_state = type_index.and_then(|ti| {
-                scatter_host(world, sel).and_then(|h| {
-                    h.types.get(ti).and_then(|t| {
-                        t.variants
-                            .first()
-                            .map(|v| (v.material_asset, v.material.is_some()))
-                    })
-                })
-            });
-            let mat_label = match mat_state {
-                Some((uid, _)) if uid != 0 => world
-                    .material_paths
-                    .get(&uid)
-                    .cloned()
-                    .unwrap_or_else(|| "(ассет материала)".into()),
-                Some((_, true)) => "материал источника меша".to_string(),
-                _ => "материал поля (нет материала меша)".to_string(),
-            };
-            ui.label(
-                egui::RichText::new(format!("Материал: {mat_label}"))
-                    .weak()
-                    .small(),
-            );
             // Удаляем тип только после его последнего слоя.
             if ui
                 .button("－ Удалить слой")
@@ -1387,6 +1483,7 @@ mod tests {
                     "Статичные сетки",
                     "Растительность",
                     "Сетка",
+                    "Материал варианта:",
                     "Плотность, шт/м²",
                     "Размещение",
                     "Маска шума",
@@ -1399,6 +1496,103 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn variant_material_change_preserves_points_and_other_variants() {
+        use crate::editor::inspector::PickChange;
+        let mut h = PanelHarness::new(true, 1.0);
+        add_scene_layer(
+            &mut h.world,
+            &mut h.session,
+            crate::world::default_grass_type(),
+        );
+        let key = h.session.active_scatter_key(&h.world).unwrap();
+        let points = vec![
+            crate::scene::GesGrassPoint {
+                pos: [0., 0., 0.],
+                normal: [0., 1., 0.],
+                scale: 1.,
+                variant: 0,
+            },
+            crate::scene::GesGrassPoint {
+                pos: [1., 0., 0.],
+                normal: [0., 1., 0.],
+                scale: 1.,
+                variant: 1,
+            },
+        ];
+        {
+            let host = scatter_host_mut(&mut h.world, key).unwrap();
+            let second = host.types[0].variants[0].clone();
+            host.types[0].variants.push(second);
+            host.types[0].variant_weights = vec![0.3, 0.7];
+            host.layers[0].points = points.clone();
+        }
+        let temp = std::env::temp_dir().join(format!(
+            "graphon-scatter-material-{}",
+            crate::scene::new_scene_id()
+        ));
+        std::fs::create_dir(&temp).unwrap();
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Temp(temp.clone());
+        let file = temp.join("variant.gmat");
+        let mut mat = crate::graphon_material::GraphonMaterial::new("scatter test");
+        mat.albedo = [0.2, 0.4, 0.6];
+        std::fs::write(&file, mat.to_gmat_string().unwrap()).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        assert!(
+            change_variant_material(&mut h.world, key, 0, 1, PickChange::Assign(path.clone()))
+                .unwrap()
+        );
+        let host = scatter_host(&h.world, key).unwrap();
+        let uid = host.types[0].variants[1].material_asset;
+        assert_ne!(uid, 0);
+        assert_eq!(host.types[0].variants[0].material_asset, 0);
+        assert_eq!(host.layers[0].points, points);
+        assert_eq!(host.types[0].variant_weights, vec![0.3, 0.7]);
+        let snapshot = h.world.extract(1.0, 55.0, 0.1, 200.0);
+        assert!(snapshot
+            .instances
+            .iter()
+            .any(|i| i.material.material_asset == uid
+                && i.material.albedo == glam::Vec3::new(0.2, 0.4, 0.6)));
+        let fields = crate::scene::SceneData::authored_scatter_fields(&h.world);
+        let authored = fields[0].owner.scatter.as_ref().unwrap();
+        assert_eq!(authored.layers[0].points, points);
+        assert_eq!(
+            authored.types[0].variants[1]
+                .material
+                .as_ref()
+                .unwrap()
+                .material
+                .as_deref(),
+            h.world.material_paths.get(&uid).map(String::as_str)
+        );
+        assert!(
+            !change_variant_material(&mut h.world, key, 0, 1, PickChange::Assign(path)).unwrap()
+        );
+        assert!(change_variant_material(
+            &mut h.world,
+            key,
+            0,
+            1,
+            PickChange::Assign(temp.join("missing.gmat").to_string_lossy().into_owned())
+        )
+        .is_err());
+        assert_eq!(
+            scatter_host(&h.world, key).unwrap().types[0].variants[1].material_asset,
+            uid
+        );
+        assert!(change_variant_material(&mut h.world, key, 0, 1, PickChange::Clear).unwrap());
+        let host = scatter_host(&h.world, key).unwrap();
+        assert_eq!(host.types[0].variants[1].material_asset, 0);
+        assert_eq!(host.layers[0].points, points);
     }
 
     #[test]

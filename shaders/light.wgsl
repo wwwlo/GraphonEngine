@@ -33,6 +33,8 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
     let g1 = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0);
     let g2 = textureSampleLevel(g_metal, linear_sampler, in.uv, 0);
 
+    //%FORWARD_PRELIT_SKIP%
+
     let albedo = g0.rgb;
     // AO приходит из SSAO-пасса (фаза 2а); g0.a зарезервирован под запечённый AO.
     let ao = combine_ao(textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r, in.uv);

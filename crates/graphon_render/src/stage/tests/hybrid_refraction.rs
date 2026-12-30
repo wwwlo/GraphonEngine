@@ -24,7 +24,7 @@ fn crossing_slabs_choose_nearest_surface_on_both_sides() {
     .unwrap();
     let mut r = Renderer::new(&d, TextureFormat::Rgba8UnormSrgb, sz, 1.);
     // K4 fits this budget at 128x80; K8 does not. Exercise both production capacities.
-    r.set_hybrid_refraction_budget(512 * 1024);
+    r.set_hybrid_refraction_budget(352 * 1024);
     let mut s = snap_with(
         std::sync::Arc::new(MeshLibrary::procedural()),
         MeshId::CUBE,

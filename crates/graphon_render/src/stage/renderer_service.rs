@@ -372,6 +372,7 @@ pub struct Renderer {
     /// (submit/present) — иначе UI хватает непроставленный отчёт (призраки
     /// с encode/submit = 0). Превью-рендереры без внешнего владельца: отчёт
     /// просто мертв со следующим кадром.
+    last_draw_capacity_error: Option<String>,
     pub(crate) pending_report: Option<crate::render_graph::FrameReport>,
     /// CPU-подготовка последнего кадра (prep в render()) — в отчёт её
     /// вписывает take_frame_report.
@@ -412,6 +413,12 @@ impl Renderer {
     /// A renderer-local budget; never mutates editor/project preferences.
     pub fn set_hybrid_refraction_budget(&mut self, bytes: u64) {
         self.resources.hybrid.set_budget(bytes);
+    }
+
+    /// Compare compact fragment IDs against full-width storage without changing
+    /// layer count, depth precision, or compositing.
+    pub fn set_hybrid_refraction_compact_ids(&mut self, enabled: bool) {
+        self.resources.hybrid.set_compact_ids(enabled);
     }
 
     /// GPU selection is immediate. The optional counters here are the latest completed readback.
@@ -688,6 +695,7 @@ impl Renderer {
             preview: None,
             sg_preview: None,
             compute_preview: None,
+            last_draw_capacity_error: None,
             pending_report: None,
             last_prep_ms: 0.0,
             last_prep_breakdown: PrepBreakdown::default(),
@@ -1084,7 +1092,7 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(
             self.resources.cull_buffer(),
-            resources::cull_phase_words_base(
+            self.resources.graph_draw_capacity.cull_phase_words_base(
                 self.resources.frame_mesh_count,
                 self.resources.instance_capacity,
             ) * 4,
@@ -2351,7 +2359,7 @@ impl Renderer {
         );
         let prepare_start = Instant::now();
         let post = plan.post_for_composite(snapshot.post, &self.stages, snapshot.debug_view);
-        let view_proj = self.prepare_frame_uniforms(
+        let view_proj = match self.prepare_frame_uniforms(
             device,
             queue,
             &mut uploads,
@@ -2362,7 +2370,59 @@ impl Renderer {
             &csm,
             photo,
             reset_post_history,
-        );
+        ) {
+            Ok(view_proj) => {
+                self.last_draw_capacity_error = None;
+                view_proj
+            }
+            Err(message) => {
+                if self.last_draw_capacity_error.as_ref() != Some(&message) {
+                    log::error!("Frame rejected: {message}");
+                    self.last_draw_capacity_error = Some(message);
+                }
+                // Do not emit a partial scene. Submit any queued resource writes so the
+                // upload belt and asset caches remain coherent; force history reset on retry.
+                let (upload, _) = uploads.finish();
+                if use_upload_belt {
+                    self.upload_belt = upload_belt;
+                }
+                let index = self.frame_index;
+                self.abort_frame();
+                self.frame_index = index;
+                self.graph_eligibility.invalidate();
+                self.graph_sources = Default::default();
+                self.pending_report = None;
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("GPU draw capacity exceeded"),
+                });
+                {
+                    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("GPU draw capacity exceeded"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: target,
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color {
+                                    r: 0.45,
+                                    g: 0.0,
+                                    b: 0.15,
+                                    a: 1.0,
+                                }),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                }
+                let mut frame = FrameCommands::legacy(vec![encoder.finish()]);
+                frame.upload = upload;
+                return frame;
+            }
+        };
 
         let implicit_motion_cut = snapshot.post.motion_blur.active()
             && crate::advanced_post::camera_cut(
@@ -2514,6 +2574,23 @@ impl Renderer {
             self.scatter_metrics = Default::default();
         }
 
+        // Use the actually submitted prefix, including explicit stage skips; never sample stale diffusion.
+        self.resources.frame_forward_sss_valid = snapshot.has_forward
+            && self.resources.sg_free_light.is_none()
+            && self.resources.sss_diffusion.forward_needed()
+            && crate::resources::SssDiffusion::produced_before_forward(
+                plan.ranges
+                    .iter()
+                    .flat_map(|r| r.clone())
+                    .filter(|&i| plan.skips[i].is_none())
+                    .map(|i| self.stages[i].name),
+            );
+        self.resources.frame_forward_fill_reuse =
+            crate::passes::forward_lit::can_reuse_prelit_fill(&self.resources, snapshot)
+                && crate::passes::forward_lit::prelit_chain_is_intact(
+                    plan.ranges.iter().flat_map(|r| r.clone())
+                        .filter(|&i| plan.skips[i].is_none()).map(|i| self.stages[i].name),
+                );
         self.resources.frame_forward_depth_matched = self.resources.forward_exact_depth_enabled
             && snapshot.has_forward
             && snapshot.debug_view.scene_view() == crate::DebugView::Final

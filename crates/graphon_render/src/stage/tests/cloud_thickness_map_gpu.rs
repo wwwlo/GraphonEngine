@@ -347,3 +347,78 @@ fn cloud_thickness_map_gpu() {
         assert!(empty.sky == clear.sky, "clear sky disagrees: {mode:?}");
     }
 }
+
+/// A weighted SSS backlight must receive the same solar visibility as a regular surface.
+/// Sample the actual projected cloud map and the deferred light buffer before post effects.
+#[test]
+#[ignore = "requires hardware Vulkan"]
+fn weighted_sss_backlight_receives_cloud_shadows_gpu() {
+    let mut h = Harness::new();
+    let mut s = snap_with(
+        MeshLibrary::procedural().into(),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
+    let c = &mut s.camera;
+    c.position = Vec3::new(0., 0., 3.);
+    c.view = Mat4::look_at_rh(c.position, Vec3::ZERO, Vec3::Y);
+    c.inv_view = c.view.inverse();
+    c.proj = Mat4::perspective_rh(50_f32.to_radians(), 1.5, c.near, c.far);
+    c.view_proj = c.proj * c.view;
+    c.inv_view_proj = c.view_proj.inverse();
+    s.instances[0].object_id = 1;
+    s.instances[0].material.transmission = 1.;
+    s.instances[0].material.sss_gain = 1.;
+    s.shadows_enabled = false; // Isolate cloud attenuation from CSM and contact shadows.
+    s.env_spec_enabled = false;
+    s.ssr_enabled = false;
+    s.gi_enabled = false;
+    s.indirect_enabled = false;
+    s.taa_enabled = false;
+    s.sun = Some(DirectionalSnapshot {
+        dir_to_light: Vec3::new(0., 0.65, -0.75).normalize(),
+        color: Vec3::ONE,
+        intensity: 1.,
+        sun_size: 0.01,
+    });
+    let mut air = AtmosphereSnapshot::default();
+    air.clouds.mode = CloudMode::Volumetric;
+    air.clouds.profile = CloudProfile::Reference;
+    air.clouds.coverage = 1.;
+    air.clouds.density = 1.;
+    air.clouds.wind_mps = [0.; 2];
+    s.sky_source = SkySource::Atmosphere(air);
+    let mut capture = |mask: u8| {
+        s.cloud_thickness_map = map(u64::from(mask) + 1, [mask; 4]);
+        let cmds = h.record(&s);
+        h.q.submit(cmds);
+        let hdr = super::center_hdr(&h, "light buffer");
+        let report = h.r.take_frame_report().unwrap();
+        assert!(report
+            .stages
+            .iter()
+            .flat_map(|stage| &stage.sub_passes)
+            .any(|p| p == "sss light split"));
+        let t = h.r.resources.cloud_shadow_view.texture();
+        // Receiver and camera are within 3 m of the snapped map centre: the four centre
+        // samples bound its bilinear transmittance (map texel width is > 20 m).
+        let mut bounds = [1_f32, 0_f32];
+        for y in [t.height() / 2 - 1, t.height() / 2] {
+            for x in [t.width() / 2 - 1, t.width() / 2] {
+                let b = super::texel(&h, t, 0, Origin3d { x, y, z: 0 });
+                let value = decode_half(u16::from_le_bytes([b[0], b[1]]));
+                bounds = [bounds[0].min(value), bounds[1].max(value)];
+            }
+        }
+        (hdr, bounds)
+    };
+    let (clear, clear_t) = capture(0);
+    let (cloud, cloud_t) = capture(255);
+    println!("weighted SSS backlight (red HDR) clear={clear} cloud={cloud} clear T={clear_t:?} cloud T={cloud_t:?}");
+    assert!(clear > 0.1 && clear_t == [1., 1.] && cloud_t[1] < 0.85);
+    let ratio = cloud / clear;
+    assert!(
+        (cloud_t[0] - 0.01..=cloud_t[1] + 0.01).contains(&ratio),
+        "weighted SSS did not follow cloud attenuation: ratio={ratio}, T={cloud_t:?}"
+    );
+}

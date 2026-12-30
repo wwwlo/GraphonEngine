@@ -61,6 +61,7 @@ fn ssr_luma(c: vec3f) -> f32 {
 @group(1) @binding(7) var g_albedo_ao: texture_2d<f32>;
 @group(1) @binding(8) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(9) var g_mask: texture_2d<u32>;
+@group(1) @binding(10) var g_metal: texture_2d<f32>;
 
 struct SpatialDelta {
     value: vec3f,  // отфильтрованная дельта текущего кадра
@@ -116,7 +117,7 @@ fn filter_spatial_delta(
             g1 = textureLoad(g_normal_rough, q, 0);
             id = (textureLoad(g_mask, q, 0).x >> 1u) & 0x00ffffffu;
         }
-        if (d >= 1.0 || id != id_c) {
+        if (d >= 1.0 || id != id_c || !ssr_receiver_enabled(textureLoad(g_metal, q, 0))) {
             continue;
         }
         let z = linear_depth(d);
@@ -219,6 +220,11 @@ fn fs_ssr_accumulate(in: VsOut) -> AccOut {
         return AccOut(vec4f(raw_delta, 1.0), vec4f(cur.rgb, 1.0));
     }
 
+    if (!ssr_receiver_enabled(textureLoad(g_metal, pix, 0))) {
+        // Keep this frame's IBL/probe result but never reintroduce old SSR history.
+        return AccOut(vec4f(raw_delta, 0.0), vec4f(cur.rgb, 1.0));
+    }
+
     let single_frame = acc_params.w > 0.5;
     var spatial = SpatialDelta(raw_delta, raw_delta, vec3f(0.0), false);
     if (SSR_SPATIAL && any(raw_delta != vec3f(0.0))) {
@@ -247,7 +253,7 @@ fn fs_ssr_accumulate(in: VsOut) -> AccOut {
         && prev_uv.x >= 0.0 && prev_uv.x <= 1.0 && prev_uv.y >= 0.0 && prev_uv.y <= 1.0) {
         let hist = textureSampleLevel(history, acc_sampler, prev_uv, 0);
         // NaN-guard проверяет и RGB, и счётчик в alpha.
-        if (all(cur_delta == cur_delta) && all(hist == hist)) {
+        if (all(cur_delta == cur_delta) && all(hist == hist) && hist.a >= 1.0) {
             var accepted = hist.rgb;
             if (SSR_SPATIAL && spatial.filtered) {
                 // Variance-clamp по тем же тапам: старая история не тащит

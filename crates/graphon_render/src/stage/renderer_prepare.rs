@@ -230,7 +230,42 @@ impl Renderer {
         csm: &[crate::csm::Cascade],
         photo: bool,
         reset_post_history: bool,
-    ) -> Mat4 {
+    ) -> Result<Mat4, String> {
+        // Preflight the same reservations used by both mesh and instance growth
+        // before any oversized GPU buffers or shadow lists can be created.
+        let resident_count = crate::procedural_scatter::total_instance_slots(snapshot);
+        let count = resident_count as u64;
+        if count > self.resources.instance_capacity
+            || snapshot.meshes.len() as u64 > self.resources.cull_capacity
+        {
+            let limits = device.limits();
+            let max_objects = limits
+                .max_buffer_size
+                .min(u64::from(limits.max_storage_buffer_binding_size))
+                / resources::INSTANCE_RECORD_SIZE;
+            if count > max_objects {
+                return Err(format!(
+                    "GPU Object arena needs {count} records; device supports {max_objects}"
+                ));
+            }
+            let inst = self
+                .resources
+                .instance_capacity
+                .max(count.next_power_of_two().min(max_objects));
+            let mesh = self
+                .resources
+                .cull_capacity
+                .max((snapshot.meshes.len() as u64).next_multiple_of(8));
+            let preflight = self
+                .resources
+                .graph_draw_capacity
+                .reserve(0, 0, mesh, inst, &limits)?;
+            if self.resources.set_graph_draw_capacity(device, preflight) {
+                self.graph_sources = Default::default();
+                self.graph_pages = Default::default();
+                self.graph_eligibility.invalidate();
+            }
+        }
         self.last_prep_breakdown = Default::default();
         if self.scatter_gpu.is_none()
             && crate::procedural_scatter::attached_scene(snapshot)
@@ -470,13 +505,14 @@ impl Renderer {
             aspect,
             view_proj,
             internal_size.1,
+            resident_count,
         );
         self.prepare_transport_links(uploads, snapshot, internal_size);
         let scene_prepare_ms = scene_prepare_start.elapsed().as_secs_f32() * 1000.0;
         self.last_prep_breakdown.scene_dynamic_ms =
             (scene_prepare_ms - self.last_prep_breakdown.scene_assets_ms).max(0.0);
         let cull_data_start = Instant::now();
-        self.write_cull_and_graph_data(device, queue, uploads, snapshot, csm);
+        self.write_cull_and_graph_data(device, queue, uploads, snapshot, csm)?;
         // Mesh and Object capacities (and the sided-routing budget) may have
         // changed this frame. Upload the mini-CSM lists only after that state
         // is final, so encoding and upload resolve identical span offsets.
@@ -543,7 +579,7 @@ impl Renderer {
             }
         }
 
-        view_proj
+        Ok(view_proj)
     }
 
     /// Publish this frame's link validity after current scene assets and RT geometry are prepared.
@@ -1586,6 +1622,7 @@ impl Renderer {
         _aspect: f32,
         view_proj: Mat4,
         screen_height: u32,
+        resident_count: usize,
     ) {
         let foliage_tables = if !RuntimeKey::FoliageGpuStorage.enabled() {
             None
@@ -1599,7 +1636,21 @@ impl Renderer {
                     uploads.write_buffer(buffer, offset, bytes)
                 });
         let was_disabled = self.sided_budget.disabled;
-        self.sided_budget.update(snapshot);
+        // A 2049th transparent draw is not a reason to disable one-sided
+        // materials. Keep the existing conservative routing fallback only
+        // when even an otherwise empty device arena cannot hold the bound.
+        let storage_limit = u64::from(device.limits().max_storage_buffer_binding_size)
+            .min(device.limits().max_buffer_size)
+            .min(u64::from(u32::MAX));
+        self.sided_budget.update(
+            snapshot,
+            (
+                (storage_limit
+                    / (3 * resources::GRAPH_SLOT_BYTES + 2 * resources::CULL_ARGS_STRIDE * 4))
+                    as usize,
+                (storage_limit / resources::GRAPH_SLOT_BYTES) as usize,
+            ),
+        );
         if was_disabled != self.sided_budget.disabled {
             self.cached_instance_fast_safe = false;
             self.shadow_caster_counts = Default::default();
@@ -1615,7 +1666,6 @@ impl Renderer {
         let instance_count = snapshot.instances.len();
         // CPU extraction and its persistent record mirror cover only authored
         // objects. GPU procedural candidates occupy disjoint Object tail slots.
-        let resident_count = crate::procedural_scatter::total_instance_slots(snapshot);
         if self
             .resources
             .ensure_instance_capacity(device, resident_count as u64)

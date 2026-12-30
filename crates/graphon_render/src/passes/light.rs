@@ -31,7 +31,7 @@ pub fn run(ctx: &mut FrameContext) {
         );
         return;
     }
-    if ctx.resources.sss_diffusion.needed(ctx.snapshot) {
+    if ctx.resources.sss_diffusion.needed() {
         crate::resources::SssDiffusion::run(ctx, parity);
         return;
     }
@@ -40,7 +40,11 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.encoder,
         ctx.resources,
         "deferred light",
-        &ctx.resources.light_pipeline,
+        if ctx.resources.frame_forward_fill_reuse {
+            ctx.resources.prelit_light_pipeline.get()
+        } else {
+            &ctx.resources.light_pipeline
+        },
         ctx.resources.light_group(parity),
         &ctx.resources.rt.light_buffer,
         wgpu::LoadOp::Load,

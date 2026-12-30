@@ -1232,9 +1232,9 @@ fn build_topology() -> Topology {
     w(&mut topo, "fade_depth_copy", "depth_fade");
     r(&mut topo, "gbuffer", "depth_fade", EdgeKind::SameFrame);
     r(&mut topo, "gbuffer", "depth", EdgeKind::SameFrame);
-    // Декали: alpha-blend поверх (Load) + depth-тест.
+    // Before transparency the OIT accumulator stores current decal coefficients.
     for res in [
-        "light_buffer",
+        "oit_accum",
         "gbuffer0",
         "gbuffer1",
         "gbuffer2",
@@ -1493,7 +1493,7 @@ fn build_topology() -> Topology {
         "light_buffer",
         EdgeKind::SameFrame,
     );
-    for res in ["gbuffer0", "gbuffer1", "mask", "depth", "velocity"] {
+    for res in ["gbuffer0", "gbuffer1", "gbuffer2", "mask", "depth", "velocity"] {
         r(&mut topo, "ssr_accumulate", res, EdgeKind::SameFrame);
     }
     r(
@@ -1700,6 +1700,9 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     for pass in ["forward_opaque_base", "forward_opaque_resolve"] {
+        for resource in ["gbuffer0", "gbuffer1", "gbuffer2", "mask"] {
+            r(&mut topo, pass, resource, EdgeKind::SameFrame);
+        }
         r(&mut topo, pass, "env_spec", EdgeKind::SameFrame);
         for res in [
             "shadow_hist",
@@ -1711,6 +1714,12 @@ fn build_topology() -> Topology {
             r(&mut topo, pass, res, EdgeKind::SameFrame);
         }
     }
+    r(
+        &mut topo,
+        "forward_opaque_resolve",
+        "oit_accum",
+        EdgeKind::SameFrame,
+    );
     for res in ["contact_sun", "contact_local"] {
         r(&mut topo, "forward_opaque_base", res, EdgeKind::SameFrame);
     }

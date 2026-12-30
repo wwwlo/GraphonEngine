@@ -182,7 +182,8 @@ pub fn run(ctx: &mut FrameContext) {
         label: Some("decals"),
         color_attachments: &[
             Some(wgpu::RenderPassColorAttachment {
-                view: &rt.light_buffer,
+                // Both transparent branches clear this attachment after opaque resolve.
+                view: &rt.oit_accum,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Load,

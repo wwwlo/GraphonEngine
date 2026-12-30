@@ -1,14 +1,42 @@
 //! Selection and lifetime of the main camera's GPU per-pixel transparency state.
-use super::hybrid_kbuffer::{HybridDraw, HybridKBuffer, DEFAULT_BUDGET, K, MAX_K};
+use super::hybrid_kbuffer::{HybridDraw, HybridKBuffer, IdWidth, DEFAULT_BUDGET, K, MAX_K};
 use super::{FrameResources, GraphDraw};
 use crate::snapshot::TransparencyMode;
 use std::collections::BTreeMap;
 use wgpu::*;
 
-type AllocationKey = ((u32, u32), usize, u64);
+type AllocationKey = ((u32, u32), usize, u64, IdWidth);
 /// Authored priority/object/mesh/section; the generated draw supplies its baked LOD.
 pub(crate) type DrawKey = (i16, u64, u32, u32);
 pub(crate) type DrawKeys = BTreeMap<u32, DrawKey>;
+
+// A moving draw can straddle the 8/16/32-bit cutoffs each frame. Promote
+// immediately for correctness; reclaim a wider large allocation only after a
+// sustained smaller range. A resize/budget change needs a new buffer anyway.
+const WIDTH_RECLAIM_FRAMES: u32 = 120;
+
+#[derive(Default)]
+struct IdWidthHysteresis {
+    pending: Option<(IdWidth, u32)>,
+}
+impl IdWidthHysteresis {
+    fn choose(&mut self, reusable: Option<IdWidth>, required: IdWidth) -> IdWidth {
+        let Some(current) = reusable.filter(|w| w.bits() > required.bits()) else {
+            self.pending = None;
+            return required;
+        };
+        let frames = self
+            .pending
+            .filter(|&(w, _)| w == required)
+            .map_or(1, |(_, n)| n + 1);
+        if frames >= WIDTH_RECLAIM_FRAMES {
+            self.pending = None;
+            return required;
+        }
+        self.pending = Some((required, frames));
+        current
+    }
+}
 
 pub(crate) struct HybridFrame {
     pub buffer: Option<HybridKBuffer>,
@@ -21,6 +49,8 @@ pub(crate) struct HybridFrame {
     pub reason: Option<String>,
     capacity_reason: Option<String>,
     budget: u64,
+    compact_ids: bool,
+    width_hysteresis: IdWidthHysteresis,
     failed: Option<AllocationKey>,
 }
 
@@ -37,12 +67,23 @@ impl Default for HybridFrame {
             reason: None,
             capacity_reason: None,
             budget: DEFAULT_BUDGET,
+            compact_ids: true,
+            width_hysteresis: IdWidthHysteresis::default(),
             failed: None,
         }
     }
 }
 
 impl HybridFrame {
+    pub(crate) fn set_compact_ids(&mut self, enabled: bool) {
+        if enabled != self.compact_ids {
+            self.buffer = None;
+            self.failed = None;
+            self.active = false;
+            self.direct_geometry = false;
+            self.compact_ids = enabled;
+        }
+    }
     pub(crate) fn set_budget(&mut self, bytes: u64) {
         if self.budget != bytes {
             self.buffer = None;
@@ -58,6 +99,7 @@ impl HybridFrame {
         self.active = false;
         self.direct_geometry = false;
         self.failed = None;
+        self.width_hysteresis.pending = None;
         self.reason = reason.map(str::to_owned);
         self.capacity_reason = None;
         self.geometry_guard = None;
@@ -66,7 +108,10 @@ impl HybridFrame {
 
 /// Assign non-overlapping primitive ranges independently of camera depth and
 /// submission order. Only exactly coplanar samples use this authored/stable tie key.
-fn primitive_bases(draws: &[GraphDraw], keys: &DrawKeys) -> Result<Vec<u32>, &'static str> {
+fn primitive_bases(
+    draws: &[GraphDraw],
+    keys: &DrawKeys,
+) -> Result<(Vec<u32>, IdWidth), &'static str> {
     let mut sorted = Vec::with_capacity(draws.len());
     for (index, d) in draws.iter().enumerate() {
         // primitive_index repeats per instance. Today transparent membership isolates each
@@ -92,7 +137,7 @@ fn primitive_bases(draws: &[GraphDraw], keys: &DrawKeys) -> Result<Vec<u32>, &'s
             .checked_add(draws[i].index_count.div_ceil(3))
             .ok_or("primitive identity range overflow")?;
     }
-    Ok(bases)
+    Ok((bases, IdWidth::for_max(base.saturating_sub(1))))
 }
 
 impl FrameResources {
@@ -206,7 +251,7 @@ impl FrameResources {
                 .skip(Some("material has no compatible capture/replay pipeline"));
             return;
         }
-        let bases = match primitive_bases(&self.glass_graph_draws, keys) {
+        let (bases, smallest) = match primitive_bases(&self.glass_graph_draws, keys) {
             Ok(bases) => bases,
             Err(why) => {
                 self.rt.hybrid_snapshot = None;
@@ -216,7 +261,19 @@ impl FrameResources {
         };
         let size = self.rt.size;
         let capacity = bases.len().max(1).next_power_of_two();
-        let key = (size, capacity, self.hybrid.budget);
+        let required = if self.hybrid.compact_ids {
+            smallest
+        } else {
+            IdWidth::Word
+        };
+        let reusable = self
+            .hybrid
+            .buffer
+            .as_ref()
+            .filter(|b| b.size == size && b.draw_capacity >= capacity)
+            .map(|b| b.ids);
+        let ids = self.hybrid.width_hysteresis.choose(reusable, required);
+        let key = (size, capacity, self.hybrid.budget, ids);
         if self.hybrid.failed == Some(key) {
             return;
         }
@@ -224,7 +281,7 @@ impl FrameResources {
             .hybrid
             .buffer
             .as_ref()
-            .is_none_or(|b| b.size != size || b.draw_capacity < capacity)
+            .is_none_or(|b| b.size != size || b.draw_capacity < capacity || b.ids != ids)
         {
             // Release old storage before requesting memory for a different viewport.
             self.hybrid.buffer = None;
@@ -232,7 +289,7 @@ impl FrameResources {
             // No simultaneous K4 + K8 allocation from this attempt: each construction
             // checks byte/binding limits and native allocation scopes before publishing.
             let allocate = |layers| {
-                HybridKBuffer::new_with_k(device, size, capacity, self.hybrid.budget, layers)
+                HybridKBuffer::with_ids(device, size, capacity, self.hybrid.budget, layers, ids)
             };
             let chosen = match allocate(MAX_K) {
                 Ok(buffer) => {
@@ -365,11 +422,12 @@ impl FrameResources {
             "indexed_indirect"
         };
         format!(
-            "requested={} effective={} K={} allocated_bytes={} rank_geometry={} overflow_geometry={} draws={} indices={} {} {} {}",
+            "requested={} effective={} K={} allocated_bytes={} id_bits={} rank_geometry={} overflow_geometry={} draws={} indices={} {} {} {}",
             mode.label(),
             actual,
             layers,
             bytes,
+            f.buffer.as_ref().map_or(0, |b| b.ids.bits()),
             geometry,
             if f.active {
                 "legacy_indexed_indirect"
@@ -553,9 +611,9 @@ mod primitive_key_tests {
         // GPU LOD culling registers all slots; only the selected LOD has instances.
         let mut draws = [draw(1024, 1, 2), draw(2048, 2, 1), draw(3072, 0, 3)];
         let keys = same_object_and_section(&draws);
-        assert_eq!(primitive_bases(&draws, &keys).unwrap(), [3, 5, 0]);
+        assert_eq!(primitive_bases(&draws, &keys).unwrap().0, [3, 5, 0]);
         draws.reverse();
-        assert_eq!(primitive_bases(&draws, &keys).unwrap(), [0, 5, 3]);
+        assert_eq!(primitive_bases(&draws, &keys).unwrap().0, [0, 5, 3]);
     }
 
     #[test]
@@ -563,6 +621,50 @@ mod primitive_key_tests {
         let mut d = draw(1024, 0, 1);
         d.count = 2;
         assert!(primitive_bases(&[d], &same_object_and_section(&[d])).is_err());
+    }
+
+    #[test]
+    fn fluctuating_primitive_range_does_not_churn_large_gpu_storage() {
+        let mut policy = IdWidthHysteresis::default();
+        for (lo, hi) in [
+            (IdWidth::Byte, IdWidth::Half),
+            (IdWidth::Half, IdWidth::Word),
+        ] {
+            assert_eq!(policy.choose(Some(lo), hi), hi, "promote before gather");
+            for _ in 0..300 {
+                assert_eq!(policy.choose(Some(hi), lo), hi);
+                assert_eq!(policy.choose(Some(hi), hi), hi);
+            }
+            for _ in 1..WIDTH_RECLAIM_FRAMES {
+                assert_eq!(policy.choose(Some(hi), lo), hi);
+            }
+            assert_eq!(
+                policy.choose(Some(hi), lo),
+                lo,
+                "reclaim stable smaller width"
+            );
+            assert_eq!(
+                policy.choose(None, lo),
+                lo,
+                "new extent/budget uses smallest extent immediately"
+            );
+        }
+    }
+
+    #[test]
+    fn primitive_ranges_limit_compact_width_including_inactive_gpu_lods() {
+        for (total, width) in [
+            (256, IdWidth::Byte),
+            (257, IdWidth::Half),
+            (65_536, IdWidth::Half),
+            (65_537, IdWidth::Word),
+        ] {
+            let draws = [draw(0, 0, total - 1), draw(1, 1, 1)];
+            let (bases, chosen) =
+                primitive_bases(&draws, &same_object_and_section(&draws)).unwrap();
+            assert_eq!(bases, [0, total - 1]);
+            assert_eq!(chosen, width);
+        }
     }
 
     #[test]

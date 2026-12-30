@@ -319,6 +319,19 @@ fn screen_probe_node_emits_and_gated() {
     let src2 = fragment_source(GLASS_WGSL, Some(&g2)).unwrap();
     validate_wgsl(&src2).unwrap();
     assert!(src2.contains("reflect(unit_rd, geom_n)"));
+    let mut off = g2.clone();
+    off.render_state.screen_space_reflections = false;
+    let src_off = fragment_source(GLASS_WGSL, Some(&off)).unwrap();
+    validate_wgsl(&src_off).unwrap();
+    assert!(src_off.contains("let sg1_hit = vec2f(-1.0);"));
+    assert!(src_off.contains("let sg1_0 = miss_radiance(reflect(unit_rd, geom_n));"));
+    let exported_off = fragment_source_export(GLASS_WGSL, &off, &super::super::NoFnSource).unwrap();
+    assert!(!crate::shader_graph_import::wgsl_to_graph(&exported_off).unwrap().render_state.screen_space_reflections);
+    let mut refract_off = g.clone();
+    refract_off.render_state.screen_space_reflections = false;
+    let refract_src = fragment_source(GLASS_WGSL, Some(&refract_off)).unwrap();
+    validate_wgsl(&refract_src).unwrap();
+    assert!(refract_src.contains("let sg1_hit = screen_probe(p_view, sg1_view_ray);"));
     let mut g3 = glass_graph_for(
         vec![
             n(

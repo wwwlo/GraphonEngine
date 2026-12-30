@@ -24,6 +24,7 @@ pub(crate) struct DirectHybridMaterial {
 }
 
 const DIRECT_MARKER: &str = "// GRAPHON_OPTIONAL_VERTEX_GATE";
+const SLOT_STORAGE: &str = include_str!("../../../../shaders/hybrid_slot_storage.wgsl");
 const FRAGMENT_STAGES: &str = include_str!("../../../../shaders/hybrid_material.wgsl");
 
 const POSITION_MARKER: &str = "//%GLASS_POSITION_INVARIANT%";
@@ -33,7 +34,7 @@ fn module_source(original: &str) -> Option<String> {
     let (a, b) = original.split_once(POSITION_MARKER)?;
     let (baseline, _) = FRAGMENT_STAGES.split_once(DIRECT_MARKER)?;
     (!b.contains(POSITION_MARKER))
-        .then(|| format!("enable primitive_index;\n{a}@invariant{b}\n{baseline}"))
+        .then(|| format!("enable primitive_index;\n{a}@invariant{b}\n{baseline}\n{SLOT_STORAGE}"))
 }
 
 fn direct_source(baseline: &str) -> String {

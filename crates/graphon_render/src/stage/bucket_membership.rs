@@ -1011,6 +1011,7 @@ mod tests {
 // Cull arena source slots are resident until they are overwritten or the
 // buffer is recreated. Inactive tails are never read by the indirect draws.
 const WORDS_PER_SLOT: usize = crate::resources::GRAPH_SLOT_ENTRIES as usize;
+#[cfg(test)]
 const DRAW_SLOTS: usize = crate::resources::MAX_GRAPH_DRAWS
     + crate::resources::MAX_SHADOW_GRAPH_DRAWS
     + crate::resources::MAX_MATERIAL_PASS_DRAWS;
@@ -1033,14 +1034,18 @@ pub(super) struct ResidentBucketSources {
 }
 
 impl ResidentBucketSources {
+    #[cfg(test)]
     pub(super) fn begin(&mut self, layout: (u64, u64)) {
+        self.begin_sized(layout, DRAW_SLOTS);
+    }
+    pub(super) fn begin_sized(&mut self, layout: (u64, u64), slots: usize) {
         self.dirty.clear();
         self.compared_words = 0;
-        if self.layout != Some(layout) {
-            self.known_prefix.resize(DRAW_SLOTS, 0);
+        if self.layout != Some(layout) || self.known_prefix.len() != slots {
+            self.known_prefix.resize(slots, 0);
             self.known_prefix.fill(0);
             self.shared_chunks.clear();
-            self.shared_chunks.resize_with(DRAW_SLOTS, || None);
+            self.shared_chunks.resize_with(slots, || None);
             self.layout = Some(layout);
         }
     }
@@ -1083,7 +1088,8 @@ impl ResidentBucketSources {
                 return;
             }
         }
-        self.words.resize(DRAW_SLOTS * WORDS_PER_SLOT, 0);
+        self.words
+            .resize(self.known_prefix.len() * WORDS_PER_SLOT, 0);
         self.words[start..end].copy_from_slice(source);
         self.known_prefix[slot] = known.max(source.len()) as u16;
         if let Some(last) = self.dirty.last_mut() {
@@ -1107,7 +1113,8 @@ impl ResidentBucketSources {
     }
 
     pub(super) fn force_full_upload(&mut self) {
-        self.words.resize(DRAW_SLOTS * WORDS_PER_SLOT, 0);
+        self.words
+            .resize(self.known_prefix.len() * WORDS_PER_SLOT, 0);
         self.dirty.clear();
         self.dirty.push(0..self.words.len());
     }

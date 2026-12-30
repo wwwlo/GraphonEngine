@@ -3,8 +3,61 @@
 //! без изменения логики).
 use super::*;
 
+const LIGHT_WGSL: &str = include_str!("../../../../../shaders/light.wgsl");
+
+fn prelit_source() -> String {
+    const MARKER: &str = "//%FORWARD_PRELIT_SKIP%";
+    // Only the optional stage may skip authored shading. The single-entry
+    // public stock WGSL is also the source of the Free Light graph importer.
+    assert_eq!(LIGHT_WGSL.matches(MARKER).count(), 1);
+    LIGHT_WGSL.replace(MARKER, "if g2.b * 2.0 >= 0.25 { return vec4f(0.0); }")
+}
+
+/// Reuse the stock layout; build the specialized module and PSO only on its
+/// first certified frame. Disabled configurations compile only the ordinary
+/// shader, whose public single entry point remains importable as Free Light.
+pub(crate) struct PrelitLightPipeline {
+    device: Device,
+    layout: wgpu::PipelineLayout,
+    optional: std::sync::OnceLock<RenderPipeline>,
+}
+
+impl PrelitLightPipeline {
+    pub(crate) fn get(&self) -> &RenderPipeline {
+        self.optional.get_or_init(|| {
+            let specialized = shader(&self.device, "deferred light prelit Fill", &prelit_source());
+            self.build(&specialized, "deferred light prelit Fill")
+        })
+    }
+
+    fn build(&self, module: &wgpu::ShaderModule, label: &'static str) -> RenderPipeline {
+        self.device
+            .create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&self.layout),
+                vertex: fullscreen_vertex_state(module),
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some("fs_deferred_light"),
+                    targets: &[Some(ColorTargetState {
+                        format: gbuffer_spec::light_buffer_format(),
+                        blend: Some(FrameResources::light_blend()),
+                        write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+}
+
 pub(crate) struct LightPipelines {
     pub(crate) light_pipeline: RenderPipeline,
+    pub(crate) prelit_light_pipeline: PrelitLightPipeline,
     pub(crate) sky_pipeline: RenderPipeline,
     pub(crate) probe_sky_pipeline: RenderPipeline,
     /// Бейк спекулярного IBL (план отражений, Этап 1): префильтр кубмапы
@@ -68,29 +121,12 @@ impl LightPipelines {
         // Свет копится аддитивно в LightBuffer, где уже лежит emissive (Flax).
         let additive = FrameResources::light_blend();
 
-        let light_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("deferred light"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_light)],
-            )),
-            vertex: fullscreen_vertex_state(&light_shader),
-            fragment: Some(FragmentState {
-                module: &light_shader,
-                entry_point: Some("fs_deferred_light"),
-                targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::light_buffer_format(),
-                    blend: Some(additive),
-                    write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let prelit_light_pipeline = PrelitLightPipeline {
+            device: device.clone(),
+            layout: pipeline_layout(device, &[Some(&bgl_frame), Some(&bgl_light)]),
+            optional: Default::default(),
+        };
+        let light_pipeline = prelit_light_pipeline.build(&light_shader, "deferred light");
 
         let make_sky = |probe: bool| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -444,6 +480,7 @@ impl LightPipelines {
 
         Self {
             light_pipeline,
+            prelit_light_pipeline,
             sky_pipeline,
             probe_sky_pipeline,
             env_spec_pipeline,

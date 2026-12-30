@@ -74,9 +74,21 @@ fn fs_sss_horizontal(in: VsOut) -> @location(0) vec4f {
     return sss_filter(vec2i(in.pos.xy), vec2i(1, 0));
 }
 
-@fragment
-fn fs_sss_vertical_composite(in: VsOut) -> @location(0) vec4f {
+struct SssComposite {
+    @location(0) additive: vec4f,
+    @location(1) forward_filtered: vec4f,
+}
+fn sss_vertical(in: VsOut) -> SssComposite {
     let scattered = sss_filter(vec2i(in.pos.xy), vec2i(0, 1));
     let profile = unpack_sss_profile(textureLoad(sss_profile, vec2i(in.pos.xy), 0), scattered.a);
-    return vec4f(scattered.rgb * scattered.a * profile.color, 0.0);
+    let weighted = scattered.rgb * scattered.a * profile.color;
+    return SssComposite(vec4f(weighted, 0.0), vec4f(weighted, scattered.a));
+}
+
+// Most frames only need an additive color, not a retained second render target.
+@fragment fn fs_sss_vertical_composite(in: VsOut) -> @location(0) vec4f {
+    return sss_vertical(in).additive;
+}
+@fragment fn fs_sss_vertical_retain(in: VsOut) -> SssComposite {
+    return sss_vertical(in);
 }

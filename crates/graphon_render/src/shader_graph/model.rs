@@ -3179,6 +3179,9 @@ pub struct SgRenderState {
     /// Запись глубины (gbuffer; для glass не применяется — см. выше).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub zwrite: bool,
+    /// Allow screen-space reflection rays for this shader. Legacy graphs receive SSR.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub screen_space_reflections: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub glass_zwrite: bool,
     #[serde(default, skip_serializing_if = "SgGlassDepthCompare::is_default")]
@@ -3197,6 +3200,7 @@ impl Default for SgRenderState {
         SgRenderState {
             cull: SgCull::Off,
             zwrite: true,
+            screen_space_reflections: true,
             glass_zwrite: false,
             glass_depth_compare: SgGlassDepthCompare::Less,
             blend: SgBlend::Replace,

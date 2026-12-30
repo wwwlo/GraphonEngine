@@ -130,6 +130,12 @@ fn fs_ssr(in: VsOut) -> SsOut {
         return out; // небо/выключен: passthrough
     }
 
+    if (!ssr_receiver_enabled(textureLoad(g_metal, pix, 0))) {
+        // A disabled receiver still needs the non-screen IBL/probe contribution.
+        out.color = vec4f(color, 1.0);
+        out.miss = 1.0;
+        return out;
+    }
     let g0 = textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0);
     let g1 = textureSampleLevel(g_normal_rough, linear_sampler, in.uv, 0);
     let rough = g1_rough(g0, g1);

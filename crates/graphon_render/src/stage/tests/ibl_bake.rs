@@ -644,6 +644,38 @@ fn metallic_roughness_white_environment_gpu() {
         (geometry_with_probes - geometry).abs() < 0.003,
         "local probes must not add to a geometric BVH hit"
     );
+    // Per-shader SSR opt-out must affect the real receiver, not the reflected object.
+    // Use the same UID and new identity generation to exercise hot reload.
+    let source = "version: 3\nkind: surface\nname: SSR receiver\nnodes:\n- {id: 1, pos: [0,0], kind: surface-output}\nedges: []\n";
+    for forward in [false, true] {
+        s.instances[0].material.shader = 9881;
+        s.instances[0].material.forward = forward;
+        s.has_forward = forward;
+        s.reflection_probes_enabled = false;
+        let mut sg = super::transparency_debug::graph(9881, source);
+        sg.identity_hash += 10 + u64::from(forward) * 3;
+        s.surface_graphs = vec![sg.clone()];
+        s.scene_asset_shader_revision += 1;
+        let enabled = draw(&mut h, &mut s, "reflect");
+        assert_eq!(center_bytes(&h, "gbuffer2")[1], 10);
+        sg.graph.render_state.screen_space_reflections = false;
+        sg.identity_hash += 1;
+        s.surface_graphs = vec![sg];
+        s.scene_asset_shader_revision += 1;
+        let disabled = draw(&mut h, &mut s, "reflect");
+        assert_eq!(center_bytes(&h, "gbuffer2")[1], 255);
+        println!("per-shader SSR forward={forward}: on={enabled} off={disabled} environment={exact}");
+        assert!((enabled - disabled).abs() > 0.025, "toggle did not remove geometric reflection");
+        assert!((disabled - exact).abs() < 0.006, "IBL was lost or doubled");
+        s.reflection_probes_enabled = true;
+        let probe = draw(&mut h, &mut s, "reflect");
+        assert!((disabled - probe).abs() < 0.006, "white probe lost on disabled receiver");
+    }
+    s.instances[0].material.shader = 0;
+    s.instances[0].material.forward = false;
+    s.surface_graphs.clear();
+    s.scene_asset_shader_revision += 1;
+    s.has_forward = false;
     s.instances = vec![s.instances[0].clone()].into();
     s.reflection_probes_enabled = false;
     s.ssr_roughness_threshold = 0.01;
@@ -1298,6 +1330,9 @@ fn cloud_shadow_transport() {
         .iter()
         .all(|v| (1. - v).abs() <= 1. / 2048.));
 }
+
+#[path = "forward_p0_gpu.rs"]
+mod forward_p0_gpu;
 
 #[path = "cloud_thickness_map_gpu.rs"]
 mod cloud_thickness_map_gpu;

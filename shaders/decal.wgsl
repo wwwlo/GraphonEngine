@@ -98,7 +98,7 @@ fn evaluate_decal_graph(id: u32, in: DecalIn, in_x: DecalIn, in_y: DecalIn, sg_p
 }
 
 struct GBufferOut {
-    @location(0) unused0: vec4f,
+    @location(0) receiver_blend: vec4f,
     @location(1) gbuffer0: vec4f,
     @location(2) gbuffer1: vec4f,
     @location(3) gbuffer2: vec4f,
@@ -144,6 +144,7 @@ struct SurfaceAccum {
     applied: bool,
     velocity: vec2f,
     receiver_velocity: vec2f,
+    remaining: vec3f, // fractions of the original albedo, roughness and metallic still visible
 }
 
 fn decal_normal(decal: Decal, normal: vec3f, projector: vec3f,
@@ -236,6 +237,7 @@ fn apply_decal(decal: Decal, world: vec3f, deriv: DecalDerivatives,
     }
 
     var acc = input;
+    acc.remaining *= select(vec3f(1.0), vec3f(1.0-opacity), (vec3u(flags) & vec3u(F_ALBEDO, F_ROUGH, F_METAL)) != vec3u(0u));
     if ((flags & F_ALBEDO) != 0u) {
         let stain = select(decal.color_alpha.rgb, tex.rgb * decal.color_alpha.rgb, has_tex);
         acc.albedo = mix(acc.albedo, stain, opacity);
@@ -279,6 +281,7 @@ fn blend_graph_decal(decal: Decal, sample: DecalGraphSample, local: vec3f,
     if (opacity <= 0.0) { return input; }
     var acc = input;
     let flags = decal.layers.w;
+    acc.remaining *= select(vec3f(1.0), vec3f(1.0-opacity), (vec3u(flags) & vec3u(F_ALBEDO, F_ROUGH, F_METAL)) != vec3u(0u));
     if ((flags & F_ALBEDO) != 0u) {
         acc.albedo = mix(acc.albedo, sample.albedo * decal.color_alpha.rgb, opacity);
     }
@@ -325,7 +328,7 @@ fn fs_decal(in: VsOutDecal) -> GBufferOut {
     let rough_src = select(orig1.z, orig0.a, frame.normals.x > 0.5);
     let receiver_velocity = textureLoad(velocity_copy, pix, 0).xy;
     var acc = SurfaceAccum(orig0.rgb, receiver_normal, rough_src, orig2.r, false, false,
-        receiver_velocity, receiver_velocity);
+        receiver_velocity, receiver_velocity, vec3f(1.0));
 
     // Ascending bit indices preserve the snapshot's back-to-front order.
     for (var word = 0u; word < TILE_WORDS; word++) {
@@ -350,6 +353,16 @@ fn fs_decal(in: VsOutDecal) -> GBufferOut {
     }
 
     var out: GBufferOut;
+    // Coverage is multiplicative for ordered source-over decals. Keep the two
+    // original UNORM8 scalar channels exactly, independent of the G1 format.
+    // The alpha payload uses only finite, normal binary16 values (no NaNs,
+    // subnormals, or zero). Two signs carry normal_changed and bit 15.
+    let original_rm = pack4x8unorm(vec4f(rough_src, orig2.r, 0.0, 0.0));
+    let payload = ((original_rm & 0x3fffu) + 0x400u) | ((original_rm & 0x4000u) << 1u);
+    out.receiver_blend = vec4f(
+        select(acc.remaining.x, -1.0-acc.remaining.x, acc.normal_changed),
+        acc.remaining.y, select(acc.remaining.z, -1.0-acc.remaining.z, (original_rm & 0x8000u) != 0u),
+        unpack2x16float(payload).x);
     out.gbuffer0 = vec4f(acc.albedo, select(orig0.a, acc.roughness, frame.normals.x > 0.5));
     out.gbuffer1 = select(vec4f(n_out.xy, acc.roughness, n_out.a), n_out, frame.normals.x > 0.5);
     out.gbuffer2 = vec4f(acc.metallic, orig2.g, orig2.b, orig2.a);

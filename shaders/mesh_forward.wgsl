@@ -17,7 +17,10 @@
 #import "skin_palette.wgsl"
 #import "skin_palette_history.wgsl"
 #import "morph.wgsl"
-#import "contact_lighting.wgsl"
+#import "sss_surface_lighting.wgsl"
+#import "forward_receiver.wgsl"
+
+@group(1) @binding(4) var forward_diffused: texture_2d<f32>;
 
 @group(2) @binding(0) var<storage, read> instances: array<Object>;
 @group(2) @binding(1) var<storage, read> cull: array<u32>;
@@ -180,6 +183,24 @@ fn fs_forward_planar(in: VsOutForward, @builtin(front_facing) ff: bool) -> @loca
     return fs_forward_impl(in, select(ff, !ff, frame.sky.z < 0.0), 1.0);
 }
 
+struct ForwardSssTargets {
+    @location(0) color: vec4f,
+    @location(1) diffuse: vec4f,
+    @location(2) profile: vec4u,
+}
+var<private> late_sss_split: bool;
+var<private> late_sss_source: vec4f;
+var<private> late_sss_profile: vec4u;
+
+@fragment
+fn fs_forward_split(in: VsOutForward, @builtin(front_facing) ff: bool) -> ForwardSssTargets {
+    late_sss_split = true;
+    let object = instances[in.obj];
+    let fade = forward_mesh_fade(fade_depth, object.params6.z, in.pos);
+    let shaded = fs_forward_impl(in, ff, fade);
+    return ForwardSssTargets(shaded, late_sss_source, late_sss_profile);
+}
+
 fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
     let object = instances[in.obj];
     // Двусторонность — как в mesh.wgsl (UE Two Sided Foliage): бэкфейс
@@ -277,25 +298,56 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
     // near-plane (stage/frame_data.rs::oblique_near_plane) — спец-код
     // здесь не нужен.
     let screen_uv = in.pos.xy * frame.viewport.zw;
-    let n = sg_n;
+    let pixel = vec2i(in.pos.xy);
+    let mask = forward_surface_mask(pixel);
+    let object_id = bitcast<u32>(object.params4.w);
+    let receiver = forward_decal_material(pixel, mask, object_id,
+        ForwardDecalMaterial(sg_albedo, sg_n, sg_rough, sg_metal));
+    let n = receiver.normal;
     let v = normalize(frame.camera_pos.xyz - in.world);
     let view_dist = -(frame.view * vec4f(in.world, 1.0)).z;
-    let rough = clamp(sg_rough, 0.045, 1.0);
-    let metal = clamp(sg_metal, 0.0, 1.0);
-    let f0 = mix(vec3f(0.04), sg_albedo, metal);
-    let ao = combine_ao(textureSampleLevel(ssao_tex, linear_sampler, screen_uv, 0.0).r, screen_uv);
-
-    var result = sg_emissive + select(vec3f(0.0), sg_custom_diffuse, sg_shading_model >= 0.25);
-    if (frame.sun_dir.w > 0.0) {
-        let l = normalize(frame.sun_dir.xyz);
-        result += sun_lighting(n, l, v, f0, rough, sg_albedo, metal, sg_translucency, in.world, view_dist, screen_uv);
+    let rough = clamp(receiver.roughness, 0.045, 1.0);
+    let metal = clamp(receiver.metallic, 0.0, 1.0);
+    let albedo_rgb = receiver.albedo;
+    let f0 = mix(vec3f(0.04), albedo_rgb, metal);
+    let custom = sg_shading_model >= 0.25;
+    let packed = pack_sss_profile(sg_subsurface_weight, sg_subsurface_color,
+        sg_subsurface_radius, sg_thickness, select(vec3f(0.0), sg_custom_diffuse, custom));
+    let profile = unpack_sss_profile(packed, sg_translucency);
+    let trans = sss_transmission(sg_translucency, profile);
+    let weight = profile.weight * select(1.0 - metal, 1.0, custom);
+    let forward_relief_visibility = 1.0;
+    let owner = forward_matches_receiver(mask, object_id);
+    var filtered = vec4f(0.0);
+    if (!late_sss_split && weight > 0.0 && owner) {
+        // Neutral inputs are 1x1 on skipped/unsupported passes; robust OOB alpha is backend-dependent.
+        let q = min(pixel, vec2i(textureDimensions(forward_diffused)) - vec2i(1));
+        filtered = textureLoad(forward_diffused, q, 0);
     }
-    result += clustered_contact_points(screen_uv, view_dist, in.world, n, v, f0, rough, sg_albedo, metal, sg_translucency);
-    // Keep Forward parity with deferred_ambient_lighting in the main view.
-    // Directional SH GI replaces diffuse ambient only when frame.output.w
-    // marks the main-camera SH resolve. Probe/planar camera uniforms carry
-    // output.w = 0 and retain their original hemi/probe lighting.
-    result += deferred_ambient_lighting(in.world, n, v, sg_albedo, metal, rough, f0, ao);
+    // A non-matching coplanar surface cannot split into the visible receiver's profile.
+    if (late_sss_split && !owner) { discard; }
+    if (late_sss_split) { late_sss_profile = with_relief_visibility(packed, forward_relief_visibility); }
+    var result = sg_emissive;
+    if (weight > 0.0 && (late_sss_split || filtered.a > 0.0)) {
+        var parts = SssLightParts(sg_custom_diffuse * (1.0 - weight), sg_custom_diffuse, weight);
+        if (!custom) {
+            let ao = combine_ao(textureSampleLevel(ssao_tex, linear_sampler, screen_uv, 0.0).r, screen_uv);
+            parts = sss_weighted_light(in.world, n, v, view_dist, screen_uv, albedo_rgb, metal,
+                rough, f0, ao, trans, weight, forward_relief_visibility);
+        }
+        result += parts.local + filtered.rgb;
+        if (late_sss_split) { late_sss_source = vec4f(parts.diffuse, parts.weight); }
+    } else if (custom) {
+        // Authored direct/custom diffuse already contains its lighting. No second stock BRDF.
+        result += sg_custom_diffuse;
+    } else {
+        let ao = combine_ao(textureSampleLevel(ssao_tex, linear_sampler, screen_uv, 0.0).r, screen_uv);
+        if (frame.sun_dir.w > 0.0) {
+            result += sun_lighting(n, normalize(frame.sun_dir.xyz), v, f0, rough, albedo_rgb, metal, trans, in.world, view_dist, screen_uv);
+        }
+        result += clustered_contact_points(screen_uv, view_dist, in.world, n, v, f0, rough, albedo_rgb, metal, trans);
+        result += deferred_ambient_lighting(in.world, n, v, albedo_rgb, metal, rough, f0, ao);
+    }
     return vec4f(result, 1.0);
 }
 

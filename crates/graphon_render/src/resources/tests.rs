@@ -922,7 +922,7 @@ fn forward_fill_writes_pbr_gbuffer_contract() {
 fn forward_opaque_ambient_does_not_double_count_directional_gi() {
     let source = include_str!("../../../../shaders/mesh_forward.wgsl");
     assert!(source.contains(
-        "result += deferred_ambient_lighting(in.world, n, v, sg_albedo, metal, rough, f0, ao);"
+        "result += deferred_ambient_lighting(in.world, n, v, albedo_rgb, metal, rough, f0, ao);"
     ));
     let shading = include_str!("../../../../shaders/shading.wgsl");
     assert!(shading.contains("fn deferred_ambient_lighting("));
@@ -1151,7 +1151,7 @@ fn ssr_roughness_threshold_gates_primary_and_fallback() {
 
     let fallback = include_str!("../../../../shaders/ssr_fallback.wgsl");
     for marker in [
-        "let trace_enabled = rough <= frame.output.z;",
+        "let trace_enabled = ssr_receiver_enabled(g2) && rough <= frame.output.z;",
         "r = select(r_base, r_sample, valid_dir);",
         "if (trace_enabled && (!SSR_VNDF || valid_dir)) {\n        let hit = hit_proxies",
         "environment_miss(world, r_base, rough, pcode)",
@@ -1172,7 +1172,7 @@ fn ssr_spatial_denoise_is_bounded_and_edge_aware() {
         "let w_depth =",
         "let w_normal =",
         "let w_rough =",
-        "if (d >= 1.0 || id != id_c)",
+        "if (d >= 1.0 || id != id_c || !ssr_receiver_enabled(textureLoad(g_metal, q, 0)))",
         "rough_c < SSR_SPATIAL_ROUGH_MIN",
         "q.x < 0 || q.y < 0 || q.x >= dims.x || q.y >= dims.y",
         "out.value = mix(filtered_raw, mean, strength);",

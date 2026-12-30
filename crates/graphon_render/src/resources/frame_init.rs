@@ -19,6 +19,7 @@ pub(crate) use pipelines_geometry::{
     create_particle_shadow_pipeline, GeometryPipelines,
 };
 use pipelines_light::LightPipelines;
+pub(crate) use pipelines_light::PrelitLightPipeline;
 use pipelines_post::PostPipelines;
 use pipelines_trace::TracePipelines;
 
@@ -657,6 +658,7 @@ impl FrameResources {
             bgl_shadow_cull,
             bgl_light,
             bgl_forward_light,
+            bgl_forward_late_light,
             bgl_sky,
             bgl_env_spec,
             bgl_composite,
@@ -739,6 +741,7 @@ impl FrameResources {
             outline_edge_pipeline,
             grid_pipeline,
             light_pipeline,
+            prelit_light_pipeline,
             sky_pipeline,
             probe_sky_pipeline,
             env_spec_pipeline,
@@ -1083,11 +1086,7 @@ impl FrameResources {
 
         let bgl_sg_forward_vgsf = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl SG forward VGSF"),
-            entries: &[
-                bgl_fade_entries().as_slice(),
-                &bgl_sg_screen_indirect_entries()[12..17],
-            ]
-            .concat(),
+            entries: &bgl_sg_forward_vgsf_entries(),
         });
 
         let ssr_miss_dispatch = super::ssr_miss_dispatch::SsrMissDispatch::new(
@@ -1109,6 +1108,7 @@ impl FrameResources {
             ),
             bgl_light,
             bgl_forward_light,
+            bgl_forward_late_light,
             normals_mode,
             rt_size_generation: 0,
             rt_shared_generation: 0,
@@ -1197,6 +1197,7 @@ impl FrameResources {
             surface_flash_group,
             surface_flash_verts_uploaded: 0,
             light_pipeline,
+            prelit_light_pipeline,
             sss_diffusion,
             contact_shadows,
             sg_free_light: None,
@@ -1251,7 +1252,10 @@ impl FrameResources {
             frame_two_phase: false,
             frame_history_hiz_scheduled: false,
             forward_exact_depth_enabled: RuntimeKey::ForwardExactDepth.enabled(),
+            forward_fill_reuse_enabled: RuntimeKey::ForwardFillReuse.enabled(),
+            frame_forward_fill_reuse: false,
             frame_forward_depth_matched: false,
+            frame_forward_sss_valid: false,
             cull_pipeline,
             cull_late_pipeline,
             graph_early_pipeline,
@@ -1470,6 +1474,7 @@ impl FrameResources {
             shadow_cull_group,
             shadow_cull_buffer,
             cull_capacity: INITIAL_MESH_CAPACITY,
+            graph_draw_capacity: GraphDrawCapacity::default(),
             shadow_cull_capacity: INITIAL_MESH_CAPACITY,
             shadow_cull_slot_capacity: INITIAL_SHADOW_SLOT_CAPACITY,
             shadow_cull_list_capacity: INITIAL_SHADOW_LIST_WORDS,
@@ -1508,6 +1513,9 @@ impl FrameResources {
             graph_draws: Vec::new(),
             glass_graph_draws: Vec::new(),
             frame_transparency_oit: false,
+            oit_hdr_mips: crate::passes::forward::hdr_mips::OitHdrMips::new(
+                RuntimeKey::OitDeferHdrMips.enabled(),
+            ),
             hybrid: Default::default(),
             forward_graph_draws: Vec::new(),
             shadow_graph_draws: Vec::new(),
@@ -1644,6 +1652,10 @@ impl FrameResources {
         let bgl_forward_light = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl forward light"),
             entries: &bgl_forward_light_entries(),
+        });
+        let bgl_forward_late_light = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl forward late light"),
+            entries: &bgl_forward_late_light_entries(),
         });
 
         let bgl_sky = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -1983,6 +1995,7 @@ impl FrameResources {
             bgl_shadow_cull,
             bgl_light,
             bgl_forward_light,
+            bgl_forward_late_light,
             bgl_sky,
             bgl_env_spec,
             bgl_composite,
@@ -2498,6 +2511,7 @@ impl FrameResources {
             outline_edge_pipeline: editor.outline_edge_pipeline,
             grid_pipeline: editor.grid_pipeline,
             light_pipeline: light.light_pipeline,
+            prelit_light_pipeline: light.prelit_light_pipeline,
             sky_pipeline: light.sky_pipeline,
             probe_sky_pipeline: light.probe_sky_pipeline,
             env_spec_pipeline: light.env_spec_pipeline,

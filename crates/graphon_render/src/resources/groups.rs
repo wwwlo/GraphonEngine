@@ -53,6 +53,7 @@ impl FrameResources {
             bgl_geometry_sg,
             bgl_light,
             bgl_forward_light,
+            bgl_forward_late_light,
             bgl_sky,
             bgl_composite,
             bgl_blit,
@@ -329,6 +330,7 @@ impl FrameResources {
             RtLayouts {
                 light: &bgl_light,
                 fwd_light: &bgl_forward_light,
+                fwd_late_light: &bgl_forward_late_light,
                 sky: &bgl_sky,
                 composite: &bgl_composite,
                 blit: &bgl_blit,
@@ -583,6 +585,7 @@ impl FrameResources {
         let RtLayouts {
             light,
             fwd_light,
+            fwd_late_light,
             sky,
             composite,
             blit: blit_layout,
@@ -715,9 +718,10 @@ impl FrameResources {
         // Forward-пасс: тот же световой набор без gbuffer/атласа CSM
         // (b15 — атлас солнца для декларации shading.wgsl, атлас-марш
         // зеркала; основной кадр его не маршит — биндится основной атлас).
-        let (fwd_light_a, fwd_light_b) = Self::build_forward_light_pair(
+        let (fwd_fill, fwd_receiver, fwd_late_receiver) = Self::build_forward_light_groups(
             device,
             fwd_light,
+            fwd_late_light,
             rt,
             linear,
             comparison,
@@ -1183,6 +1187,10 @@ impl FrameResources {
                     binding: 9,
                     resource: tex(&rt.mask),
                 },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: tex(&rt.gbuffer2),
+                },
             ],
         });
         let ssr_acc_b = device.create_bind_group(&BindGroupDescriptor {
@@ -1228,6 +1236,10 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 9,
                     resource: tex(&rt.mask),
+                },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: tex(&rt.gbuffer2),
                 },
             ],
         });
@@ -2012,8 +2024,9 @@ impl FrameResources {
         RtGroups {
             light_a,
             light_b,
-            fwd_light_a,
-            fwd_light_b,
+            fwd_fill,
+            fwd_receiver,
+            fwd_late_receiver,
             sky,
             gtao_main,
             gtao_denoise_a,
@@ -2217,9 +2230,10 @@ impl FrameResources {
     /// (по паритету), b7 ssao, b8/b9 атлас+компаратор точечных теней,
     /// b10/b11 пробы APV, b12 sao, b13/b14 спекулярный IBL — номера общие
     /// с bgl_light (shading.wgsl).
-    pub(crate) fn build_forward_light_pair(
+    fn build_forward_light_groups(
         device: &Device,
         layout: &BindGroupLayout,
+        late_layout: &BindGroupLayout,
         rt: &RenderTargets,
         linear: &Sampler,
         comparison: &Sampler,
@@ -2229,7 +2243,7 @@ impl FrameResources {
         probe_sh: &Buffer,
         env_spec: &TextureView,
         brdf_lut: &TextureView,
-    ) -> (BindGroup, BindGroup) {
+    ) -> ([BindGroup; 2], [[BindGroup; 2]; 2], [[BindGroup; 2]; 2]) {
         fn entries<'a>(
             rt: &'a RenderTargets,
             linear: &'a Sampler,
@@ -2305,27 +2319,72 @@ impl FrameResources {
                 },
             ]
         }
-        let make = |hist: &TextureView, label: &str| {
+        let (_, black) = rt_texture(
+            device,
+            "neutral Forward receiver",
+            TextureFormat::Rgba16Float,
+            (1, 1),
+            TextureUsages::empty(),
+        );
+        let (_, no_owner) = rt_texture(
+            device,
+            "neutral Forward owner",
+            TextureFormat::R32Uint,
+            (1, 1),
+            TextureUsages::empty(),
+        );
+        let make = |parity: usize, receiver: bool, late: bool, sss: bool| {
+            let hist = [&rt.shadow_hist_a, &rt.shadow_hist_b][parity];
+            let mut bindings = entries(
+                rt,
+                linear,
+                comparison,
+                point_atlas,
+                sun_shadow_atlas,
+                probe_meta,
+                probe_sh,
+                hist,
+                env_spec,
+                brdf_lut,
+            );
+            // Fill uses the same pipeline layout, but must never bind its own writable attachments.
+            let views = [
+                if receiver { &rt.gbuffer0 } else { &black },
+                if receiver { &rt.gbuffer1 } else { &black },
+                if receiver { &rt.gbuffer2 } else { &black },
+                if receiver { &rt.mask } else { &no_owner },
+                if sss { &rt.sss_diffuse } else { &black },
+            ];
+            bindings.extend(views.into_iter().enumerate().map(|(i, v)| BindGroupEntry {
+                binding: i as u32,
+                resource: BindingResource::TextureView(v),
+            }));
+            if late {
+                bindings.retain(|entry| forward_late_uses_light_binding(entry.binding));
+                for (binding, target) in [(20, &rt.decal_copies[0].1), (21, &rt.oit_accum)] {
+                    bindings.push(BindGroupEntry {
+                        binding,
+                        resource: BindingResource::TextureView(target),
+                    });
+                }
+            }
             device.create_bind_group(&BindGroupDescriptor {
-                label: Some(label),
-                layout,
-                entries: &entries(
-                    rt,
-                    linear,
-                    comparison,
-                    point_atlas,
-                    sun_shadow_atlas,
-                    probe_meta,
-                    probe_sh,
-                    hist,
-                    env_spec,
-                    brdf_lut,
-                ),
+                label: Some(if late {
+                    "Forward late receiver"
+                } else if receiver {
+                    "Forward receiver"
+                } else {
+                    "Forward Fill (neutral receiver)"
+                }),
+                layout: if late { late_layout } else { layout },
+                entries: &bindings,
             })
         };
+        let pair = |receiver, late, sss| std::array::from_fn(|i| make(i, receiver, late, sss));
         (
-            make(&rt.shadow_hist_a, "forward light group (hist a)"),
-            make(&rt.shadow_hist_b, "forward light group (hist b)"),
+            pair(false, false, false),
+            std::array::from_fn(|sss| pair(true, false, sss != 0)),
+            std::array::from_fn(|sss| pair(true, true, sss != 0)),
         )
     }
 
@@ -2697,10 +2756,37 @@ impl FrameResources {
             (1, 1),
             TextureUsages::empty(),
         );
+        let (_, black) = rt_texture(
+            device,
+            "capture neutral Forward receiver",
+            TextureFormat::Rgba16Float,
+            (1, 1),
+            TextureUsages::empty(),
+        );
         device.create_bind_group(&BindGroupDescriptor {
             label: Some(label),
             layout,
             entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&black),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&black),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&black),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(&contact_neutral),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(&black),
+                },
                 BindGroupEntry {
                     binding: 5,
                     resource: BindingResource::Sampler(linear),

@@ -10,6 +10,8 @@
 
 use crate::debug_view::DebugView;
 use crate::resources;
+#[path = "forward_hdr_mips.rs"]
+pub(crate) mod hdr_mips;
 #[path = "hybrid_refraction.rs"]
 mod hybrid;
 use crate::stage::FrameContext;
@@ -37,8 +39,7 @@ pub fn prepare_scene_color(ctx: &mut FrameContext) {
         return;
     }
     let stamp = ctx.gpu_stamp("scene color copy");
-    ctx.note_pass("scene color mips");
-    ctx.note_pass("gi applied mips");
+    // Level zero is also the immutable seed for transparency and the diagnostic view.
     let rt = &ctx.resources.rt;
     {
         let mut copy = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -63,12 +64,48 @@ pub fn prepare_scene_color(ctx: &mut FrameContext) {
         copy.draw(0..3, 0..1);
     }
 
-    for (views, groups) in [
-        (&rt.scene_color_mips, ctx.resources.scene_color_mip_groups()),
-        (&rt.gi_applied_mips, ctx.resources.gi_applied_mip_groups()),
-    ] {
+    if !ctx.resources.oit_hdr_mips.defer {
+        // A single query pair per chain covers all individual downsample passes.
+        let scene = (!ctx.resources.scene_color_mip_groups().is_empty())
+            .then(|| ctx.gpu_stamp("scene color mips"))
+            .flatten();
+        let gi = (!ctx.resources.gi_applied_mip_groups().is_empty())
+            .then(|| ctx.gpu_stamp("gi applied mips"))
+            .flatten();
+        build_hdr_mips(ctx.encoder, ctx.resources, [scene, gi]);
+    }
+    let rt = &ctx.resources.rt;
+    if ctx.snapshot.debug_view == DebugView::RefractionSource {
+        if let Some(debug) = &rt.transparency_debug {
+            debug.capture(ctx.encoder, rt, DebugView::RefractionSource, false);
+        }
+    }
+}
+
+pub(crate) fn build_hdr_mips(
+    encoder: &mut wgpu::CommandEncoder,
+    res: &resources::FrameResources,
+    stamps: [Option<wgpu::RenderPassTimestampWrites<'_>>; 2],
+) {
+    let rt = &res.rt;
+    let chains = [
+        (&rt.scene_color_mips, res.scene_color_mip_groups()),
+        (&rt.gi_applied_mips, res.gi_applied_mip_groups()),
+    ];
+    for ((views, groups), stamp) in chains.into_iter().zip(stamps) {
         for (l, group) in groups.iter().enumerate() {
-            let mut down = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let timestamp_writes = stamp.as_ref().and_then(|stamp| {
+                (l == 0 || l + 1 == groups.len()).then_some(wgpu::RenderPassTimestampWrites {
+                    query_set: stamp.query_set,
+                    beginning_of_pass_write_index: stamp
+                        .beginning_of_pass_write_index
+                        .filter(|_| l == 0),
+                    end_of_pass_write_index: stamp
+                        .end_of_pass_write_index
+                        .filter(|_| l + 1 == groups.len()),
+                })
+            });
+            let mut down = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mip downsample"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &views[l + 1],
@@ -80,19 +117,14 @@ pub fn prepare_scene_color(ctx: &mut FrameContext) {
                     depth_slice: None,
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            down.set_pipeline(&ctx.resources.mip_blit_pipeline);
-            down.set_bind_group(0, ctx.resources.frame_group(), &[]);
+            down.set_pipeline(&res.mip_blit_pipeline);
+            down.set_bind_group(0, res.frame_group(), &[]);
             down.set_bind_group(1, group, &[]);
             down.draw(0..3, 0..1);
-        }
-    }
-    if ctx.snapshot.debug_view == DebugView::RefractionSource {
-        if let Some(debug) = &rt.transparency_debug {
-            debug.capture(ctx.encoder, rt, DebugView::RefractionSource, false);
         }
     }
 }
@@ -477,7 +509,7 @@ fn draw_weighted_oit(ctx: &mut FrameContext) {
         else {
             continue;
         };
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(&pipeline.pipeline);
         bind_graph_geometry(&mut pass, ctx.resources, &gd);
         pass.set_bind_group(
             1,

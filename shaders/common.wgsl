@@ -651,6 +651,11 @@ fn apply_vignette(color: vec3f, uv: vec2f) -> vec3f {
 // (подсветка по чекбоксу ленты «Вид», frame.sky.z). TAA не ломает: id маски
 // лежит в битах 1..30, бит сдвигается вместе с id (>> 1u) и сравнение
 // истории остаётся корректным.
+// G2.g historically stores unused constant 0.04; only the explicit opt-out uses 1.0.
+fn ssr_receiver_enabled(g2: vec4f) -> bool {
+    return g2.g < 0.99;
+}
+
 const MASK_BIT_FORWARD: u32 = 0x80000000u;
 
 // Бит 30 gbuffer-mask: пиксель принадлежит hashed-альфа материалу (Wyman'17

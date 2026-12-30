@@ -17,7 +17,41 @@ pub(crate) const MAX_K: u32 = 8;
 const _: () = assert!(K > 0 && K <= MAX_K && MAX_K <= 8);
 pub(crate) const DEFAULT_BUDGET: u64 = 256 << 20;
 const HEADER: u64 = 16;
-const SLOT: u64 = 8; // device depth + globally unique primitive identity
+// Full depth is never quantized. Four u8 or two u16 identities share a word only
+// when the complete authored draw ranges fit; one writer owns each (pixel, slot).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum IdWidth {
+    Byte,
+    Half,
+    Word,
+}
+
+impl IdWidth {
+    pub(crate) fn for_max(maximum: u32) -> Self {
+        match maximum {
+            0..=255 => Self::Byte,
+            256..=65_535 => Self::Half,
+            _ => Self::Word,
+        }
+    }
+    fn max_id(self) -> u32 {
+        match self {
+            Self::Byte => u8::MAX.into(),
+            Self::Half => u16::MAX.into(),
+            Self::Word => u32::MAX,
+        }
+    }
+    pub(crate) fn bits(self) -> u32 {
+        match self {
+            Self::Byte => 8,
+            Self::Half => 16,
+            Self::Word => 32,
+        }
+    }
+    fn lanes(self) -> u32 {
+        32 / self.bits()
+    }
+}
 const INDEXED_ARGS: u64 = 20;
 const FULLSCREEN_ARGS: u64 = 16;
 /// Compact read-only uniform alias for GPU-selected fullscreen draws.
@@ -70,6 +104,7 @@ impl fmt::Display for HybridError {
 
 #[derive(Debug)]
 struct Plan {
+    ids: IdWidth,
     layers: u32,
     slots_bytes: u64,
     counters_bytes: u64,
@@ -91,12 +126,23 @@ impl Plan {
     ) -> Result<Self, HybridError> {
         Self::for_layers(size, capacity, limits, budget, K)
     }
+    #[cfg(test)]
     fn for_layers(
+        size: (u32, u32),
+        capacity: usize,
+        limits: &Limits,
+        budget: u64,
+        layers: u32,
+    ) -> Result<Self, HybridError> {
+        Self::with_ids(size, capacity, limits, budget, layers, IdWidth::Word)
+    }
+    fn with_ids(
         (width, height): (u32, u32),
         capacity: usize,
         limits: &Limits,
         budget: u64,
         layers: u32,
+        ids: IdWidth,
     ) -> Result<Self, HybridError> {
         use HybridError::Limits as Limit;
         if layers != K && layers != MAX_K {
@@ -135,7 +181,13 @@ impl Plan {
             .checked_mul(u64::from(layers))
             .filter(|n| *n <= u64::from(u32::MAX))
             .ok_or(Limit("fragment slot index out of range"))?;
-        let slots_bytes = slots * SLOT;
+        // K4/K8 are multiples of all supported pack factors. No pixel shares a
+        // physical word with another, including the last pixel of an odd viewport.
+        let words = slots + slots / u64::from(ids.lanes());
+        if words > u64::from(u32::MAX) {
+            return Err(Limit("fragment word index out of range"));
+        }
+        let slots_bytes = words * 4;
         let counters_bytes = HEADER + pixels * 4;
         let stride = limits.min_uniform_buffer_offset_alignment.max(16);
         let stride64 = u64::from(stride);
@@ -174,6 +226,7 @@ impl Plan {
             });
         }
         Ok(Self {
+            ids,
             layers,
             slots_bytes,
             counters_bytes,
@@ -223,7 +276,7 @@ pub(crate) fn material_layout(device: &Device) -> BindGroupLayout {
         label: Some("hybrid fragments and rank"),
         entries: &[
             storage(0, f, false, 4),
-            storage(1, f, false, SLOT),
+            storage(1, f, false, 4),
             uniform(2, f, true),
             uniform(3, f, true),
         ],
@@ -247,7 +300,7 @@ pub(crate) fn direct_material_layout(device: &Device) -> BindGroupLayout {
         label: Some("hybrid optional direct mesh controls"),
         entries: &[
             storage(0, f, false, 4),
-            storage(1, f, false, SLOT),
+            storage(1, f, false, 4),
             uniform(2, v | f, true),
             uniform(3, v | f, true),
             gate,
@@ -282,6 +335,7 @@ struct ReadbackState {
 }
 
 pub(crate) struct HybridKBuffer {
+    pub ids: IdWidth,
     pub layers: u32,
     pub size: (u32, u32),
     pub draw_capacity: usize,
@@ -326,6 +380,7 @@ impl HybridKBuffer {
     ) -> Result<Self, HybridError> {
         Self::new_with_k(device, size, draw_capacity, budget_bytes, K)
     }
+    #[cfg(test)]
     pub fn new_with_k(
         device: &Device,
         size: (u32, u32),
@@ -333,12 +388,36 @@ impl HybridKBuffer {
         budget_bytes: u64,
         layers: u32,
     ) -> Result<Self, HybridError> {
+        Self::with_ids(
+            device,
+            size,
+            draw_capacity,
+            budget_bytes,
+            layers,
+            IdWidth::Word,
+        )
+    }
+    pub fn with_ids(
+        device: &Device,
+        size: (u32, u32),
+        draw_capacity: usize,
+        budget_bytes: u64,
+        layers: u32,
+        ids: IdWidth,
+    ) -> Result<Self, HybridError> {
         if !device.features().contains(Features::PRIMITIVE_INDEX) {
             return Err(HybridError::Unsupported(
                 "primitive-index feature unavailable",
             ));
         }
-        let p = Plan::for_layers(size, draw_capacity, &device.limits(), budget_bytes, layers)?;
+        let p = Plan::with_ids(
+            size,
+            draw_capacity,
+            &device.limits(),
+            budget_bytes,
+            layers,
+            ids,
+        )?;
         // Scope every allocation and all pipelines/groups; never publish partial resources.
         let internal = device.push_error_scope(ErrorFilter::Internal);
         let oom = device.push_error_scope(ErrorFilter::OutOfMemory);
@@ -463,7 +542,7 @@ impl HybridKBuffer {
             label: Some("hybrid compute layout"),
             entries: &[
                 storage(0, cs, false, 4),
-                storage(1, cs, false, SLOT),
+                storage(1, cs, false, 4),
                 uniform(2, cs, false),
                 storage(3, cs, true, 4),
                 storage(4, cs, false, 4),
@@ -488,7 +567,12 @@ impl HybridKBuffer {
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("hybrid rank + gate"),
             source: ShaderSource::Wgsl(
-                include_str!("../../../../shaders/hybrid_kbuffer_compute.wgsl").into(),
+                concat!(
+                    include_str!("../../../../shaders/hybrid_kbuffer_compute.wgsl"),
+                    "\n",
+                    include_str!("../../../../shaders/hybrid_slot_storage.wgsl")
+                )
+                .into(),
             ),
         });
         let pipe = |entry| {
@@ -498,13 +582,17 @@ impl HybridKBuffer {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: PipelineCompilationOptions {
-                    constants: &[("K", f64::from(p.layers))],
+                    constants: &[
+                        ("K", f64::from(p.layers)),
+                        ("ID_LANES", f64::from(p.ids.lanes())),
+                    ],
                     ..Default::default()
                 },
                 cache: None,
             })
         };
         Self {
+            ids: p.ids,
             layers: p.layers,
             size,
             draw_capacity: capacity,
@@ -536,7 +624,7 @@ impl HybridKBuffer {
             d.source_args_offset.is_some_and(|o| o % 4 != 0)
                 || d.primitive_base
                     .checked_add(d.index_count.saturating_sub(1) / 3)
-                    .is_none()
+                    .is_none_or(|last| d.index_count != 0 && last > self.ids.max_id())
         }) {
             return Err(HybridError::Limits(
                 "invalid indirect offset or primitive identity range",
@@ -582,7 +670,11 @@ impl HybridKBuffer {
                 u64::from(self.stride) * u64::from(self.layers),
             )?;
             for i in 0..self.layers {
-                write_words(&mut view, (i * self.stride) as usize, &[i, i + 1, 0, 0]);
+                write_words(
+                    &mut view,
+                    (i * self.stride) as usize,
+                    &[i, i + 1, self.ids.lanes(), 0],
+                );
             }
         }
         if !draws.is_empty() {
@@ -839,6 +931,29 @@ mod tests {
         );
     }
     #[test]
+    fn exact_id_width_accounts_for_all_owned_slot_words_and_real_token_range() {
+        let limits = Limits {
+            max_buffer_size: 1 << 30,
+            max_storage_buffer_binding_size: 1 << 30,
+            ..Limits::default()
+        };
+        for (maximum, ids, want) in [
+            (0, IdWidth::Byte, 147_456_000),
+            (255, IdWidth::Byte, 147_456_000),
+            (256, IdWidth::Half, 176_947_200),
+            (65_535, IdWidth::Half, 176_947_200),
+            (65_536, IdWidth::Word, 235_929_600),
+            (u32::MAX, IdWidth::Word, 235_929_600),
+        ] {
+            assert_eq!(IdWidth::for_max(maximum), ids);
+            let plan =
+                Plan::with_ids((2560, 1440), 32, &limits, DEFAULT_BUDGET, MAX_K, ids).unwrap();
+            assert_eq!(plan.slots_bytes, want);
+            assert!(maximum <= ids.max_id());
+        }
+    }
+
+    #[test]
     fn final_rank_offset_cannot_cross_the_u32_address_domain() {
         let artificial = Limits {
             min_uniform_buffer_offset_alignment: 1 << 28,
@@ -877,6 +992,145 @@ mod tests {
     }
     fn words(v: &[u32]) -> Vec<u8> {
         v.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    // Distinct shader invocations write neighboring packed lanes with pre-filled
+    // hostile storage, then production rank sorts equal-depth ties across the
+    // 255/256 and 65,535/65,536 boundaries. The CPU oracle knows no packing code.
+    fn verify_packed_ids_on_device(d: &Device, q: &Queue) {
+        let cs = ShaderStages::COMPUTE;
+        let layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("parallel compact gather oracle"),
+            entries: &[storage(0, cs, false, 4), storage(1, cs, true, 8)],
+        });
+        let pl = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let module = d.create_shader_module(ShaderModuleDescriptor {
+            label: Some("parallel gather: same slot writer as raster"),
+            source: ShaderSource::Wgsl(concat!(
+                "@group(0) @binding(0) var<storage, read_write> graphon_hybrid_slots: array<atomic<u32>>;\n",
+                "@group(0) @binding(1) var<storage, read> input_keys: array<vec2u>;\n",
+                "override ID_LANES: u32=1;\n",
+                "@compute @workgroup_size(8) fn cs_parallel(@builtin(global_invocation_id) id: vec3u) {",
+                "graphon_slot_write(id.x / 8u, id.x % 8u, 8u, ID_LANES, input_keys[id.x]);}\n",
+                include_str!("../../../../shaders/hybrid_slot_storage.wgsl"),
+            ).into()),
+        });
+        const PIXELS: u32 = 65;
+        for (ids, ceiling) in [
+            (IdWidth::Byte, 255),
+            (IdWidth::Half, 65_535),
+            (IdWidth::Word, 65_536),
+        ] {
+            let k = HybridKBuffer::with_ids(d, (PIXELS, 1), 1, DEFAULT_BUDGET, 8, ids).unwrap();
+            let input = buf(
+                d,
+                "known depth/token",
+                u64::from(PIXELS) * 8 * 8,
+                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            );
+            let bindings = d.create_bind_group(&BindGroupDescriptor {
+                label: None,
+                layout: &layout,
+                entries: &[
+                    bind(0, k.slots.as_entire_binding()),
+                    bind(1, input.as_entire_binding()),
+                ],
+            });
+            let pipe = d.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: None,
+                layout: Some(&pl),
+                module: &module,
+                entry_point: Some("cs_parallel"),
+                compilation_options: PipelineCompilationOptions {
+                    constants: &[("ID_LANES", f64::from(ids.lanes()))],
+                    ..Default::default()
+                },
+                cache: None,
+            });
+            let draw = HybridDraw {
+                primitive_base: ceiling,
+                index_count: 3,
+                instance_count: 1,
+                ..Default::default()
+            };
+            k.upload(q, &[draw]).unwrap();
+            if ids != IdWidth::Word {
+                assert!(k
+                    .upload(
+                        q,
+                        &[HybridDraw {
+                            primitive_base: ceiling + 1,
+                            ..draw
+                        }]
+                    )
+                    .is_err());
+            }
+            q.write_buffer(&k.slots, 0, &vec![0xff; k.slots.size() as usize]);
+            let stride = (8 + 8 / ids.lanes()) as usize;
+            for invert in [false, true] {
+                let mut keys = Vec::new();
+                let mut expected = Vec::new();
+                for pixel in 0..PIXELS {
+                    let mut row = Vec::new();
+                    for lane in 0..8 {
+                        let top = match lane {
+                            0 => ceiling,
+                            1 => ceiling - 1,
+                            2 => 255,
+                            3 => 0,
+                            _ => (pixel * 17 + lane) % ceiling,
+                        };
+                        let id = if invert { ceiling - top } else { top };
+                        let depth = match lane % 3 {
+                            0 => 0.75f32.to_bits(),
+                            1 => 0.25f32.to_bits(),
+                            _ => 0.75f32.to_bits() + 1,
+                        };
+                        keys.extend([depth, id]);
+                        row.push((depth, id));
+                    }
+                    row.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                    expected.extend(row);
+                }
+                q.write_buffer(&input, 0, &words(&keys));
+                q.write_buffer(&k.counters, 16, &words(&vec![8; PIXELS as usize]));
+                let mut e = d.create_command_encoder(&Default::default());
+                {
+                    let mut pass = e.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(&pipe);
+                    pass.set_bind_group(0, &bindings, &[]);
+                    pass.dispatch_workgroups(PIXELS, 1, 1);
+                }
+                k.resolve(&mut e, &input, &[draw]);
+                q.submit([e.finish()]);
+                let raw = read_words(d, q, &k.slots, 0, k.slots.size() / 4);
+                for (i, &key) in expected.iter().enumerate() {
+                    let base = (i / 8) * stride;
+                    let slot = i % 8;
+                    let actual = if ids == IdWidth::Word {
+                        (raw[base + 2 * slot], raw[base + 2 * slot + 1])
+                    } else {
+                        let lanes = ids.lanes() as usize;
+                        (
+                            raw[base + slot],
+                            (raw[base + 8 + slot / lanes]
+                                >> ((slot % lanes) * ids.bits() as usize))
+                                & ids.max_id(),
+                        )
+                    };
+                    assert_eq!(
+                        actual,
+                        key,
+                        "{ids:?} pixel={} slot={slot} invert={invert}",
+                        i / 8
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -965,7 +1219,7 @@ mod tests {
                 constants_base + u64::from(offsets[1]),
                 4
             ),
-            [K - 1, K, 0, 0]
+            [K - 1, K, 1, 0]
         );
         // Reusing the CPU metadata must not bypass real GPU culling input in resolve.
         k.upload(&q, &draws).unwrap();
@@ -1004,11 +1258,8 @@ mod tests {
             );
             if !over {
                 let ranked = read_words(&d, &q, &k.slots, 0, 16);
-                assert_eq!(ranked[0], u32::MAX);
-                assert_eq!(&ranked[2..8], &[b, 1, b, 7, a, 3]);
-                assert_eq!(ranked[8], u32::MAX);
-                assert_eq!(ranked[12], u32::MAX);
-                assert_eq!(&ranked[14..], &[c, 0]);
+                assert_eq!(&ranked[..6], &[b, 1, b, 7, a, 3]);
+                assert_eq!(&ranked[8..10], &[c, 0]);
             }
             for rank in [None, Some(0), Some(1), Some(2), Some(3)] {
                 let active = match rank {
@@ -1073,19 +1324,13 @@ mod tests {
             }
             if !over {
                 let ranked = read_words(&d, &q, &k8.slots, 0, 16);
-                for i in 0..8 {
-                    if i < 8 - n {
-                        assert_eq!(ranked[2 * i as usize], u32::MAX);
-                    } else {
-                        let j = 7 - i;
-                        assert_eq!(
-                            &ranked[2 * i as usize..2 * i as usize + 2],
-                            &depths[2 * j as usize..2 * j as usize + 2]
-                        );
-                    }
+                for i in 0..n as usize {
+                    let j = n as usize - 1 - i;
+                    assert_eq!(&ranked[2 * i..2 * i + 2], &depths[2 * j..2 * j + 2]);
                 }
             }
         }
+        verify_packed_ids_on_device(&d, &q);
         println!(
             "adapter={} K4/K8 hardware, ties, actual cull args and 5/8/9 overflow/recovery verified",
             adapter.get_info().name

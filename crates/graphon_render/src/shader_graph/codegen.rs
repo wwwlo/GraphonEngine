@@ -636,13 +636,17 @@ pub fn fragment_source_export(
                 | SgNodeKind::TextureArrayParameter { .. }
                 | SgNodeKind::TextureArrayAsset { .. }
         )
-    }) && !graphs.iter().any(|g| g.nodes.iter().any(|n| {
-        // Relief finals are intentionally omitted from the old static final
-        // table. Include the graph sidecar even for a neutral user override.
-        matches!(n.kind, SgNodeKind::SurfaceOutput)
-            && (n.defaults.keys().any(|name| name.starts_with("relief_"))
-                || g.edges.iter().any(|e| e.to_node == n.id && (13..=15).contains(&e.to_port)))
-    })) {
+    }) && graph.render_state.screen_space_reflections && !graphs.iter().any(|g| {
+        g.nodes.iter().any(|n| {
+            // Relief finals are intentionally omitted from the old static final
+            // table. Include the graph sidecar even for a neutral user override.
+            matches!(n.kind, SgNodeKind::SurfaceOutput)
+                && (n.defaults.keys().any(|name| name.starts_with("relief_"))
+                    || g.edges
+                        .iter()
+                        .any(|e| e.to_node == n.id && (13..=15).contains(&e.to_port)))
+        })
+    }) {
         return export_source(base, graph, fns);
     }
     // Use SG19 import identities, including for calls inside other functions.
@@ -1793,7 +1797,17 @@ vs_nrm = sg_shared.normal;
             }
         };
         if has_shadow {
-            let decls = rebind(SG_SHADOW_DECLS);
+            let mut decls = rebind(SG_SHADOW_DECLS);
+            if forward_screen_late {
+                // Both SG and shared lighting refer to the identical live main-camera atlas.
+                decls = decls
+                    .lines()
+                    .filter(|l| !l.contains(" var sg_shadow_atlas:"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .replace("sg_shadow_atlas", "sun_shadow_atlas");
+                decls.push('\n');
+            }
             if vgsf_live {
                 insert.push_str(&decls.replace(
                     "return mix(1.0, vis, strength);",
@@ -1811,7 +1825,18 @@ vs_nrm = sg_shared.normal;
             insert.push_str(SG_SHADOW_CASTER_STUB);
         }
         if has_point_shadow {
-            insert.push_str(&rebind(SG_POINT_SHADOW_DECLS));
+            let decls = rebind(SG_POINT_SHADOW_DECLS);
+            if forward_screen_late {
+                for line in decls
+                    .lines()
+                    .filter(|l| !l.contains(" var sg_point_atlas:"))
+                {
+                    insert.push_str(&line.replace("sg_point_atlas", "point_atlas"));
+                    insert.push('\n');
+                }
+            } else {
+                insert.push_str(&decls);
+            }
         }
         if has_apv || (!shadow && has_apv_alias) {
             insert.push_str(&rebind(SG_APV_DECLS));
@@ -1844,7 +1869,22 @@ vs_nrm = sg_shared.normal;
             // rebind не применяется. До fn_defs — тела .gsf могут звать
             // sg_sample_screen_gi/sg_sample_ssr.
             if screen_indirect_late {
-                insert.push_str(SG_SCREEN_INDIRECT_DECLS);
+                if forward_screen_late {
+                    let mut decls = String::new();
+                    for line in SG_SCREEN_INDIRECT_DECLS.lines().filter(|l| {
+                        !l.contains(" var sg_gi_mask:") && !l.contains(" var sg_gi_normal:")
+                    }) {
+                        decls.push_str(
+                            &line
+                                .replace("sg_gi_mask", "forward_receiver_mask")
+                                .replace("sg_gi_normal", "forward_receiver_g1"),
+                        );
+                        decls.push('\n');
+                    }
+                    insert.push_str(&decls);
+                } else {
+                    insert.push_str(SG_SCREEN_INDIRECT_DECLS);
+                }
             } else {
                 insert.push_str(SG_SCREEN_INDIRECT_STUBS);
                 if has_directional_calls {
@@ -1865,11 +1905,21 @@ vs_nrm = sg_shared.normal;
             }
         }
         if vgsf_decls {
-            insert.push_str(if vgsf_live {
-                SG_VGSF_LATE
+            if forward_screen_late && vgsf_live {
+                for line in SG_VGSF_LATE
+                    .lines()
+                    .filter(|l| !l.contains(" var sg_vgsf_final_tex:"))
+                {
+                    insert.push_str(&line.replace("sg_vgsf_final_tex", "shadow_vis"));
+                    insert.push('\n');
+                }
             } else {
-                SG_VGSF_STUBS
-            });
+                insert.push_str(if vgsf_live {
+                    SG_VGSF_LATE
+                } else {
+                    SG_VGSF_STUBS
+                });
+            }
         }
         insert.push_str(&preset_decls);
         if uses_texture_refs {
@@ -1880,6 +1930,34 @@ vs_nrm = sg_shared.normal;
         }
         insert.push_str(&fn_defs);
         out.insert_str(at, &insert);
+    }
+
+    // The late screen-indirect group supplies these five physical views already.
+    // Rebind only named engine declarations, before vertex composition / validation;
+    // no user WGSL identifier or bind-group entry is silently rewritten.
+    if forward_screen_late {
+        // This call is in the engine-owned Forward light epilogue, shared by
+        // ordinary and split MRT. Base/Fill/capture never consume the scratch.
+        out = out.replace(
+            "let receiver = forward_decal_material(",
+            "let receiver = forward_live_decal_material(",
+        );
+        out = crate::resources::try_resolve_imports(&out)
+            .map_err(|reason| SgError::NodeKindForbidden { node: 0, reason })?;
+        for (binding, group, new_binding, name) in [
+            (1, 3, 9, "forward_receiver_g1"),
+            (3, 3, 8, "forward_receiver_mask"),
+            (6, 3, 16, "shadow_vis"),
+            (17, 3, 11, "local_contact_mask"),
+            (18, 3, 10, "sg_contact_sun"),
+            (8, 2, 24, "point_atlas"),
+            (15, 2, 6, "sun_shadow_atlas"),
+        ] {
+            out = out.replace(
+                &format!("@group(1) @binding({binding}) var {name}:"),
+                &format!("@group({group}) @binding({new_binding}) var {name}:"),
+            );
+        }
     }
 
     // Raw vertex modules are composed only after the normal Shader Graph host
@@ -1922,6 +2000,15 @@ vs_nrm = sg_shared.normal;
             reason: format!("raw vertex WGSL: {error}"),
         })?;
         out = composed.source.clone();
+    }
+    if !graph.render_state.screen_space_reflections {
+        // G2.g was a fixed 0.04 and is not used as F0 by lighting.
+        // Preserve the stock export template byte-for-byte; only opted-out hosts
+        // replace their known G2 write or fixed glass-reflection probe.
+        out = out.replace("\r\n", "\n").replace("0.04,\n        clamp(surface.shading_model", "1.0, //%SG_SSR_RECEIVER%\n        clamp(surface.shading_model")
+            .replace("clamp(sg_metal, 0.0, 1.0), 0.04,", "clamp(sg_metal, 0.0, 1.0), 1.0, //%SG_SSR_RECEIVER%")
+            .replace("let refl_uv = screen_probe(p_view, refl_view);", "let refl_uv = vec2f(-1.0); // SSR disabled");
+        out = out.replace("return textureSampleLevel(sg_ssr_delta, material_sampler, uv, 0).rgb;", "return vec3f(0.0);");
     }
     // The late-screen group uses b0 for GI and b17 for the same
     // prepass depth as the Forward fill and base passes.
@@ -2133,12 +2220,25 @@ fn shadow_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result
 // expression also opts in, but a stored numeric neutral (for example 1.00)
 // must not silently force an expensive depth-writing variant.
 fn surface_relief_mask(graph: &ShaderGraph, output: u64) -> [bool; 3] {
-    let node = graph.nodes.iter().find(|n| n.id == output).expect("validated Surface output");
-    [(13, "relief_depth_offset", 0.0), (14, "relief_coverage", 1.0), (15, "relief_visibility", 1.0)]
-        .map(|(socket, name, neutral)| {
-            graph.edges.iter().any(|e| e.to_node == output && e.to_port == socket)
-                || node.defaults.get(name).is_some_and(|s| s.trim().trim_end_matches('f').parse::<f32>().ok() != Some(neutral))
-        })
+    let node = graph
+        .nodes
+        .iter()
+        .find(|n| n.id == output)
+        .expect("validated Surface output");
+    [
+        (13, "relief_depth_offset", 0.0),
+        (14, "relief_coverage", 1.0),
+        (15, "relief_visibility", 1.0),
+    ]
+    .map(|(socket, name, neutral)| {
+        graph
+            .edges
+            .iter()
+            .any(|e| e.to_node == output && e.to_port == socket)
+            || node.defaults.get(name).is_some_and(|s| {
+                s.trim().trim_end_matches('f').parse::<f32>().ok() != Some(neutral)
+            })
+    })
 }
 
 fn surface_block_mode(
@@ -2246,7 +2346,10 @@ fn surface_block_mode(
         }
     }
     if graph.kind == SgKind::Surface && !shadow {
-        for (active, port) in surface_relief_mask(graph, out_id).into_iter().zip(ctx.node(out_id).kind.inputs().iter().skip(13)) {
+        for (active, port) in surface_relief_mask(graph, out_id)
+            .into_iter()
+            .zip(ctx.node(out_id).kind.inputs().iter().skip(13))
+        {
             if active {
                 let expr = ctx.input_expr(out_id, port)?;
                 lines.push(format!("    let sg_{} = {expr};", port.name));
@@ -2828,6 +2931,7 @@ struct Codegen<'g> {
     /// linear_sampler (g1b2), surface/glass — общий material_sampler (g0b4).
     sampler: &'static str,
     material_tables: bool,
+    screen_space_reflections: bool,
     /// Константы в uniform-странице (SG17a): id ноды → (строка, суффикс
     /// чтения). Пустая карта — инлайн-литералы (экспорт/фолбэк сверх лимита).
     consts: HashMap<u64, (usize, &'static str)>,
@@ -3301,6 +3405,7 @@ impl<'g> Codegen<'g> {
             sampler_hints,
             sampler,
             material_tables: matches!(class, SgKind::Surface | SgKind::MaterialPass),
+            screen_space_reflections: graph.render_state.screen_space_reflections,
             consts,
             compute: class == SgKind::Compute,
             post: class == SgKind::Post,
@@ -5657,8 +5762,9 @@ impl<'g> Codegen<'g> {
             }
             let producer = self.node(wire.from_node);
             let (param, clamp) = match &producer.kind {
-                SgNodeKind::TextureAssetParameter { name, legacy_clamp } =>
-                    (Some(name), legacy_clamp.unwrap_or(false)),
+                SgNodeKind::TextureAssetParameter { name, legacy_clamp } => {
+                    (Some(name), legacy_clamp.unwrap_or(false))
+                }
                 _ => (None, false),
             };
             let st = if let Some(name) = param {
@@ -5671,7 +5777,11 @@ impl<'g> Codegen<'g> {
                 param
                     .and_then(|n| self.sampler_hints.get(n))
                     .and_then(|h| h.preset_name())
-                    .unwrap_or(if clamp { "material_sampler_clamp" } else { self.sampler })
+                    .unwrap_or(if clamp {
+                        "material_sampler_clamp"
+                    } else {
+                        self.sampler
+                    })
             } else {
                 &connected
             };
@@ -6319,11 +6429,13 @@ impl<'g> Codegen<'g> {
             SgProbeMode::Refract => "miss_refract_radiance",
             SgProbeMode::Reflect => "miss_radiance",
         };
+        let reflection_disabled = matches!(mode, SgProbeMode::Reflect) && !self.screen_space_reflections;
+        let probe = if reflection_disabled { "vec2f(-1.0)".to_string() } else { format!("screen_probe(p_view, sg{id}_view_ray)") };
         let mut lines = vec![
             format!(
                 "{indent}let sg{id}_view_ray = normalize((frame.view * vec4f({dir}, 0.0)).xyz);"
             ),
-            format!("{indent}let sg{id}_hit = screen_probe(p_view, sg{id}_view_ray);"),
+            format!("{indent}let sg{id}_hit = {probe};"),
         ];
         match mode {
             SgProbeMode::Refract => {
@@ -6339,9 +6451,13 @@ impl<'g> Codegen<'g> {
             }
             SgProbeMode::Reflect => lines.push(format!("{indent}let sg{id}_1 = sg{id}_hit;")),
         }
-        lines.push(format!(
-            "{indent}let sg{id}_0 = select(textureSampleLevel(scene_color, linear_sampler, sg{id}_1, {lod}).rgb, {fallback}({dir}), sg{id}_1.x < 0.0);"
-        ));
+        if reflection_disabled {
+            lines.push(format!("{indent}let sg{id}_0 = {fallback}({dir});"));
+        } else {
+            lines.push(format!(
+                "{indent}let sg{id}_0 = select(textureSampleLevel(scene_color, linear_sampler, sg{id}_1, {lod}).rgb, {fallback}({dir}), sg{id}_1.x < 0.0);"
+            ));
+        }
         lines.push(format!(
             "{indent}let sg{id}_2 = glass_probe_hit(sg{id}_hit);"
         ));

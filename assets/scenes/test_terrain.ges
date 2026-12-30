@@ -46,8 +46,8 @@ scatter_fields:
               transmission: 0.0
               ior: 1.5
               material:
-                uid: 9704703998940252947
-                path: Grass/Grass_export_Mat.gmat
+                uid: 5616381024339591910
+                path: Grass/Grass_HalfLambert.gmat
           density: 10.0
           spacing: 0.5
           slope_max_deg: 60.0
@@ -1088,9 +1088,9 @@ nodes:
     - 100.01017
     - 1.3276224
     - -38.545086
-    rot_x: 0.016662864
-    rot_y: 0.0001055109
-    rot_z: 0.012663877
+    rot_x: 0.016662875
+    rot_y: 0.00010551097
+    rot_z: 0.012663885
   mesh:
     source:
       uid: 399668000712946540
@@ -1125,8 +1125,8 @@ nodes:
         transmission: 0.0
         ior: 1.5
         material:
-          uid: 9704703998940252947
-          path: Grass/Grass_export_Mat.gmat
+          uid: 5616381024339591910
+          path: Grass/Grass_HalfLambert.gmat
 - id: 10278712952208904135
   name: Retro_DNA_Reactor_6m
   kind: mesh
@@ -1136,11 +1136,11 @@ nodes:
     - 0.66197693
     - -26.004217
     rot_x: 0.038610417
-    rot_y: 0.0012011474
-    rot_z: 0.062191285
+    rot_y: 0.0012011478
+    rot_z: 0.062191308
     scale:
-    - 0.9999992
-    - 0.9999976
+    - 0.99999905
+    - 0.99999744
     - 0.99999785
   mesh:
     source:
@@ -1362,8 +1362,8 @@ nodes:
     - 109.207214
     - 0.73517776
     - -22.25174
-    rot_x: 0.01524745
-    rot_y: 0.00063602434
+    rot_x: 0.015247446
+    rot_y: 0.00063602405
     rot_z: 0.08337719
   mesh:
     source:
@@ -2733,9 +2733,9 @@ nodes:
     - 117.89051
     - 1.3789537
     - -19.293173
-    rot_x: -0.00096544845
-    rot_y: -0.000004861597
-    rot_z: 0.010071083
+    rot_x: -0.0009654488
+    rot_y: -0.0000048616007
+    rot_z: 0.010071086
   mesh:
     source:
       uid: 7184530572798422640

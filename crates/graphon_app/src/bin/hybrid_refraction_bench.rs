@@ -1,7 +1,7 @@
 //! Fixed-camera acceptance for the production renderer (no swapchain, UI or Present).
 //! Run from an isolated project copy containing assets/. It never saves project preferences.
 //! Usage: hybrid_refraction_bench MODE SETTINGS_COPY OUT [BOOKMARK=3] [W=2560] [H=1440]
-//!        [WARMUP=24] [FRAMES=60] [BUDGET_MIB=256] [WDDM_HOLD_MS=0].
+//!        [WARMUP=24] [FRAMES=60] [BUDGET_MIB=256] [WDDM_HOLD_MS=0] [COMPACT_IDS=1].
 use graphon_app::{
     asset_ids::{AssetRegistry, ASSETS_ROOT},
     editor_settings::EditorSettings,
@@ -129,11 +129,7 @@ fn gpu() -> (Device, Queue, AdapterInfo) {
 
 fn world(settings: &EditorSettings, bookmark: usize) -> World {
     let registry = AssetRegistry::scan_read_only(Path::new(ASSETS_ROOT));
-    let ges = SceneData::from_ges_str(
-        &fs::read_to_string(SCENE).expect("scratch terrain scene"),
-        &registry,
-    )
-    .expect("terrain scene parse");
+    let ges = SceneData::load(SCENE, &registry).expect("scratch terrain scene with external instances");
     let mut w = World::from_scene_in(&ges, &registry);
     w.apply_render_prefs(&settings.render);
     let camera = settings
@@ -155,7 +151,7 @@ fn main() {
     let a: Vec<_> = std::env::args().skip(1).collect();
     assert!(
         a.len() >= 3,
-        "MODE SETTINGS_COPY OUT [BOOKMARK] [WIDTH] [HEIGHT] [WARMUP] [FRAMES] [BUDGET_MIB] [WDDM_HOLD_MS]"
+        "MODE SETTINGS_COPY OUT [BOOKMARK] [WIDTH] [HEIGHT] [WARMUP] [FRAMES] [BUDGET_MIB] [WDDM_HOLD_MS] [COMPACT_IDS]"
     );
     let mode = match a[0].as_str() {
         "hybrid" => TransparencyMode::Hybrid,
@@ -213,6 +209,7 @@ fn main() {
     let format = TextureFormat::Bgra8UnormSrgb;
     let mut renderer = Renderer::new(&device, format, size, 1.);
     renderer.set_hybrid_refraction_budget(budget);
+    renderer.set_hybrid_refraction_compact_ids(number(10, 1) != 0);
     let target = device.create_texture(&TextureDescriptor {
         label: Some("benchmark output"),
         size: Extent3d {

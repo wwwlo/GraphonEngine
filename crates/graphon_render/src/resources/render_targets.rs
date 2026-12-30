@@ -78,6 +78,8 @@ pub struct RenderTargets {
     pub gbuffer1_tex: Texture,
     pub gbuffer2: TextureView,
     pub sss_profile: TextureView,
+    /// Diffuse/weight after light split; reused for filtered radiance after the X/Y passes.
+    pub(crate) sss_diffuse: TextureView,
     pub(crate) contact_sun: TextureView,
     pub(crate) contact_sun_tex: Texture,
     pub(crate) contact_local: TextureView,
@@ -763,6 +765,13 @@ impl RenderTargets {
             gbuf_formats[1],
             internal,
         ));
+        let (_, sss_diffuse) = rt_texture(
+            device,
+            "sss diffuse / filtered",
+            TextureFormat::Rgba16Float,
+            internal,
+            TextureUsages::empty(),
+        );
         let (_, sss_profile) = rt_texture(
             device,
             "sss profile",
@@ -1437,6 +1446,7 @@ impl RenderTargets {
             gbuffer1_tex,
             gbuffer2,
             sss_profile,
+            sss_diffuse,
             contact_sun,
             contact_sun_tex,
             contact_local,

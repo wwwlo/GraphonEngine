@@ -85,7 +85,7 @@ mod pt_scene_tests {
         scene.instances[0].sectioned = false;
         scene.instances[0].section = u32::MAX;
         let mut budget = crate::stage::pbr_budget::SidedBudget::default();
-        budget.update(&scene);
+        budget.update(&scene, (MAX_GRAPH_DRAWS, MAX_GRAPH_DRAWS));
         assert!(budget.has_sided && !budget.disabled);
         let mut glass = scene.instances[0].clone();
         glass.transparent = true;
@@ -94,8 +94,13 @@ mod pt_scene_tests {
             glass.object_id = 100 + id as u64;
             scene.instances.push(glass.clone());
         }
-        budget.update(&scene);
+        budget.update(&scene, (MAX_GRAPH_DRAWS, MAX_GRAPH_DRAWS));
         assert!(budget.disabled);
+        budget.update(&scene, (MAX_GRAPH_DRAWS * 16, MAX_GRAPH_DRAWS * 16));
+        assert!(
+            !budget.disabled,
+            "a supported 2049th draw must not change sided PBR"
+        );
         let mesh_count = scene.meshes.len();
         let section_base = (0..=mesh_count as u32).collect::<Vec<_>>();
         let mut pbr = PbrSlotPopulationCache::default();
@@ -112,7 +117,7 @@ mod pt_scene_tests {
             );
         }
         scene.instances.truncate(1);
-        budget.update(&scene);
+        budget.update(&scene, (MAX_GRAPH_DRAWS, MAX_GRAPH_DRAWS));
         assert!(budget.has_sided && !budget.disabled);
     }
 

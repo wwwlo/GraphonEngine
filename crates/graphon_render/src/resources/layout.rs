@@ -188,11 +188,9 @@ pub fn cull_compact_ranges(mesh_count: u64, counts: &[u32], instance_capacity: u
 pub fn cull_graph_words_base(mesh_count: u64, instance_capacity: u64) -> u64 {
     cull_list_base(mesh_count) + cull_compact_words(mesh_count, instance_capacity)
 }
-/// Максимум дро-бакетов (вариант × меш × значения параметров) граф-
-/// инстансов за кадр. SG8: бакет ключуется и значениями параметров
-/// (params_key). Transparent global sorting can consume one slot per
-/// refractive instance; reserve enough slots for dense overlapping glass.
-/// Exceeding the fixed GPU slot budget logs an explicit overflow warning.
+/// Initial camera draw-slot reservation, not a per-frame maximum. Sorted glass
+/// can require a slot per instance; additional slots use GraphDrawCapacity.
+/// The legacy constant name also anchors fixed sky/post uniform page indices.
 pub const MAX_GRAPH_DRAWS: usize = 2048;
 /// Максимум draw-слотов MaterialPass за кадр (переходы pass-list'а).
 pub const MAX_MATERIAL_PASS_DRAWS: usize = 128;
@@ -360,6 +358,273 @@ pub fn cull_buffer_size(mesh_count: u64, instance_capacity: u64) -> u64 {
         + instance_capacity)
         * 4
 }
+/// Live GPU reservations, in draw slots. Fixed special SG uniform pages stay in
+/// their legacy locations; extra surface and shadow pages are appended after
+/// the fixed prefix. Camera, shadow and MaterialPass source lists stay dense.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GraphDrawCapacity {
+    pub camera: usize,
+    pub shadow: usize,
+}
+
+impl Default for GraphDrawCapacity {
+    fn default() -> Self {
+        Self {
+            camera: MAX_GRAPH_DRAWS,
+            shadow: MAX_SHADOW_GRAPH_DRAWS,
+        }
+    }
+}
+
+impl GraphDrawCapacity {
+    fn extra_camera(self) -> u64 {
+        (self.camera - MAX_GRAPH_DRAWS) as u64
+    }
+    fn extra_shadow(self) -> u64 {
+        (self.shadow - MAX_SHADOW_GRAPH_DRAWS) as u64
+    }
+    fn extra_source_words(self) -> u64 {
+        (self.extra_camera() + self.extra_shadow()) * GRAPH_SLOT_ENTRIES
+    }
+    fn camera_cull_count(self) -> u64 {
+        (self.camera + MAX_MATERIAL_PASS_DRAWS) as u64
+    }
+
+    pub fn camera_page(self, slot: usize) -> usize {
+        debug_assert!(slot < self.camera);
+        if slot < MAX_GRAPH_DRAWS {
+            slot
+        } else {
+            SG_PARAMS_PAGES + slot - MAX_GRAPH_DRAWS
+        }
+    }
+    pub fn shadow_page(self, slot: usize) -> usize {
+        debug_assert!(slot < self.shadow);
+        if slot < MAX_SHADOW_GRAPH_DRAWS {
+            SG_SHADOW_PARAM_BASE + slot
+        } else {
+            SG_PARAMS_PAGES + self.extra_camera() as usize + slot - MAX_SHADOW_GRAPH_DRAWS
+        }
+    }
+    pub fn pages(self) -> usize {
+        SG_PARAMS_PAGES + self.extra_camera() as usize + self.extra_shadow() as usize
+    }
+    pub fn source_slots(self) -> usize {
+        self.camera + self.shadow + MAX_MATERIAL_PASS_DRAWS
+    }
+
+    pub fn cull_shadow_graph_slot_bytes(self, mesh: u64, slot: usize, inst: u64) -> u32 {
+        cull_graph_slot_bytes(mesh, self.camera + slot, inst)
+    }
+    pub fn cull_material_pass_slot_bytes(self, mesh: u64, slot: usize, inst: u64) -> u32 {
+        cull_graph_slot_bytes(mesh, self.camera + self.shadow + slot, inst)
+    }
+    pub fn cull_phase_words_base(self, mesh: u64, inst: u64) -> u64 {
+        cull_phase_words_base(mesh, inst) + self.extra_source_words()
+    }
+    pub fn cull_late_args_base(self, mesh: u64, inst: u64) -> u64 {
+        cull_late_args_base(mesh, inst) + self.extra_source_words()
+    }
+    pub fn cull_late_list_base(self, mesh: u64, inst: u64) -> u64 {
+        cull_late_list_base(mesh, inst) + self.extra_source_words()
+    }
+    pub fn cull_camera_graph_args_base(self, mesh: u64, late: bool, inst: u64) -> u64 {
+        cull_camera_graph_args_base(mesh, false, inst)
+            + self.extra_source_words()
+            + u64::from(late) * self.camera_cull_count() * CULL_ARGS_STRIDE
+    }
+    pub fn cull_camera_graph_list_base(self, mesh: u64, late: bool, inst: u64) -> u64 {
+        (self.cull_camera_graph_args_base(mesh, true, inst)
+            + self.camera_cull_count() * CULL_ARGS_STRIDE)
+            .next_multiple_of(64)
+            + u64::from(late) * self.camera_cull_count() * GRAPH_SLOT_ENTRIES
+    }
+    pub fn cull_buffer_size(self, mesh: u64, inst: u64) -> u64 {
+        (self.cull_camera_graph_list_base(mesh, true, inst)
+            + self.camera_cull_count() * GRAPH_SLOT_ENTRIES
+            + inst)
+            * 4
+    }
+    pub fn fits(self, mesh: u64, inst: u64, limits: &wgpu::Limits) -> bool {
+        if self.camera > u32::MAX as usize
+            || self.shadow > u32::MAX as usize
+            || mesh > u64::from(u32::MAX)
+            || inst > u64::from(u32::MAX)
+        {
+            return false;
+        }
+        let dynamic_limit = limits.max_buffer_size.min(u64::from(u32::MAX));
+        let storage_limit = dynamic_limit.min(u64::from(limits.max_storage_buffer_binding_size));
+        // Bound usize arithmetic (also on 32-bit hosts) before forming page indices.
+        let source_bytes =
+            (self.camera as u64 + self.shadow as u64 + MAX_MATERIAL_PASS_DRAWS as u64)
+                * GRAPH_SLOT_BYTES;
+        if source_bytes > storage_limit {
+            return false;
+        }
+        self.cull_buffer_size(mesh, inst) <= storage_limit
+            && (self.pages() as u64) * SG_PARAMS_PAGE_BYTES <= dynamic_limit
+    }
+    pub fn reserve(
+        self,
+        camera: usize,
+        shadow: usize,
+        mesh: u64,
+        inst: u64,
+        limits: &wgpu::Limits,
+    ) -> Result<Self, String> {
+        let needed = Self {
+            camera: self.camera.max(camera),
+            shadow: self.shadow.max(shadow),
+        };
+        if !needed.fits(mesh, inst, limits) {
+            // Different scenes can peak in different streams. If retaining both
+            // high-water marks fails, reclaim the unused reservation, without
+            // shedding any draw from this frame.
+            let exact = Self {
+                camera: camera.max(MAX_GRAPH_DRAWS),
+                shadow: shadow.max(MAX_SHADOW_GRAPH_DRAWS),
+            };
+            if exact != needed && exact.fits(mesh, inst, limits) {
+                return Ok(exact);
+            }
+            return Err(format!("GPU draw arena cannot fit {camera} camera and {shadow} shadow slots (mesh capacity {mesh}, instance capacity {inst}; storage binding limit {} bytes, max buffer {} bytes)", limits.max_storage_buffer_binding_size, limits.max_buffer_size));
+        }
+        if needed == self {
+            return Ok(self);
+        }
+        let grow = |old: usize, need: usize| {
+            if need == old {
+                old
+            } else {
+                need.next_power_of_two()
+            }
+        };
+        let geometric = Self {
+            camera: grow(self.camera, needed.camera),
+            shadow: grow(self.shadow, needed.shadow),
+        };
+        Ok(if geometric.fits(mesh, inst, limits) {
+            geometric
+        } else {
+            needed
+        })
+    }
+}
+
+#[cfg(test)]
+mod graph_draw_capacity_tests {
+    use super::*;
+    #[test]
+    fn forward_arena_boundary_preserves_all_reserved_pages_and_fences() {
+        let old = GraphDrawCapacity::default();
+        let m = 17;
+        let i = 16384;
+        let lim = wgpu::Limits::default();
+        let layout = old.reserve(2049, 2051, m, i, &lim).unwrap();
+        assert_eq!(old.reserve(2048, 2048, m, i, &lim).unwrap(), old);
+        assert!(layout.camera >= 2049 && layout.shadow >= 2051);
+        assert_eq!(old.pages(), SG_PARAMS_PAGES);
+        assert_eq!(old.cull_buffer_size(m, i), cull_buffer_size(m, i));
+        for late in [false, true] {
+            assert_eq!(
+                old.cull_camera_graph_args_base(m, late, i),
+                cull_camera_graph_args_base(m, late, i)
+            );
+            assert_eq!(
+                old.cull_camera_graph_list_base(m, late, i),
+                cull_camera_graph_list_base(m, late, i)
+            );
+        }
+        let mut pages = std::collections::BTreeSet::new();
+        // These special pages, including post, sky, compute, particle and MaterialPass,
+        // are referenced by passes outside the camera and shadow emitters.
+        pages.extend(MAX_GRAPH_DRAWS..SG_SHADOW_PARAM_BASE);
+        pages.extend(SG_SHADOW_PARAM_BASE + MAX_SHADOW_GRAPH_DRAWS..SG_PARAMS_PAGES);
+        for slot in 0..layout.camera {
+            assert!(pages.insert(layout.camera_page(slot)));
+        }
+        for slot in 0..layout.shadow {
+            assert!(pages.insert(layout.shadow_page(slot)));
+        }
+        assert_eq!(
+            pages.into_iter().collect::<Vec<_>>(),
+            (0..layout.pages()).collect::<Vec<_>>()
+        );
+        let end_camera =
+            u64::from(cull_graph_slot_bytes(m, layout.camera - 1, i)) + GRAPH_SLOT_BYTES;
+        let start_shadow = u64::from(layout.cull_shadow_graph_slot_bytes(m, 0, i));
+        let end_shadow = u64::from(layout.cull_shadow_graph_slot_bytes(m, layout.shadow - 1, i))
+            + GRAPH_SLOT_BYTES;
+        let start_material = u64::from(layout.cull_material_pass_slot_bytes(m, 0, i));
+        assert_eq!((end_camera, end_shadow), (start_shadow, start_material));
+        assert_eq!(
+            start_material + MAX_MATERIAL_PASS_DRAWS as u64 * GRAPH_SLOT_BYTES,
+            layout.cull_phase_words_base(m, i) * 4
+        );
+        let slots = layout.camera_cull_count();
+        assert_eq!(
+            layout.cull_camera_graph_args_base(m, true, i)
+                - layout.cull_camera_graph_args_base(m, false, i),
+            slots * CULL_ARGS_STRIDE
+        );
+        assert_eq!(
+            layout.cull_camera_graph_list_base(m, true, i)
+                - layout.cull_camera_graph_list_base(m, false, i),
+            slots * GRAPH_SLOT_ENTRIES
+        );
+        assert!(
+            layout.cull_camera_graph_args_base(m, true, i) + slots * CULL_ARGS_STRIDE
+                <= layout.cull_camera_graph_list_base(m, false, i)
+        );
+        assert_eq!(
+            layout.cull_buffer_size(m, i),
+            4 * (layout.cull_camera_graph_list_base(m, true, i) + slots * GRAPH_SLOT_ENTRIES + i)
+        );
+    }
+
+    #[test]
+    fn forward_arena_reclaims_old_stream_when_next_scene_needs_other_stream() {
+        let camera_heavy = GraphDrawCapacity {
+            camera: 4096,
+            ..Default::default()
+        };
+        let shadow_heavy = GraphDrawCapacity {
+            shadow: 8192,
+            ..Default::default()
+        };
+        let (m, i) = (8, 16384);
+        let mut limits = wgpu::Limits::default();
+        limits.max_storage_buffer_binding_size = shadow_heavy
+            .cull_buffer_size(m, i)
+            .max(camera_heavy.cull_buffer_size(m, i));
+        assert!(camera_heavy.fits(m, i, &limits) && shadow_heavy.fits(m, i, &limits));
+        assert_eq!(
+            camera_heavy.reserve(100, 8192, m, i, &limits).unwrap(),
+            shadow_heavy
+        );
+        assert!(camera_heavy.reserve(4096, 8192, m, i, &limits).is_err());
+    }
+
+    #[test]
+    fn forward_arena_hardware_limit_prefers_exact_fit_and_reports_overflow() {
+        let (m, i) = (8, 16384);
+        let old = GraphDrawCapacity::default();
+        let exact = GraphDrawCapacity {
+            camera: old.camera + 1,
+            ..old
+        };
+        let mut limits = wgpu::Limits::default();
+        limits.max_storage_buffer_binding_size = exact.cull_buffer_size(m, i);
+        assert_eq!(old.reserve(2049, 0, m, i, &limits).unwrap(), exact);
+        assert!(old.reserve(2050, 0, m, i, &limits).is_err());
+        assert!(old.reserve(usize::MAX, 0, m, i, &limits).is_err());
+        assert!(old.reserve(0, usize::MAX, m, i, &limits).is_err());
+        assert!(old.reserve(0, 0, u64::MAX, i, &limits).is_err());
+        assert!(old.reserve(0, 0, m, u64::MAX, &limits).is_err());
+    }
+}
+
 /// Слов в буфере до конца аргументов: заголовок + аргументы всех трёх
 /// регионов (opaque, trans, forward).
 pub fn cull_header_args_words(mesh_count: u64) -> u64 {

@@ -1097,3 +1097,8 @@ cube не добавляются в материальный R8/R16 array-пул
 Пакетная миграция старых авторских графов с резервной копией и проверкой совместимости: [SHADER_GRAPH_MIGRATION.md](SHADER_GRAPH_MIGRATION.md).
 
 См. [водный шейдер и параметры](WATER_RENDERING.md) и [GPU Parameter Arena (экспериментальная инфраструктура)](SHADER_GRAPH_GPU_PARAMETER_ARENA.md).
+
+
+### Экранные отражения для отдельного Shader Graph
+
+На вкладке «Детали» без выделенной ноды, в настройках рендеринга Surface/Glass: «Экранные отражения (SSR)». По умолчанию включено, старые `.gsg` сохраняют поведение. При выключении сохраняется `render_state.screen_space_reflections: false`; глобальный SSR и видимость объекта в отражениях других объектов не меняются. Для generated Surface (Deferred/Forward) SSR пропускает трассировку этого получателя, включая BVH fallback, использует IBL/пробы и не смешивает старую историю SSR. Нода Sample SSR возвращает 0. Для Glass отключается Screen Probe Reflect и встроенная отражённая проба, но не Screen Probe Refract; сохраняется настроенный reflection miss. Явные пользовательские raw WGSL/произвольные чтения Scene Color не переинтерпретируются. Перезапуск движка не требуется: сохранение графа меняет ключ варианта. Экспорт WGSL выключенного графа хранит render_state в проверяемом graphon-export-v1 sidecar.

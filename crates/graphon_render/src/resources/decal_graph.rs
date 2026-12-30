@@ -26,12 +26,12 @@ pub(crate) fn create_pipeline(
             module: decal_shader,
             entry_point: Some("fs_decal"),
             targets: &[
-                // MRT0 light_buffer — декали его не пишут, но пасс связан
-                // с 6-таргетным фреймбуфером.
+                // OIT is not running yet. Its independently cleared RGBA16F
+                // accumulation attachment holds the per-channel decal coefficients.
                 Some(ColorTargetState {
-                    format: gbuffer_spec::light_buffer_format(),
+                    format: TextureFormat::Rgba16Float,
                     blend: None,
-                    write_mask: ColorWrites::empty(),
+                    write_mask: ColorWrites::ALL,
                 }),
                 Some(ColorTargetState {
                     format: gbuffer_spec::gbuffer_formats(normals_mode)[0],

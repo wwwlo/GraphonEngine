@@ -3261,3 +3261,22 @@ fn spom_authored_surface_defaults_opt_in_without_an_edge() {
     let shadow = shadow_fragment_source(SG_SHADOW_WGSL, &g, &BTreeMap::new(), &NoFnSource, &Default::default()).unwrap();
     assert!(!shadow.contains("let sg_relief_visibility"));
 }
+
+#[test]
+fn per_shader_screen_space_reflections_roundtrip_and_fill_marker() {
+    let mut g = ShaderGraph::new_surface("SSR receiver");
+    let original = g.structure_key();
+    assert!(g.render_state.screen_space_reflections);
+    assert!(!g.to_gsg_string().unwrap().contains("screen_space_reflections"));
+    g.render_state.screen_space_reflections = false;
+    let yaml = g.to_gsg_string().unwrap();
+    assert_ne!(original, g.structure_key());
+    assert!(!ShaderGraph::from_gsg_str(&yaml).unwrap().render_state.screen_space_reflections);
+    let exported = fragment_source_export(MESH_WGSL, &g, &super::super::NoFnSource).unwrap();
+    assert!(!crate::shader_graph_import::wgsl_to_graph(&exported).unwrap().render_state.screen_space_reflections);
+    for base in [MESH_WGSL, crate::shader_graph::MESH_FORWARD_FILL_WGSL] {
+        let source = fragment_source(base, Some(&g)).unwrap();
+        validate_wgsl(&source).unwrap();
+        assert!(source.contains("1.0, //%SG_SSR_RECEIVER%"));
+    }
+}

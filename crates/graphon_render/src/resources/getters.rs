@@ -487,13 +487,19 @@ impl FrameResources {
     }
 
     pub(crate) fn late_draw_args(&self, mesh: usize, lod: usize, region: CullRegion) -> u64 {
-        (cull_late_args_base(self.frame_mesh_count, self.instance_capacity) - CULL_ARGS_BASE) * 4
+        (self
+            .graph_draw_capacity
+            .cull_late_args_base(self.frame_mesh_count, self.instance_capacity)
+            - CULL_ARGS_BASE)
+            * 4
             + self.indirect_args_offset(mesh, lod, region)
     }
 
     pub(crate) fn late_geometry_offset(&self, mesh: usize, lod: usize, region: CullRegion) -> u32 {
         self.cull_geometry_offset(mesh, lod, region)
-            + ((cull_late_list_base(self.frame_mesh_count, self.instance_capacity)
+            + ((self
+                .graph_draw_capacity
+                .cull_late_list_base(self.frame_mesh_count, self.instance_capacity)
                 - cull_list_base(self.frame_mesh_count))
                 * 4) as u32
     }
@@ -507,14 +513,20 @@ impl FrameResources {
         if !self.frame_two_phase {
             return byte_offset;
         }
-        ((cull_camera_graph_list_base(self.frame_mesh_count, late, self.instance_capacity)
-            + self.camera_graph_slot(byte_offset) * GRAPH_SLOT_ENTRIES)
+        ((self.graph_draw_capacity.cull_camera_graph_list_base(
+            self.frame_mesh_count,
+            late,
+            self.instance_capacity,
+        ) + self.camera_graph_slot(byte_offset) * GRAPH_SLOT_ENTRIES)
             * 4) as u32
     }
     pub(crate) fn camera_graph_indirect_offset(&self, gd: &GraphDraw, late: bool) -> Option<u64> {
         self.frame_two_phase.then(|| {
-            (cull_camera_graph_args_base(self.frame_mesh_count, late, self.instance_capacity)
-                + self.camera_graph_slot(gd.byte_offset) * CULL_ARGS_STRIDE)
+            (self.graph_draw_capacity.cull_camera_graph_args_base(
+                self.frame_mesh_count,
+                late,
+                self.instance_capacity,
+            ) + self.camera_graph_slot(gd.byte_offset) * CULL_ARGS_STRIDE)
                 * 4
         })
     }
@@ -539,7 +551,7 @@ impl FrameResources {
     pub(crate) fn material_pass_camera_offset(&self, draw: &MaterialPassDraw) -> u32 {
         match (self.frame_two_phase, draw.camera_slot) {
             (true, Some(slot)) => {
-                ((cull_camera_graph_list_base(
+                ((self.graph_draw_capacity.cull_camera_graph_list_base(
                     self.frame_mesh_count,
                     false,
                     self.instance_capacity,
@@ -557,7 +569,7 @@ impl FrameResources {
     ) {
         if self.frame_two_phase {
             if let Some(slot) = draw.camera_slot {
-                let at = cull_camera_graph_args_base(
+                let at = self.graph_draw_capacity.cull_camera_graph_args_base(
                     self.frame_mesh_count,
                     false,
                     self.instance_capacity,
@@ -575,7 +587,11 @@ impl FrameResources {
 
     /// Byte offset of GPU-generated late dispatch (x,y,z).
     pub fn late_cull_dispatch_offset(&self) -> u64 {
-        (cull_phase_words_base(self.frame_mesh_count, self.instance_capacity) + 4) * 4
+        (self
+            .graph_draw_capacity
+            .cull_phase_words_base(self.frame_mesh_count, self.instance_capacity)
+            + 4)
+            * 4
     }
 
     /// Группа forward-пасса стекла.
@@ -890,11 +906,15 @@ impl FrameResources {
 
     /// Свет-группа forward-пасса по паритету (shadow_vis истории кадра).
     pub fn fwd_light_group(&self, parity: u32) -> &BindGroup {
-        if parity.is_multiple_of(2) {
-            &self.groups.fwd_light_a
-        } else {
-            &self.groups.fwd_light_b
-        }
+        &self.groups.fwd_fill[(parity % 2) as usize]
+    }
+
+    pub(crate) fn fwd_receiver_group(&self, parity: u32, live_sss: bool) -> &BindGroup {
+        &self.groups.fwd_receiver[live_sss as usize][(parity % 2) as usize]
+    }
+
+    pub(crate) fn fwd_late_receiver_group(&self, parity: u32, live_sss: bool) -> &BindGroup {
+        &self.groups.fwd_late_receiver[live_sss as usize][(parity % 2) as usize]
     }
 
     /// Группа бейка спекулярного IBL (источник неба + мипы кубмапы +

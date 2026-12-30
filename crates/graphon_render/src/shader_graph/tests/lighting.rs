@@ -1218,3 +1218,30 @@ fn vgsf_nodes_use_current_late_bindings() {
         }
     }
 }
+
+#[test]
+fn forward_late_shares_receiver_and_geometry_shadow_atlas_bindings() {
+    for shadow in [SgNodeKind::ShadowAtten, SgNodeKind::PointShadowAtten] {
+        let mut g = ShaderGraph::new_surface("late light aliases");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, shadow),
+            n(2, 0.0, 0.0, SgNodeKind::SampleScreenGi),
+            n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ];
+        g.edges = vec![e(1, 0, 3, 3), e(2, 0, 3, 0)];
+        let late = forward_fragment_late_source_with(
+            &g,
+            &BTreeMap::new(),
+            &NoFnSource,
+            &SgCustomParams::default(),
+        )
+        .unwrap();
+        validate_wgsl(&late).unwrap();
+        assert!(late.contains("let receiver = forward_live_decal_material("));
+        for (binding, name) in [(6, "sun_shadow_atlas"), (24, "point_atlas")] {
+            assert!(late.contains(&format!("@group(2) @binding({binding}) var {name}:")));
+        }
+        assert!(!late.contains("var sg_shadow_atlas:"));
+        assert!(!late.contains("var sg_point_atlas:"));
+    }
+}

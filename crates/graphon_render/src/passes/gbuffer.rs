@@ -765,6 +765,9 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
                 )
             } else {
                 match pipes {
+                    Some(p) if ctx.resources.frame_forward_fill_reuse =>
+                        p.prelit_fill.as_ref().map(|(a, b)| (a,b))
+                            .expect("frame certified every Forward draw"),
                     Some(p) => (&p.fill, &p.fill_skinned),
                     None => ctx.resources.gbuffer_fill_pipeline.draw_pair(
                         &ctx.resources.gbuffer_fill_skinned_pipeline,

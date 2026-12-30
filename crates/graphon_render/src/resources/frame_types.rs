@@ -6,8 +6,9 @@ pub(crate) struct RtGroups {
     pub(crate) light_a: BindGroup,
     pub(crate) light_b: BindGroup,
     /// Световой набор forward-пасса (по паритету shadow_vis).
-    pub(crate) fwd_light_a: BindGroup,
-    pub(crate) fwd_light_b: BindGroup,
+    pub(crate) fwd_fill: [BindGroup; 2],
+    pub(crate) fwd_receiver: [[BindGroup; 2]; 2],
+    pub(crate) fwd_late_receiver: [[BindGroup; 2]; 2],
     pub(crate) sky: BindGroup,
     /// GTAO: main (raw → ao_raw) и денойз ×2 (ao_raw→ao_hist→ssao).
     pub(crate) gtao_main: BindGroup,
@@ -116,6 +117,7 @@ pub(crate) struct RtGroups {
 pub(crate) struct RtLayouts<'a> {
     pub(crate) light: &'a BindGroupLayout,
     pub(crate) fwd_light: &'a BindGroupLayout,
+    pub(crate) fwd_late_light: &'a BindGroupLayout,
     pub(crate) sky: &'a BindGroupLayout,
     pub(crate) composite: &'a BindGroupLayout,
     pub(crate) blit: &'a BindGroupLayout,
@@ -167,11 +169,13 @@ pub(crate) struct SurfaceForwardPipes {
     pub(crate) early_depth: Option<(RenderPipeline, RenderPipeline)>,
     pub(crate) fill: RenderPipeline,
     pub(crate) fill_skinned: RenderPipeline,
+    pub(crate) prelit_fill: Option<(RenderPipeline, RenderPipeline)>,
     pub(crate) lit: RenderPipeline,
     pub(crate) lit_skinned: RenderPipeline,
     /// Static generated Surface variant using the exact Fill vertex entry.
     pub(crate) lit_fill_depth: Option<RenderPipeline>,
     pub(crate) late: Option<SurfaceLatePipes>,
+    pub(crate) late_sss: Option<SurfaceLatePipes>,
 }
 
 /// Planar-зеркальные копии lit-пайплайнов surface-варианта (доработка
@@ -268,6 +272,11 @@ pub(crate) struct MaterialTarget {
     pub last_used: u64,
 }
 
+pub(crate) struct GlassOitPipeline {
+    pub pipeline: RenderPipeline,
+    pub independent_of_hdr: bool,
+}
+
 pub(crate) struct SurfaceVariant {
     pub uid: u64,
     /// Хэш набора статических значений (SG11b): 0 — дефолты.
@@ -290,7 +299,7 @@ pub(crate) struct SurfaceVariant {
     pub glass_zwrite: bool,
     /// Weighted blended OIT pipeline for Alpha/Additive glass graphs.
     /// Replace/refraction variants keep this None and use globally sorted draws.
-    pub glass_oit: Option<RenderPipeline>,
+    pub glass_oit: Option<GlassOitPipeline>,
     /// Native per-pixel gather/replay. None for raw WGSL, unsupported devices or compile failure.
     pub hybrid: Option<super::hybrid_material::HybridMaterial>,
     /// Glass material motion pass; fragment discard and alpha match glass color.
@@ -531,6 +540,7 @@ pub struct FrameResources {
     #[allow(dead_code)]
     pub(crate) bgl_light: BindGroupLayout,
     pub(crate) bgl_forward_light: BindGroupLayout,
+    pub(crate) bgl_forward_late_light: BindGroupLayout,
     /// Режим кодирования нормалей GBuffer1 (выбор редактора, константа для
     /// игры). Меняется через `ensure_gbuffer_normals_mode` — ребилд таргетов,
     /// gbuffer-семейства пайплайнов и SG-кешей (образец ensure_shadow_atlas).
@@ -662,6 +672,7 @@ pub struct FrameResources {
     /// перезаливается (матрица/цвет едут в uniform).
     pub(crate) surface_flash_verts_uploaded: usize,
     pub light_pipeline: RenderPipeline,
+    pub(crate) prelit_light_pipeline: super::frame_init::PrelitLightPipeline,
     pub(crate) sss_diffusion: super::SssDiffusion,
     pub(crate) contact_shadows: super::ContactShadows,
     /// Универсальный пасс (SG21c): свободный граф-замена deferred light.
@@ -738,7 +749,10 @@ pub struct FrameResources {
     pub(crate) frame_history_hiz_scheduled: bool,
     /// Restart-only rollout flag. Leave the extra PSO unbuilt by default.
     pub(crate) forward_exact_depth_enabled: bool,
+    pub(crate) forward_fill_reuse_enabled: bool,
+    pub(crate) frame_forward_fill_reuse: bool,
     pub(crate) frame_forward_depth_matched: bool,
+    pub(crate) frame_forward_sss_valid: bool,
     /// Отсев кастеров теней (38c): компакция в per-(объём, меш) списки.
     pub shadow_cull_pipeline: wgpu::ComputePipeline,
     /// FSR 1.0 (фаза 5): апскейл EASU и шарпенинг RCAS.
@@ -860,6 +874,7 @@ pub struct FrameResources {
     /// Вместимость cull-буфера и слотов теней в мешах; растёт с библиотекой
     /// (`ensure_cull_capacity`).
     pub(crate) cull_capacity: u64,
+    pub(crate) graph_draw_capacity: GraphDrawCapacity,
     /// Отсев кастеров теней (38c): заголовок + indirect-аргументы +
     /// per-(объём, меш) списки; пишет cs_shadow_cull, читают shadow-пассы.
     pub shadow_cull_buffer: Buffer,
@@ -898,8 +913,8 @@ pub struct FrameResources {
     pub particle_buffer: Buffer,
     pub(crate) particle_capacity: u64,
     pub particle_params_buffer: Buffer,
-    /// Страницы параметров графов (SG8): MAX_GRAPH_DRAWS под surface/glass
-    /// слоты + SG_POST_PARAM_PAGES под пост-цепочку. Статичен по размеру.
+    /// SG8 pages: fixed sky/post/compute/particle region, with overflow
+    /// camera/shadow pages appended when the frame reservation grows.
     pub graph_params_buffer: Buffer,
     pub particle_vertex_buffer: Buffer,
     /// UI-атлас и динамические буферы игрового UI (Этап 1, docs/ui.md).
@@ -955,6 +970,7 @@ pub struct FrameResources {
     /// True only when the current transparent frame can use weighted OIT
     /// without crossing a refractive/Replace layer.
     pub(crate) frame_transparency_oit: bool,
+    pub(crate) oit_hdr_mips: crate::passes::forward::hdr_mips::OitHdrMips,
     pub(crate) hybrid: super::hybrid_frame::HybridFrame,
     pub(crate) hybrid_default: Option<super::hybrid_material::HybridMaterial>,
     /// То же для непрозрачного forward (render_path=Forward, пасс
@@ -1317,6 +1333,7 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_shadow_cull: BindGroupLayout,
     pub(crate) bgl_light: BindGroupLayout,
     pub(crate) bgl_forward_light: BindGroupLayout,
+    pub(crate) bgl_forward_late_light: BindGroupLayout,
     pub(crate) bgl_sky: BindGroupLayout,
     /// Бейк спекулярного IBL (env_spec_bake.wgsl): источник неба + мипы
     /// кубмапы storage + BRDF LUT storage.
@@ -1464,6 +1481,7 @@ pub(crate) struct FramePipelines {
     pub(crate) outline_edge_pipeline: RenderPipeline,
     pub(crate) grid_pipeline: RenderPipeline,
     pub(crate) light_pipeline: RenderPipeline,
+    pub(crate) prelit_light_pipeline: super::frame_init::PrelitLightPipeline,
     pub(crate) sky_pipeline: RenderPipeline,
     pub(crate) probe_sky_pipeline: RenderPipeline,
     /// Бейк спекулярного IBL: префильтр кубмапы окружения + BRDF LUT

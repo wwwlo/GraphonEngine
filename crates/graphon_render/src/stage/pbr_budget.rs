@@ -1,7 +1,9 @@
 //! A sided stock draw must never steal a required SG camera/shadow draw slot.
 //! Budget at structural changes, before Object upload. Visibility/motion can only
 //! reduce the bound; mirrored and degenerate matrices are already budgeted.
-use crate::resources::{CULL_LOD_MAX, GRAPH_SLOT_ENTRIES, MAX_GRAPH_DRAWS, MAX_SHADOW_GRAPH_DRAWS};
+use crate::resources::{CULL_LOD_MAX, GRAPH_SLOT_ENTRIES};
+#[cfg(test)]
+use crate::resources::{MAX_GRAPH_DRAWS, MAX_SHADOW_GRAPH_DRAWS};
 use crate::{
     mesh::MeshLibrary,
     procedural_scatter::ScatterScene,
@@ -39,13 +41,16 @@ fn bounded_chunks(n: usize, lods: usize, parity_groups: usize, isolated: bool) -
     per_level.saturating_mul(lods)
 }
 
-fn over_budget(cpu: (usize, usize), tiles: (usize, usize)) -> bool {
-    cpu.0.saturating_add(tiles.0) > MAX_GRAPH_DRAWS
-        || cpu.1.saturating_add(tiles.1) > MAX_SHADOW_GRAPH_DRAWS
+fn over_budget(cpu: (usize, usize), tiles: (usize, usize), limit: (usize, usize)) -> bool {
+    cpu.0.saturating_add(tiles.0) > limit.0 || cpu.1.saturating_add(tiles.1) > limit.1
 }
 
 impl SidedBudget {
-    pub fn update(&mut self, snapshot: &RenderSnapshot) {
+    pub(super) fn procedural_slots(&self) -> (usize, usize) {
+        self.tiles
+    }
+
+    pub fn update(&mut self, snapshot: &RenderSnapshot, limit: (usize, usize)) {
         let changes = snapshot.foliage.instance_changes(&snapshot.instances);
         let mesh_key = Arc::downgrade(&snapshot.meshes);
         let rebuild = !self.meshes.ptr_eq(&mesh_key)
@@ -166,7 +171,7 @@ impl SidedBudget {
             }
             self.scatter = scatter;
         }
-        let disable = self.has_sided && over_budget(self.cpu, self.tiles);
+        let disable = self.has_sided && over_budget(self.cpu, self.tiles, limit);
         if disable && !self.disabled {
             log::warn!("Stock PBR face culling disabled: CPU draw slot upper bound {:?} plus procedural reservations {:?}; preserving geometry with two-sided pipelines", self.cpu,self.tiles);
         }
@@ -181,10 +186,19 @@ mod tests {
     fn exact_boundary_includes_procedural_reservations_and_separate_shadow_cap() {
         assert!(!over_budget(
             (MAX_GRAPH_DRAWS - 2, MAX_SHADOW_GRAPH_DRAWS - 3),
-            (2, 3)
+            (2, 3),
+            (MAX_GRAPH_DRAWS, MAX_SHADOW_GRAPH_DRAWS)
         ));
-        assert!(over_budget((MAX_GRAPH_DRAWS - 1, 0), (2, 0)));
-        assert!(over_budget((0, MAX_SHADOW_GRAPH_DRAWS - 1), (0, 2)));
+        assert!(over_budget(
+            (MAX_GRAPH_DRAWS - 1, 0),
+            (2, 0),
+            (MAX_GRAPH_DRAWS, MAX_SHADOW_GRAPH_DRAWS)
+        ));
+        assert!(over_budget(
+            (0, MAX_SHADOW_GRAPH_DRAWS - 1),
+            (0, 2),
+            (MAX_GRAPH_DRAWS, MAX_SHADOW_GRAPH_DRAWS)
+        ));
     }
     #[test]
     fn conservative_budget_covers_fragmented_signs_lod_and_individually_sorted_glass() {

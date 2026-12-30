@@ -113,6 +113,14 @@ CSM/point-shadow не используют camera-only отбрасывание.
   `particles_distortion` выполняет отдельный grab `fogged → scene_color`
   для hot-air; позже `forward_scene_color_pyramid` снова снимает
   окончательный HDR фон и mip-цепочку после всех post-fog эффектов.
+  По умолчанию `GRAPHON_OIT_DEFER_HDR_MIPS=1` оставляет обязательный mip 0,
+  но пропускает обе mip-цепочки при экранно-независимом Weighted OIT (без
+  пользовательских Particle Shader Graph). Доказательство учитывает зависимости
+  всех Glass entry points по скомпилированному WGSL. При выходе из этого пути
+  прошлые цепочки достраиваются до первой графической стадии, в частности до
+  чтения GlassDepth. При пересоздании RT прежние цепочки инвалидируются.
+  Sorted/Hybrid и произвольный порядок стадий с поздними HDR-записями
+  сохраняют полные цепочки. Само резервирование mip-памяти не меняется.
   `forward_transparent` копирует этот immutable background в
   `transparency_color` и смешивает SG Glass Alpha/Additive;
   `forward_refraction` добавляет refractive/default/Replace материалы.

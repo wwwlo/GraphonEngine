@@ -713,7 +713,9 @@ impl FrameResources {
             "instance count {count} exceeds GPU storage-buffer capacity {max_capacity}"
         );
         let capacity = count.next_power_of_two().min(max_capacity);
-        let cull_bytes = cull_buffer_size(self.cull_capacity, capacity);
+        let cull_bytes = self
+            .graph_draw_capacity
+            .cull_buffer_size(self.cull_capacity, capacity);
         assert!(
             cull_bytes <= limits.max_buffer_size
                 && cull_bytes <= u64::from(limits.max_storage_buffer_binding_size)
@@ -788,6 +790,81 @@ impl FrameResources {
         true
     }
 
+    /// Allocate for the emitted frame before queuing any writes to the cull
+    /// buffer. GPU descriptor offsets must remain representable as u32.
+    pub(crate) fn ensure_graph_draw_capacity(
+        &mut self,
+        device: &Device,
+        camera: usize,
+        shadow: usize,
+    ) -> Result<bool, String> {
+        if camera <= self.graph_draw_capacity.camera && shadow <= self.graph_draw_capacity.shadow {
+            return Ok(false);
+        }
+        let layout = self.graph_draw_capacity.reserve(
+            camera,
+            shadow,
+            self.cull_capacity,
+            self.instance_capacity,
+            &device.limits(),
+        )?;
+        Ok(self.set_graph_draw_capacity(device, layout))
+    }
+
+    pub(crate) fn set_graph_draw_capacity(
+        &mut self,
+        device: &Device,
+        layout: GraphDrawCapacity,
+    ) -> bool {
+        if layout == self.graph_draw_capacity {
+            return false;
+        }
+        let cull_bytes = layout.cull_buffer_size(self.cull_capacity, self.instance_capacity);
+        self.cull_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("expanded camera and shadow draw lists"),
+            size: cull_bytes,
+            usage: BufferUsages::STORAGE
+                | BufferUsages::INDIRECT
+                | BufferUsages::COPY_DST
+                | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        self.graph_params_buffer = graphon_gfx::create_buffer_with_sharing(
+            device,
+            &BufferDescriptor {
+                label: Some("expanded SG draw pages"),
+                size: layout.pages() as u64 * SG_PARAMS_PAGE_BYTES,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+            graphon_gfx::device_has_async_compute(device),
+        );
+        self.graph_draw_capacity = layout;
+        self.geometry_group = Self::build_geometry_group(
+            device,
+            &self.bgl_geometry,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.prev_skin_palette_buffer,
+        );
+        self.cull_group = Self::build_cull_group(
+            device,
+            &self.bgl_cull_compute,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.occl_params_buffer,
+            &self.rt.occlusion_hiz.view,
+            &self.occl_counters,
+            &self.occl_stats_buffer,
+            &self.occl_flags,
+        );
+        self.rebuild_geometry_sg_group(device);
+        self.rebuild_rt_groups(device);
+        self.rebind_material_post_groups(device);
+        true
+    }
+
     pub fn ensure_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
         self.ensure_shadow_cull_capacity(
             device,
@@ -810,7 +887,9 @@ impl FrameResources {
         self.cull_capacity = capacity;
         self.cull_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("cull buffer"),
-            size: cull_buffer_size(capacity, self.instance_capacity),
+            size: self
+                .graph_draw_capacity
+                .cull_buffer_size(capacity, self.instance_capacity),
             usage: BufferUsages::STORAGE
                 | BufferUsages::INDIRECT
                 | BufferUsages::COPY_DST
@@ -1388,6 +1467,7 @@ impl FrameResources {
             RtLayouts {
                 light: &self.bgl_light,
                 fwd_light: &self.bgl_forward_light,
+                fwd_late_light: &self.bgl_forward_late_light,
                 sky: &self.bgl_sky,
                 composite: &self.bgl_composite,
                 blit: &self.bgl_blit,
@@ -3390,6 +3470,15 @@ impl FrameResources {
         {
             variant.glass_oit = None;
         }
+        if let Some(oit) = &mut variant.glass_oit {
+            let entry = if graph.render_state.blend == crate::shader_graph::SgBlend::Additive {
+                "fs_glass_oit_additive"
+            } else {
+                "fs_glass_oit_alpha"
+            };
+            oit.independent_of_hdr =
+                crate::passes::forward::hdr_mips::independent_of_hdr(&native_src, entry);
+        }
         if graph.kind == SgKind::Surface && variant.error.is_none() {
             let depth_src = Self::surface_depth_graph(graph).and_then(|depth_graph| {
                 shader_graph::fragment_source_with(template, &depth_graph, statics, fns, custom)
@@ -4232,7 +4321,12 @@ impl FrameResources {
             }
             SgKind::Glass => {
                 let glass = self.build_glass_pipeline(device, module, label, state);
-                let glass_oit = self.build_glass_oit_pipeline(device, module, label, state);
+                let glass_oit = self
+                    .build_glass_oit_pipeline(device, module, label, state)
+                    .map(|pipeline| GlassOitPipeline {
+                        pipeline,
+                        independent_of_hdr: false,
+                    });
                 let glass_motion =
                     self.build_glass_motion_pipeline(device, module, label, state, false, false);
                 let glass_deform_motion =
@@ -4804,6 +4898,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         fill_module: &wgpu::ShaderModule,
         label: &str,
         state: crate::shader_graph::SgRenderState,
+        prelit_source: Option<&str>,
         try_fill_depth: bool,
     ) -> crate::resources::SurfaceForwardPipes {
         let fill_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -4887,7 +4982,25 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             stencil: Default::default(),
             bias: Default::default(),
         };
+        // A validation failure in the optional specialization must not take
+        // down either of the stock Forward pipelines.
+        let prelit_fill = prelit_source.and_then(|source| {
+            let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let shader = device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("Forward prelit color in Fill"),
+                source: ShaderSource::Wgsl(source.into()),
+            });
+            let targets = gbuffer_target_states(self.normals_mode);
+            let pipe = |entry, skinned| mk(fill_module, &shader, &fill_layout,
+                entry, "fs_forward_fill", &targets, fill_depth.clone(), skinned);
+            let pair = (pipe("vs_mesh", false), pipe("vs_mesh_skinned", true));
+            if let Some(error) = captured_validation_error(device, guard) {
+                log::warn!("{label}: Forward prelit Fill unavailable: {error}");
+                None
+            } else { Some(pair) }
+        });
         let mut pipes = crate::resources::SurfaceForwardPipes {
+            prelit_fill,
             early_depth: None,
             fill: mk(
                 fill_module,
@@ -4932,6 +5045,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             ),
             lit_fill_depth: None,
             late: None,
+            late_sss: None,
         };
         if try_fill_depth {
             // Validate independently: layout/driver rejection must keep the
@@ -4967,22 +5081,35 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         module: &wgpu::ShaderModule,
         label: &str,
         state: crate::shader_graph::SgRenderState,
+        split_sss: bool,
     ) -> crate::resources::SurfaceLatePipes {
         let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some(label),
             bind_group_layouts: &[
                 Some(&self.bgl_frame),
-                Some(&self.bgl_forward_light),
+                Some(&self.bgl_forward_late_light),
                 Some(&self.bgl_geometry_sg),
                 Some(&self.bgl_sg_screen_indirect),
             ],
             immediate_size: 0,
         });
-        let targets = [Some(ColorTargetState {
-            format: gbuffer_spec::light_buffer_format(),
-            blend: None,
-            write_mask: ColorWrites::ALL,
-        })];
+        let target = |format| {
+            Some(ColorTargetState {
+                format,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })
+        };
+        let targets = [
+            target(gbuffer_spec::light_buffer_format()),
+            target(TextureFormat::Rgba16Float),
+            target(TextureFormat::Rgba32Uint),
+        ];
+        let active_targets = if split_sss {
+            &targets[..]
+        } else {
+            &targets[..1]
+        };
         let static_buffers = [Some(vertex_layout())];
         let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
         let make = |skinned: bool| {
@@ -5005,8 +5132,12 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 },
                 fragment: Some(FragmentState {
                     module,
-                    entry_point: Some("fs_forward"),
-                    targets: &targets,
+                    entry_point: Some(if split_sss {
+                        "fs_forward_split"
+                    } else {
+                        "fs_forward"
+                    }),
+                    targets: active_targets,
                     compilation_options: Default::default(),
                 }),
                 primitive: PrimitiveState {
@@ -5070,6 +5201,12 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             fragment_source_with_group(MESH_FORWARD_FILL_WGSL, graph, statics, fns, custom, 2),
             "fill",
         )?;
+        let prelit_source = (self.forward_fill_reuse_enabled
+            && crate::passes::forward_lit::supports_prelit_fill(graph, state))
+            .then(|| fill_src.replace("//%SG_PRELIT_FIELD%", "@location(0) prelit: vec4f,")
+                .replace("//%SG_PRELIT_COLOR%", "out.prelit = vec4f(sg_emissive + sg_custom_diffuse, 1.0);"))
+            .and_then(|source| Self::validated_forward_material_source(device, &source)
+                .inspect_err(|err| log::warn!("{label}: optional Forward prelit source: {err}")).ok());
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let lit_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(&format!("{label} fwd lit")),
@@ -5085,6 +5222,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &fill_module,
             label,
             state,
+            prelit_source.as_deref(),
             self.forward_exact_depth_enabled
                 && crate::passes::forward_lit::supports_fill_matched_depth(graph, state),
         );
@@ -5114,14 +5252,21 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                             label: Some(&format!("{label} fwd late")),
                             source: ShaderSource::Wgsl(source.into()),
                         });
-                        let late = self.build_forward_late_sg_pipes(device, &module, label, state);
+                        let late =
+                            self.build_forward_late_sg_pipes(device, &module, label, state, false);
+                        let late_sss = self.sss_diffusion.enabled().then(|| {
+                            self.build_forward_late_sg_pipes(device, &module, label, state, true)
+                        });
                         if let Some(error) = captured_validation_error(device, guard) {
                             return Err(error);
                         }
-                        Ok(late)
+                        Ok((late, late_sss))
                     };
                     match compile() {
-                        Ok(late) => pipes.late = Some(late),
+                        Ok((late, late_sss)) => {
+                            pipes.late = Some(late);
+                            pipes.late_sss = late_sss;
+                        }
                         Err(error) => {
                             log::warn!(
                                 "{label} Forward resolve unavailable, keeping base: {error}"
@@ -5220,6 +5365,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             &fill_module,
             label,
             graph.render_state,
+            None,
             false,
         );
         match captured_validation_error(device, guard) {

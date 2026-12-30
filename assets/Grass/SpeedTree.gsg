@@ -2,6 +2,29 @@ version: 3
 kind: surface
 name: Новый материал
 params:
+- name: LeafThickness
+  default: 0.0005
+  range:
+  - 0.0
+  - 0.005
+- name: SubsurfaceMap
+  default:
+    path: assets/Grass/Grass_export_Subsurface.png
+- name: SubsurfaceRadius
+  default: 0.008
+  range:
+  - 0.001
+  - 0.04
+- name: SubsurfaceWeight
+  default: 0.65
+  range:
+  - 0.0
+  - 1.0
+- name: TranslucencyStrength
+  default: 1.0
+  range:
+  - 0.0
+  - 2.0
 - name: alpha_mip_bias
   default: 0.75
   range:
@@ -27,7 +50,7 @@ nodes:
   - -68.56184
   kind: surface-output
   defaults:
-    custom_lighting: '2.0'
+    emissive: vec3f(0.0)
 - id: 3
   pos:
   - -446.42166
@@ -67,8 +90,8 @@ nodes:
   kind: sample-texture
 - id: 11
   pos:
-  - 400.69437
-  - 89.01419
+  - 385.368
+  - 96.39379
   kind: multiply
 - id: 12
   pos:
@@ -140,6 +163,57 @@ nodes:
   kind: texture-asset-2d
   path: assets/Grass/Grass_export_Color.png
   role: material-color
+- id: 24
+  pos:
+  - -620.0
+  - 860.0
+  kind: texture-asset-parameter
+  name: SubsurfaceMap
+  legacy_clamp: false
+- id: 25
+  pos:
+  - -342.0
+  - 842.0
+  kind: sample-texture
+- id: 26
+  pos:
+  - -110.0
+  - 822.0
+  kind: luminance
+- id: 27
+  pos:
+  - 100.0
+  - 650.0
+  kind: param-scalar
+  name: TranslucencyStrength
+- id: 28
+  pos:
+  - 357.0
+  - 680.0
+  kind: multiply
+- id: 29
+  pos:
+  - 100.0
+  - 875.0
+  kind: param-scalar
+  name: SubsurfaceWeight
+- id: 30
+  pos:
+  - 357.0
+  - 910.0
+  kind: multiply
+- id: 31
+  pos:
+  - 540.0
+  - 1210.0
+  kind: param-scalar
+  name: SubsurfaceRadius
+- id: 32
+  pos:
+  - 540.0
+  - 1370.0
+  kind: param-scalar
+  name: LeafThickness
 edges:
 - from_node: 5
   from_port: 0
@@ -153,10 +227,6 @@ edges:
   from_port: 0
   to_node: 1
   to_port: 2
-- from_node: 11
-  from_port: 0
-  to_node: 1
-  to_port: 3
 - from_node: 10
   from_port: 0
   to_node: 1
@@ -165,6 +235,26 @@ edges:
   from_port: 0
   to_node: 1
   to_port: 6
+- from_node: 28
+  from_port: 0
+  to_node: 1
+  to_port: 7
+- from_node: 30
+  from_port: 0
+  to_node: 1
+  to_port: 8
+- from_node: 25
+  from_port: 0
+  to_node: 1
+  to_port: 9
+- from_node: 31
+  from_port: 0
+  to_node: 1
+  to_port: 10
+- from_node: 32
+  from_port: 0
+  to_node: 1
+  to_port: 11
 - from_node: 3
   from_port: 0
   to_node: 5
@@ -220,6 +310,34 @@ edges:
 - from_node: 19
   from_port: 0
   to_node: 18
+  to_port: 1
+- from_node: 3
+  from_port: 0
+  to_node: 25
+  to_port: 1
+- from_node: 24
+  from_port: 0
+  to_node: 25
+  to_port: 2
+- from_node: 25
+  from_port: 0
+  to_node: 26
+  to_port: 0
+- from_node: 26
+  from_port: 0
+  to_node: 28
+  to_port: 0
+- from_node: 27
+  from_port: 0
+  to_node: 28
+  to_port: 1
+- from_node: 26
+  from_port: 0
+  to_node: 30
+  to_port: 0
+- from_node: 29
+  from_port: 0
+  to_node: 30
   to_port: 1
 render_state:
   cull: back

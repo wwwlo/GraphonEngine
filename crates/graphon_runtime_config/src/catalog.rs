@@ -93,6 +93,8 @@ catalog! {
     SsrHiz => ("GRAPHON_SSR_HIZ", Light, Restart, SWITCH, Value::Bool(true), "Иерархический Z для SSR", "Выбирает Hi-Z при маршировании отражённого луча. Отключение меняет shader-вариант."),
     SsrVndf => ("GRAPHON_SSR_VNDF", Light, Restart, SWITCH, Value::Bool(true), "Выборка VNDF для SSR", "Использовать распределение видимых микрограней для отражений."),
     SsrIndirect => ("GRAPHON_SSR_INDIRECT", Light, Restart, SWITCH, Value::Bool(true), "GPU DispatchIndirect для SSR", "Запускать BVH fallback по числу GPU-промахов. Отключите для сравнения с прямым dispatch."),
+    ForwardFillReuse => ("GRAPHON_FORWARD_FILL_REUSE", Light, Restart, SWITCH, Value::Bool(false), "Forward: однократная обработка Unlit/Custom", "Записывать цвет совместимых непрозрачных графов прямо при заполнении G-buffer. PBR, позднее освещение и неоднозначное покрытие сохраняют обычный Forward Lit."),
+    OitDeferHdrMips => ("GRAPHON_OIT_DEFER_HDR_MIPS", Light, Restart, SWITCH, Value::Bool(true), "OIT: пропуск неиспользуемых HDR mip-уровней", "При экранно-независимой прозрачности оставляет уровень 0. Выключите для A/B со старым построением двух пирамид."),
     ForwardExactDepth => ("GRAPHON_FORWARD_EXACT_DEPTH", Light, Restart, SWITCH, Value::Bool(false), "Forward Lit: точная глубина Fill", "Экспериментальная оптимизация для совместимых Surface-графов. По умолчанию сохраняется LessEqual: ускорение GPU-прохода не гарантирует ровное время кадра."),
     SsrSpatial => ("GRAPHON_SSR_SPATIAL", Light, Restart, SWITCH, Value::Bool(true), "Пространственная обработка SSR", "Разрешает пространственный фильтр отражений."),
     Rtao => ("GRAPHON_RTAO", Light, Restart, SWITCH, Value::Bool(false), "RT ambient occlusion", "Включает трассируемый AO для совместимого RT-пути."),

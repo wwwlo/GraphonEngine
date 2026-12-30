@@ -155,6 +155,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     ),
     ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
     (
+        "sss_surface_lighting.wgsl",
+        include_str!("../../../shaders/sss_surface_lighting.wgsl"),
+    ),
+    (
         "celestial_model.wgsl",
         include_str!("../../../shaders/celestial_model.wgsl"),
     ),
@@ -169,6 +173,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     (
         "sky_selected.wgsl",
         include_str!("../../../shaders/sky_selected.wgsl"),
+    ),
+    (
+        "forward_receiver.wgsl",
+        include_str!("../../../shaders/forward_receiver.wgsl"),
     ),
     (
         "contact_lighting.wgsl",

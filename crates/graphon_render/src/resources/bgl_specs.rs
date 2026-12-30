@@ -1092,6 +1092,11 @@ pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
 /// свой мини-атлас, у основного кадра — основной).
 pub(super) fn bgl_forward_light_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
+        color_tex_entry(0, false), // final decal-composited G0
+        color_tex_entry(1, false), // final G1
+        color_tex_entry(2, false), // final G2
+        uint_tex_entry(3),         // winning receiver ID + decal bit
+        color_tex_entry(4, false), // frame-valid diffused irradiance
         BindGroupLayoutEntry {
             binding: 5,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1132,6 +1137,19 @@ pub(super) fn bgl_forward_light_entries() -> Vec<BindGroupLayoutEntry> {
         color_tex_entry(18, false),
         uint_tex_entry(19),
     ]
+}
+
+// Five views already exist in late screen-indirect; the two shadow atlases
+// also exist in the geometry SG group. Keeping
+// a compact lighting layout preserves the pre-existing 36-view late budget.
+pub(super) fn forward_late_uses_light_binding(binding: u32) -> bool {
+    !matches!(binding, 1 | 3 | 6 | 8 | 15 | 17 | 18)
+}
+pub(super) fn bgl_forward_late_light_entries() -> Vec<BindGroupLayoutEntry> {
+    let mut entries = bgl_forward_light_entries();
+    entries.retain(|entry| forward_late_uses_light_binding(entry.binding));
+    entries.extend([color_tex_entry(20, false), color_tex_entry(21, false)]);
+    entries
 }
 
 /// `bgl env spec` — входы compute-пасса бейка спекулярного IBL
@@ -1908,6 +1926,7 @@ pub(super) fn bgl_ssr_acc_entries() -> Vec<BindGroupLayoutEntry> {
         color_tex_entry(6, true), // scene_pre (light_buffer)
         color_tex_entry(7, true), // gbuffer0: albedo + roughness (режимы 1/2)
         color_tex_entry(8, true), // gbuffer1: normal + roughness (режим 0)
+        color_tex_entry(10, true), // G2 receiver policy
         uint_tex_entry(9),        // material mask: object id для edge-stop
     ]
 }
@@ -2074,15 +2093,26 @@ pub(super) fn bgl_sg_screen_indirect_entries() -> Vec<BindGroupLayoutEntry> {
         uint_tex_entry(13),         // current VGSF receiver guide
         color_tex_entry(14, false), // penumbra / hit distance
         color_tex_entry(15, false), // raw CSM visibility
-        color_tex_entry(16, false), // combined resolved visibility
+        color_tex_entry(16, true),  // shared R8Unorm shadow history, bilinear Forward lighting
         depth_tex_entry(17),        // Forward late mesh blend
     ]
 }
+/// Early SG VGSF only textureLoads b16 and supports its unfilterable RGBA32F neutral view.
+/// The late screen layout always binds the real filterable R8Unorm history.
+pub(super) fn bgl_sg_forward_vgsf_entries() -> Vec<BindGroupLayoutEntry> {
+    [
+        bgl_fade_entries().as_slice(),
+        &bgl_sg_screen_indirect_entries()[12..16],
+        &[color_tex_entry(16, false)],
+    ]
+    .concat()
+}
+
 /// wgpu validates every layout entry, including unused shader bindings.
 pub(super) fn forward_resolve_sampled_textures() -> u32 {
     [
         bgl_frame_entries(),
-        bgl_forward_light_entries(),
+        bgl_forward_late_light_entries(),
         bgl_geometry_sg_entries(),
         bgl_sg_screen_indirect_entries(),
     ]
@@ -2688,6 +2718,7 @@ mod tests {
             "bgl_shadow_cull" => bgl_shadow_cull_entries(),
             "bgl_light" => bgl_light_entries(),
             "bgl_forward_light" => bgl_forward_light_entries(),
+            "bgl_forward_late_light" => bgl_forward_late_light_entries(),
             "bgl_env_spec" => bgl_env_spec_entries(),
             "bgl_sky" => bgl_sky_entries(),
             "bgl_composite" => bgl_composite_entries(),
@@ -2755,7 +2786,8 @@ mod tests {
         ),
         ("bgl_shadow_cull", 3),
         ("bgl_light", 19),
-        ("bgl_forward_light", 14),
+        ("bgl_forward_light", 19),
+        ("bgl_forward_late_light", 14),
         ("bgl_env_spec", 11),
         ("bgl_sky", 3),
         ("bgl_composite", 26),
@@ -2778,7 +2810,7 @@ mod tests {
         ("bgl_fog_scatter", 14),
         ("bgl_fog_apply", 8),
         ("bgl_ssr", 8),
-        ("bgl_ssr_acc", 10),
+        ("bgl_ssr_acc", 11),
         ("bgl_cas", 2),
         ("bgl_dlaa", 2),
         ("bgl_smaa_weights", 5),
@@ -2804,6 +2836,19 @@ mod tests {
         ("bgl_particles", 5),
         ("bgl_fade", 1),
     ];
+
+    #[test]
+    fn early_and_late_forward_shadow_history_keep_their_sample_types() {
+        for (entries, filterable) in [
+            (bgl_sg_forward_vgsf_entries(), false),
+            (bgl_sg_screen_indirect_entries(), true),
+        ] {
+            let history = entries.iter().find(|e| e.binding == 16).unwrap();
+            assert!(
+                matches!(history.ty, BindingType::Texture { sample_type: TextureSampleType::Float { filterable: x }, .. } if x == filterable)
+            );
+        }
+    }
 
     #[test]
     fn lit_fog_fits_the_webgpu_baseline_without_binding_arrays() {

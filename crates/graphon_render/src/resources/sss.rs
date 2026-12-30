@@ -13,14 +13,15 @@ pub(crate) struct SssDiffusion {
     split_pipeline: RenderPipeline,
     horizontal_pipeline: RenderPipeline,
     vertical_pipeline: RenderPipeline,
+    retain_pipeline: RenderPipeline,
+    any_scattering: bool,
+    forward_scattering: bool,
     blur_layout: BindGroupLayout,
     targets: SssTargets,
 }
 
 struct SssTargets {
-    _source_tex: Texture,
     _horizontal_tex: Texture,
-    source: TextureView,
     horizontal: TextureView,
     horizontal_group: BindGroup,
     vertical_group: BindGroup,
@@ -28,13 +29,6 @@ struct SssTargets {
 
 impl SssTargets {
     fn new(device: &Device, rt: &RenderTargets, layout: &BindGroupLayout) -> Self {
-        let (source_tex, source) = rt_texture(
-            device,
-            "sss diffuse",
-            DIFFUSE_FORMAT,
-            rt.size,
-            TextureUsages::empty(),
-        );
         let (horizontal_tex, horizontal) = rt_texture(
             device,
             "sss horizontal",
@@ -58,12 +52,10 @@ impl SssTargets {
                 entries: &entries,
             })
         };
-        let horizontal_group = group("sss horizontal input", &source);
+        let horizontal_group = group("sss horizontal input", &rt.sss_diffuse);
         let vertical_group = group("sss vertical input", &horizontal);
         Self {
-            _source_tex: source_tex,
             _horizontal_tex: horizontal_tex,
-            source,
             horizontal,
             horizontal_group,
             vertical_group,
@@ -241,6 +233,14 @@ impl SssDiffusion {
             &layouts,
             &[additive_target()],
         );
+        let retain_pipeline = pipeline(
+            device,
+            "sss vertical composite and retain",
+            &blur_shader,
+            "fs_sss_vertical_retain",
+            &layouts,
+            &[additive_target(), diffuse_target()],
+        );
         let targets = SssTargets::new(device, rt, &blur_layout);
         Self {
             enabled: RuntimeKey::Sss.enabled(),
@@ -248,6 +248,9 @@ impl SssDiffusion {
             split_pipeline,
             horizontal_pipeline,
             vertical_pipeline,
+            retain_pipeline,
+            any_scattering: false,
+            forward_scattering: false,
             blur_layout,
             targets,
         }
@@ -258,22 +261,83 @@ impl SssDiffusion {
     }
 
     pub(crate) fn prepare(&mut self, snapshot: &crate::snapshot::RenderSnapshot) {
-        if self.enabled {
-            self.graph_cache.refresh(&snapshot.surface_graphs);
+        self.any_scattering = false;
+        self.forward_scattering = false;
+        if !self.enabled
+            || snapshot.shadow_debug
+            || !matches!(snapshot.debug_view.scene_view().mode(), 0 | 2)
+        {
+            return;
+        }
+        self.graph_cache.refresh(&snapshot.surface_graphs);
+        for i in snapshot
+            .instances
+            .iter()
+            .filter(|i| !i.transparent && i.material.base_pass)
+        {
+            if i.material.transmission * i.material.sss_gain > 0.0
+                || self.graph_cache.may_scatter(i.material.shader)
+            {
+                self.any_scattering = true;
+                self.forward_scattering |= i.material.forward;
+                if self.forward_scattering || !snapshot.has_forward {
+                    break;
+                }
+            }
+        }
+        if !self.any_scattering {
+            if let Some(scatter) =
+                crate::procedural_scatter::attached_scene(snapshot).filter(|s| !s.tiles.is_empty())
+            {
+                // Inspect variant descriptors, never individual GPU scatter candidates.
+                self.any_scattering = scatter.variants.iter().any(|v| {
+                    let uid = u64::from(v.indices[2]) | (u64::from(v.indices[3]) << 32);
+                    // Object ABI: 3 mat4, albedo, params, then params2.x (transmission × SSS gain).
+                    const TRANSMISSION: usize = 3 * 16 + 2 * 4;
+                    self.graph_cache.may_scatter(uid)
+                        || scatter
+                            .templates
+                            .get(v.indices[0] as usize)
+                            .is_some_and(|t| t[TRANSMISSION] > 0.0)
+                });
+            }
         }
     }
 
-    pub(crate) fn needed(&self, snapshot: &crate::snapshot::RenderSnapshot) -> bool {
+    /// The main Forward passes can consume the retained split only after this
+    /// frame's Fill and Deferred Light. Stage skips/reordering must fail closed.
+    pub(crate) fn produced_before_forward<'a>(stages: impl IntoIterator<Item = &'a str>) -> bool {
+        let (mut filled, mut filtered, mut consumed) = (false, false, false);
+        for stage in stages {
+            match stage {
+                "gbuffer" => {
+                    filled = true;
+                    filtered = false;
+                }
+                "deferred_light" => filtered = filled,
+                "forward_opaque_base" | "forward_opaque_resolve" => {
+                    if !filtered {
+                        return false;
+                    }
+                    consumed = true;
+                }
+                _ => {}
+            }
+        }
+        consumed
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
         self.enabled
-            && !snapshot.shadow_debug
-            && matches!(snapshot.debug_view.scene_view().mode(), 0 | 2)
-            && snapshot.instances.iter().any(|i| {
-                !i.transparent
-                    && !i.material.forward
-                    && i.material.base_pass
-                    && (i.material.transmission * i.material.sss_gain > 0.0
-                        || self.graph_cache.may_scatter(i.material.shader))
-            })
+    }
+    pub(crate) fn graph_may_scatter(&self, uid: u64) -> bool {
+        self.graph_cache.may_scatter(uid)
+    }
+    pub(crate) fn needed(&self) -> bool {
+        self.any_scattering
+    }
+    pub(crate) fn forward_needed(&self) -> bool {
+        self.forward_scattering
     }
 
     pub(crate) fn run(ctx: &mut FrameContext, parity: u32) {
@@ -296,7 +360,7 @@ impl SssDiffusion {
                 label: Some("sss light split"),
                 color_attachments: &[
                     attachment(&resources.rt.light_buffer, wgpu::LoadOp::Load),
-                    attachment(&sss.targets.source, CLEAR_BLACK),
+                    attachment(&resources.rt.sss_diffuse, CLEAR_BLACK),
                 ],
                 depth_stencil_attachment: None,
                 timestamp_writes: stamp,
@@ -308,6 +372,14 @@ impl SssDiffusion {
             pass.set_bind_group(1, resources.light_group(parity), &[]);
             pass.draw(0..3, 0..1);
         }
+        Self::filter(ctx, false);
+    }
+
+    /// The split source is no longer an input after horizontal filtering. Publish the
+    /// vertical result there as a second target, without a new full-resolution allocation.
+    pub(crate) fn filter(ctx: &mut FrameContext, late: bool) {
+        let resources = ctx.resources;
+        let sss = &resources.sss_diffusion;
         let stamp = ctx.gpu_stamp("sss diffusion horizontal");
         fullscreen_draw(
             ctx.encoder,
@@ -320,16 +392,50 @@ impl SssDiffusion {
             stamp,
         );
         let stamp = ctx.gpu_stamp("sss diffusion vertical + composite");
-        fullscreen_draw(
-            ctx.encoder,
-            resources,
-            "sss diffusion vertical + composite",
-            &sss.vertical_pipeline,
-            &sss.targets.vertical_group,
-            &resources.rt.light_buffer,
-            wgpu::LoadOp::Load,
-            stamp,
-        );
+        let target = if late {
+            &resources.rt.gi_applied_mips[0]
+        } else {
+            &resources.rt.light_buffer
+        };
+        if late || !resources.frame_forward_sss_valid {
+            fullscreen_draw(
+                ctx.encoder,
+                resources,
+                "sss vertical composite",
+                &sss.vertical_pipeline,
+                &sss.targets.vertical_group,
+                target,
+                wgpu::LoadOp::Load,
+                stamp,
+            );
+            return;
+        }
+        let attachment = |view, load| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })
+        };
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sss vertical: composite and retain for Forward"),
+            color_attachments: &[
+                attachment(target, wgpu::LoadOp::Load),
+                attachment(&resources.rt.sss_diffuse, CLEAR_BLACK),
+            ],
+            depth_stencil_attachment: None,
+            timestamp_writes: stamp,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&sss.retain_pipeline);
+        pass.set_bind_group(0, resources.frame_group(), &[]);
+        pass.set_bind_group(1, &sss.targets.vertical_group, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
 
@@ -359,6 +465,39 @@ mod tests {
             identity_hash,
             code: None,
         }
+    }
+
+    #[test]
+    fn retained_diffuse_requires_fill_and_filter_before_each_consumer() {
+        let ok = [
+            "gbuffer",
+            "deferred_light",
+            "sky",
+            "forward_opaque_base",
+            "forward_opaque_resolve",
+        ];
+        assert!(SssDiffusion::produced_before_forward(ok));
+        for removed in ["gbuffer", "deferred_light"] {
+            assert!(!SssDiffusion::produced_before_forward(
+                ok.into_iter().filter(|s| *s != removed)
+            ));
+        }
+        assert!(!SssDiffusion::produced_before_forward([
+            "gbuffer",
+            "forward_opaque_base",
+            "deferred_light",
+            "forward_opaque_resolve"
+        ]));
+        assert!(!SssDiffusion::produced_before_forward([
+            "gbuffer",
+            "deferred_light",
+            "gbuffer",
+            "forward_opaque_base"
+        ]));
+        assert!(!SssDiffusion::produced_before_forward([
+            "gbuffer",
+            "deferred_light"
+        ]));
     }
 
     #[test]

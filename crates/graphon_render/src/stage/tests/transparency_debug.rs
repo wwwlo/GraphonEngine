@@ -16,6 +16,16 @@ pub(super) fn gpu_read(
     format: TextureFormat,
     size: (u32, u32),
 ) -> Vec<u8> {
+    gpu_read_mip(device, queue, texture, format, size, 0)
+}
+pub(super) fn gpu_read_mip(
+    device: &Device,
+    queue: &Queue,
+    texture: &Texture,
+    format: TextureFormat,
+    size: (u32, u32),
+    mip: u32,
+) -> Vec<u8> {
     let bpp = format.block_copy_size(None).unwrap();
     let row = size.0 * bpp;
     let pitch = row.div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -27,7 +37,10 @@ pub(super) fn gpu_read(
     });
     let mut enc = device.create_command_encoder(&Default::default());
     enc.copy_texture_to_buffer(
-        texture.as_image_copy(),
+        TexelCopyTextureInfo {
+            mip_level: mip,
+            ..texture.as_image_copy()
+        },
         TexelCopyBufferInfo {
             buffer: &buf,
             layout: TexelCopyBufferLayout {

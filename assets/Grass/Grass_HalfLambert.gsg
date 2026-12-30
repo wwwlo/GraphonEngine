@@ -1,0 +1,468 @@
+version: 3
+kind: surface
+name: Grass Half-Lambert
+params:
+- name: AmbientStrength
+  default: 0.0
+  range:
+  - 0.0
+  - 1.0
+- name: SunStrength
+  default: 1.0
+  range:
+  - 0.0
+  - 2.0
+- name: alpha_mip_bias
+  default: 0.0
+  range:
+  - 0.0
+  - 2.0
+- name: power
+  default: 1.0
+  range:
+  - 0.5
+  - 2.0
+- name: альфа мултип
+  default: 2.55
+- name: металичность
+  default: 0.0
+- name: хороховатость
+  default: 0.8
+nodes:
+- id: 1
+  pos:
+  - 2560.0
+  - 100.0
+  kind: surface-output
+  defaults:
+    custom_lighting: '1.0'
+    emissive: vec3f(0.0)
+- id: 3
+  pos:
+  - -880.0
+  - -565.0
+  kind: sampler-state
+  filter: trilinear
+  wrap: clamp
+  aniso: a16
+- id: 5
+  pos:
+  - -550.0
+  - -345.0
+  kind: sample-texture
+- id: 6
+  pos:
+  - -20.0
+  - -745.0
+  kind: param-scalar
+  name: power
+- id: 7
+  pos:
+  - 390.0
+  - -760.0
+  kind: power
+- id: 9
+  pos:
+  - 125.0
+  - -930.0
+  kind: remap
+  defaults:
+    in_max: '0.5'
+    in_min: '0.0'
+- id: 10
+  pos:
+  - -550.0
+  - 215.0
+  kind: sample-texture
+  ty: normal
+- id: 13
+  pos:
+  - -550.0
+  - -840.0
+  kind: sample-texture
+  mip: bias
+- id: 14
+  pos:
+  - -880.0
+  - -875.0
+  kind: param-scalar
+  name: alpha_mip_bias
+- id: 16
+  pos:
+  - 2250.0
+  - -180.0
+  kind: param-scalar
+  name: металичность
+- id: 17
+  pos:
+  - 2250.0
+  - -350.0
+  kind: param-scalar
+  name: хороховатость
+- id: 18
+  pos:
+  - -160.0
+  - -915.0
+  kind: multiply
+- id: 19
+  pos:
+  - -535.0
+  - -1130.0
+  kind: param-scalar
+  name: альфа мултип
+- id: 20
+  pos:
+  - -880.0
+  - -335.0
+  kind: texture-asset-2d
+  path: assets/Grass/Grass_export_Color.png
+  role: material-color
+- id: 21
+  pos:
+  - -880.0
+  - 130.0
+  kind: sampler-state
+  filter: linear
+  wrap: repeat
+  aniso: none
+- id: 22
+  pos:
+  - -880.0
+  - 350.0
+  kind: texture-asset-2d
+  path: assets/Grass/Grass_export_Normal.png
+  role: material-data
+- id: 23
+  pos:
+  - -880.0
+  - -1090.0
+  kind: texture-asset-2d
+  path: assets/Grass/Grass_export_Color.png
+  role: material-color
+- id: 33
+  pos:
+  - -185.0
+  - 218.0
+  kind: tangent-normal-to-world
+- id: 34
+  pos:
+  - -185.0
+  - 35.0
+  kind: sun-direction
+- id: 35
+  pos:
+  - 80.0
+  - 70.0
+  kind: dot
+- id: 36
+  pos:
+  - 80.0
+  - -120.0
+  kind: constant-scalar
+  value: 0.5
+- id: 37
+  pos:
+  - 320.0
+  - 90.0
+  kind: multiply
+- id: 38
+  pos:
+  - 560.0
+  - 90.0
+  kind: add
+- id: 39
+  pos:
+  - 800.0
+  - 90.0
+  kind: saturate
+- id: 40
+  pos:
+  - 1040.0
+  - 90.0
+  kind: multiply
+- id: 41
+  pos:
+  - 800.0
+  - -155.0
+  kind: shadow-atten
+- id: 42
+  pos:
+  - 1280.0
+  - 5.0
+  kind: multiply
+- id: 43
+  pos:
+  - 1035.0
+  - -340.0
+  kind: sun-color
+- id: 44
+  pos:
+  - 1035.0
+  - -520.0
+  kind: param-scalar
+  name: SunStrength
+- id: 45
+  pos:
+  - 1280.0
+  - -345.0
+  kind: multiply
+- id: 46
+  pos:
+  - 1520.0
+  - -45.0
+  kind: multiply
+- id: 47
+  pos:
+  - 70.0
+  - 560.0
+  kind: split-vec3
+- id: 48
+  pos:
+  - 320.0
+  - 690.0
+  kind: multiply
+- id: 49
+  pos:
+  - 560.0
+  - 690.0
+  kind: add
+- id: 50
+  pos:
+  - 800.0
+  - 690.0
+  kind: saturate
+- id: 51
+  pos:
+  - 810.0
+  - 330.0
+  kind: ambient-ground
+- id: 52
+  pos:
+  - 810.0
+  - 500.0
+  kind: ambient-sky
+- id: 53
+  pos:
+  - 1070.0
+  - 470.0
+  kind: lerp
+- id: 54
+  pos:
+  - 1070.0
+  - 735.0
+  kind: param-scalar
+  name: AmbientStrength
+- id: 55
+  pos:
+  - 1330.0
+  - 500.0
+  kind: multiply
+- id: 56
+  pos:
+  - 1780.0
+  - 225.0
+  kind: add
+- id: 57
+  pos:
+  - 2070.0
+  - 225.0
+  kind: multiply
+edges:
+- from_node: 5
+  from_port: 0
+  to_node: 1
+  to_port: 0
+- from_node: 17
+  from_port: 0
+  to_node: 1
+  to_port: 1
+- from_node: 16
+  from_port: 0
+  to_node: 1
+  to_port: 2
+- from_node: 10
+  from_port: 0
+  to_node: 1
+  to_port: 4
+- from_node: 7
+  from_port: 0
+  to_node: 1
+  to_port: 6
+- from_node: 57
+  from_port: 0
+  to_node: 1
+  to_port: 12
+- from_node: 3
+  from_port: 0
+  to_node: 5
+  to_port: 1
+- from_node: 20
+  from_port: 0
+  to_node: 5
+  to_port: 2
+- from_node: 9
+  from_port: 0
+  to_node: 7
+  to_port: 0
+- from_node: 6
+  from_port: 0
+  to_node: 7
+  to_port: 1
+- from_node: 18
+  from_port: 0
+  to_node: 9
+  to_port: 0
+- from_node: 21
+  from_port: 0
+  to_node: 10
+  to_port: 1
+- from_node: 22
+  from_port: 0
+  to_node: 10
+  to_port: 2
+- from_node: 3
+  from_port: 0
+  to_node: 13
+  to_port: 1
+- from_node: 14
+  from_port: 0
+  to_node: 13
+  to_port: 2
+- from_node: 23
+  from_port: 0
+  to_node: 13
+  to_port: 3
+- from_node: 13
+  from_port: 1
+  to_node: 18
+  to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 18
+  to_port: 1
+- from_node: 10
+  from_port: 0
+  to_node: 33
+  to_port: 0
+- from_node: 33
+  from_port: 0
+  to_node: 35
+  to_port: 0
+- from_node: 34
+  from_port: 0
+  to_node: 35
+  to_port: 1
+- from_node: 35
+  from_port: 0
+  to_node: 37
+  to_port: 0
+- from_node: 36
+  from_port: 0
+  to_node: 37
+  to_port: 1
+- from_node: 37
+  from_port: 0
+  to_node: 38
+  to_port: 0
+- from_node: 36
+  from_port: 0
+  to_node: 38
+  to_port: 1
+- from_node: 38
+  from_port: 0
+  to_node: 39
+  to_port: 0
+- from_node: 39
+  from_port: 0
+  to_node: 40
+  to_port: 0
+- from_node: 39
+  from_port: 0
+  to_node: 40
+  to_port: 1
+- from_node: 40
+  from_port: 0
+  to_node: 42
+  to_port: 0
+- from_node: 41
+  from_port: 0
+  to_node: 42
+  to_port: 1
+- from_node: 43
+  from_port: 0
+  to_node: 45
+  to_port: 0
+- from_node: 44
+  from_port: 0
+  to_node: 45
+  to_port: 1
+- from_node: 42
+  from_port: 0
+  to_node: 46
+  to_port: 0
+- from_node: 45
+  from_port: 0
+  to_node: 46
+  to_port: 1
+- from_node: 33
+  from_port: 0
+  to_node: 47
+  to_port: 0
+- from_node: 47
+  from_port: 1
+  to_node: 48
+  to_port: 0
+- from_node: 36
+  from_port: 0
+  to_node: 48
+  to_port: 1
+- from_node: 48
+  from_port: 0
+  to_node: 49
+  to_port: 0
+- from_node: 36
+  from_port: 0
+  to_node: 49
+  to_port: 1
+- from_node: 49
+  from_port: 0
+  to_node: 50
+  to_port: 0
+- from_node: 51
+  from_port: 0
+  to_node: 53
+  to_port: 0
+- from_node: 52
+  from_port: 0
+  to_node: 53
+  to_port: 1
+- from_node: 50
+  from_port: 0
+  to_node: 53
+  to_port: 2
+- from_node: 53
+  from_port: 0
+  to_node: 55
+  to_port: 0
+- from_node: 54
+  from_port: 0
+  to_node: 55
+  to_port: 1
+- from_node: 46
+  from_port: 0
+  to_node: 56
+  to_port: 0
+- from_node: 55
+  from_port: 0
+  to_node: 56
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 57
+  to_port: 0
+- from_node: 56
+  from_port: 0
+  to_node: 57
+  to_port: 1
+render_state:
+  cull: back

@@ -70,10 +70,15 @@ pub(super) fn specialize_source(
                 );
             }
         } else {
-            *source = source.replace(
-                "result += sun_lighting(",
-                "result += saturate(sg_relief_visibility) * sun_lighting(",
-            );
+            *source = source
+                .replace(
+                    "result += sun_lighting(",
+                    "result += saturate(sg_relief_visibility) * sun_lighting(",
+                )
+                .replace(
+                    "let forward_relief_visibility = 1.0;",
+                    "let forward_relief_visibility = saturate(sg_relief_visibility);",
+                );
         }
     }
     if !depth {
@@ -140,6 +145,14 @@ pub(super) fn specialize_source(
             .replace(
                 "ff: bool) -> @location(0) vec4f {",
                 "ff: bool) -> ReliefColorDepth {",
+            )
+            .replace(
+                "struct ForwardSssTargets {",
+                "struct ForwardSssTargets {\n    @builtin(frag_depth) depth: f32,",
+            )
+            .replace(
+                "ForwardSssTargets(shaded, late_sss_source, late_sss_profile)",
+                "ForwardSssTargets(shaded.depth, shaded.color, late_sss_source, late_sss_profile)",
             )
             .replace(
                 "ff: bool, fade: f32) -> vec4f {",

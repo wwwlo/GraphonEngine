@@ -216,7 +216,7 @@ fn trace_miss(i: u32, dims: vec2u) {
     // BVH, NEE и environment работают в мире — нормаль тоже переводим из view.
     let n = g1_normal_world(g1);
     let rough = g1_rough(g0, g1);
-    let trace_enabled = rough <= frame.output.z;
+    let trace_enabled = ssr_receiver_enabled(g2) && rough <= frame.output.z;
     let metal = g2.r;
     // F0 металла окрашивается альбедо — паритет с shading.wgsl.
     let f0 = mix(vec3f(0.04), g0.rgb, metal);

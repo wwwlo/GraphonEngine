@@ -208,6 +208,11 @@ fn details_graph_ui(
                 }
                 ui.end_row();
                 // zwrite — только gbuffer-пас (у glass исторически выкл).
+                ui.label("Экранные отражения (SSR)").on_hover_text(
+                    "Отключает Screen Space Reflections только для этого шейдера. IBL, пробы и преломление сохраняются.",
+                );
+                *changed |= ui.checkbox(&mut panel.render_state.screen_space_reflections, "").changed();
+                ui.end_row();
                 if panel.kind == SgKind::Surface {
                     ui.label("Запись глубины");
                     if ui.checkbox(&mut panel.render_state.zwrite, "").changed() {
@@ -2288,6 +2293,8 @@ mod tests {
         let t = frame_texts(&details_frame(&mut panel));
         assert!(t.contains("Выделите ноду"), "подсказка графа: {t}");
         assert!(t.contains("Класс"), "сетка свойств графа: {t}");
+
+        assert!(t.contains("Экранные отражения (SSR)"), "SSR control not visible: {t}");
 
         panel.selected = vec![0];
         let t = frame_texts(&details_frame(&mut panel));

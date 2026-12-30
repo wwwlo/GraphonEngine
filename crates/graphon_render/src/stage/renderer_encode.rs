@@ -21,10 +21,10 @@ impl GraphPageMirror {
         debug_assert!(self.current_slots.is_empty());
         debug_assert!(self.changed_slots.is_empty());
         assert_ne!(words_per_page, 0);
-        // The layout is constant over a renderer's lifetime. Allocate only
-        // one CPU table; do not zero or inspect its contents on frame begin.
+        // Keep a persistent CPU mirror; grow it only when the GPU reservation grows.
         let words = slots * words_per_page;
-        if self.words.is_empty() {
+        if self.words.len() != words {
+            assert!(words >= self.words.len());
             self.words.resize(words, 0.0);
             self.touched.resize(slots, false);
         }
@@ -463,6 +463,17 @@ impl RangeEncoder<'_> {
             let stage_idx = self.post_plan.slots.stage(slot);
             let stage = &self.stages[stage_idx];
             ctx.report.begin_stage(stage_idx);
+            if slot == 0 && self.resources.oit_hdr_mips.repair {
+                // Both previous mip-zero bases survive until this point.
+                // Repair before *any* new-frame writer or GlassDepth reader.
+                let scene = (!ctx.resources.scene_color_mip_groups().is_empty())
+                    .then(|| ctx.gpu_stamp("previous scene color mips"))
+                    .flatten();
+                let gi = (!ctx.resources.gi_applied_mip_groups().is_empty())
+                    .then(|| ctx.gpu_stamp("previous gi applied mips"))
+                    .flatten();
+                crate::passes::forward::build_hdr_mips(ctx.encoder, ctx.resources, [scene, gi]);
+            }
             if let Some(reason) = plan.skips.get(stage_idx).copied().flatten() {
                 ctx.report.note_skip(reason);
                 continue;
@@ -885,7 +896,7 @@ impl Renderer {
         uploads: &mut FrameUploads,
         snapshot: &RenderSnapshot,
         csm: &[crate::csm::Cascade],
-    ) {
+    ) -> Result<(), String> {
         let trace_cull = RuntimeKey::CullProfileDetail.enabled();
         let mut trace_mark = Instant::now();
         let mut trace_parts: Vec<(&'static str, f32)> = Vec::new();
@@ -921,9 +932,6 @@ impl Renderer {
         args[1] = crate::procedural_scatter::total_instance_slots(snapshot)
             .min(self.resources.instance_capacity as usize) as u32;
         args[2] = self.resources.instance_capacity as u32;
-        args[3] =
-            resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity)
-                as u32;
         // Only reserve capacity for actual membership, independent of visibility.
         // Match Object.params2.z, info.z, params6.x and params4.y in WGSL.
         let slots = mesh_count * resources::CULL_LOD_MAX as usize;
@@ -1096,50 +1104,6 @@ impl Renderer {
                 args[cull_forward_args_base(mesh_count as u64) as usize + slot + 2] = first;
             }
         }
-        uploads.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
-        if two_phase {
-            let mut late = args[CULL_ARGS_BASE as usize..].to_vec();
-            let delta =
-                resources::cull_late_list_base(mesh_count as u64, self.resources.instance_capacity)
-                    - resources::cull_list_base(mesh_count as u64);
-            for record in late.chunks_exact_mut(resources::CULL_ARGS_STRIDE as usize) {
-                record[5] += delta as u32;
-            }
-            uploads.write_buffer(
-                self.resources.cull_buffer(),
-                resources::cull_late_args_base(mesh_count as u64, self.resources.instance_capacity)
-                    * 4,
-                cluster_bytes(&late),
-            );
-        }
-        // Reset counts, including zero-work late dispatch; the GPU fills x.
-        let mut phase_header = [
-            0u32,
-            0,
-            0,
-            0,
-            0,
-            1,
-            1,
-            (self.frame_index as u32).wrapping_add(1),
-            u32::from(two_phase),
-            resources::cull_late_args_base(mesh_count as u64, self.resources.instance_capacity)
-                as u32,
-            resources::cull_camera_graph_args_base(
-                mesh_count as u64,
-                false,
-                self.resources.instance_capacity,
-            ) as u32,
-            resources::cull_camera_graph_args_base(
-                mesh_count as u64,
-                true,
-                self.resources.instance_capacity,
-            ) as u32,
-            0, // actual camera graph slot count, filled below
-            0,
-            0,
-            0,
-        ];
 
         // Окклюзионный куллинг (Hi-Z): настройки узла «Мир» → uniform cs_cull
         // (x = вкл, y = порог кадров, z = глубинный запас, w = mip-сдвиг;
@@ -1413,19 +1377,6 @@ impl Renderer {
             },
         );
         let eligibility = self.graph_eligibility.words();
-        let eligibility_offset =
-            (resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity)
-                + resources::CULL_PHASE_HEADER_WORDS
-                + 5 * self.resources.instance_capacity)
-                * 4;
-        for (start, words) in self.graph_eligibility.dirty_regions() {
-            uploads.write_buffer(
-                self.resources.cull_buffer(),
-                eligibility_offset + start as u64 * 4,
-                cluster_bytes(words),
-            );
-            self.last_prep_breakdown.cull_eligibility_upload_bytes += words.len() as u64 * 4;
-        }
         if trace_cull {
             trace_parts.push(("shader_setup", trace_mark.elapsed().as_secs_f32() * 1000.0));
             trace_mark = Instant::now();
@@ -1567,11 +1518,96 @@ impl Renderer {
             trace_mark = Instant::now();
         }
         self.last_prep_breakdown.graph_bucket_ms = bucket_start.elapsed().as_secs_f32() * 1000.0;
-        if buckets.len() + glass_buckets.len() + fwd_buckets.len() > resources::MAX_GRAPH_DRAWS {
-            log::warn!(
-                "граф-бакетов больше {} — кадр может быть обрез по слотам",
-                resources::MAX_GRAPH_DRAWS
+        // Transparent motion and refraction require an independently ordered
+        // draw per instance. Count actual LOD-projected chunks, not buckets.
+        let chunk_count =
+            |b: &DrawBucket| b.5.len().div_ceil(resources::GRAPH_SLOT_ENTRIES as usize);
+        let (tile_camera, tile_shadow) = self.sided_budget.procedural_slots();
+        let camera_needed = buckets
+            .iter()
+            .chain(&fwd_buckets)
+            .map(chunk_count)
+            .chain(glass_buckets.iter().map(|b| b.5.len()))
+            .sum::<usize>()
+            + tile_camera;
+        let shadow_needed = shadow_buckets.iter().map(chunk_count).sum::<usize>() + tile_shadow;
+        let grew =
+            self.resources
+                .ensure_graph_draw_capacity(device, camera_needed, shadow_needed)?;
+        let draw_capacity = self.resources.graph_draw_capacity;
+        if grew {
+            self.graph_pages = Default::default();
+            self.graph_sources = Default::default();
+        }
+        args[3] = draw_capacity
+            .cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity)
+            as u32;
+        uploads.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
+        if two_phase {
+            let mut late = args[CULL_ARGS_BASE as usize..].to_vec();
+            let delta = draw_capacity
+                .cull_late_list_base(mesh_count as u64, self.resources.instance_capacity)
+                - resources::cull_list_base(mesh_count as u64);
+            for record in late.chunks_exact_mut(resources::CULL_ARGS_STRIDE as usize) {
+                record[5] += delta as u32;
+            }
+            uploads.write_buffer(
+                self.resources.cull_buffer(),
+                draw_capacity
+                    .cull_late_args_base(mesh_count as u64, self.resources.instance_capacity)
+                    * 4,
+                cluster_bytes(&late),
             );
+        }
+        // Reset counts, including zero-work late dispatch; the GPU fills x.
+        let mut phase_header = [
+            0u32,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            (self.frame_index as u32).wrapping_add(1),
+            u32::from(two_phase),
+            draw_capacity.cull_late_args_base(mesh_count as u64, self.resources.instance_capacity)
+                as u32,
+            draw_capacity.cull_camera_graph_args_base(
+                mesh_count as u64,
+                false,
+                self.resources.instance_capacity,
+            ) as u32,
+            draw_capacity.cull_camera_graph_args_base(
+                mesh_count as u64,
+                true,
+                self.resources.instance_capacity,
+            ) as u32,
+            0, // actual camera graph slot count, filled below
+            0,
+            0,
+            0,
+        ];
+        let eligibility_offset = (draw_capacity
+            .cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity)
+            + resources::CULL_PHASE_HEADER_WORDS
+            + 5 * self.resources.instance_capacity)
+            * 4;
+        if grew && !eligibility.is_empty() {
+            uploads.write_buffer(
+                self.resources.cull_buffer(),
+                eligibility_offset,
+                cluster_bytes(eligibility),
+            );
+            self.last_prep_breakdown.cull_eligibility_upload_bytes += eligibility.len() as u64 * 4;
+        } else {
+            for (start, words) in self.graph_eligibility.dirty_regions() {
+                uploads.write_buffer(
+                    self.resources.cull_buffer(),
+                    eligibility_offset + start as u64 * 4,
+                    cluster_bytes(words),
+                );
+                self.last_prep_breakdown.cull_eligibility_upload_bytes += words.len() as u64 * 4;
+            }
         }
         // Страницы параметров (SG8): слот k рисует страницу k; страницы
         // пост-цепочки — после слотов. Заполняются из снапшота по (uid, key).
@@ -1580,7 +1616,7 @@ impl Renderer {
         let graph_dirty_upload = RuntimeKey::GraphDirtyUpload.enabled();
         let mut pages = std::mem::take(&mut self.graph_pages);
         pages.begin(
-            resources::SG_PARAMS_PAGES,
+            draw_capacity.pages(),
             crate::shader_graph::SG_PARAMS_PAGE_FLOATS,
         );
         let page_of_entry: HashMap<(u64, u64), (&[f32], bool)> = snapshot
@@ -1604,7 +1640,8 @@ impl Renderer {
             .map(|(id, st)| (id.0, st.effective_n2))
             .collect();
         let graph_layout = (mesh_count as u64, self.resources.instance_capacity);
-        self.graph_sources.begin(graph_layout);
+        self.graph_sources
+            .begin_sized(graph_layout, draw_capacity.source_slots());
         // One 16-byte command per procedural SG draw chunk. A follow-up
         // compute pass fills the camera/shadow graph index lists on the GPU.
         let mut procedural_graph_spans: Vec<crate::procedural_scatter::ScatterGraphSpan> =
@@ -1672,6 +1709,15 @@ impl Renderer {
         self.resources.frame_transparency_oit = snapshot
             .transparency_mode
             .uses_weighted_oit(!glass_buckets.is_empty(), !has_refractive_glass);
+        // Certify structural buckets, not each transparent draw or instance.
+        self.resources.oit_hdr_mips.certified = self.resources.frame_transparency_oit
+            && glass_buckets.iter().all(|(variant, ..)| {
+                self.resources
+                    .surface_variants
+                    .get(*variant)
+                    .and_then(|v| v.glass_oit.as_ref())
+                    .is_some_and(|oit| oit.independent_of_hdr)
+            });
         // Glass color may use weighted OIT, but motion uses ordered alpha-over.
 
         let want_hybrid = snapshot.glass_enabled
@@ -1778,13 +1824,7 @@ impl Renderer {
                     resources::GRAPH_SLOT_ENTRIES as usize
                 };
                 for (chunk_index, chunk) in indices.chunks(chunk_size).enumerate() {
-                    if slot >= resources::MAX_GRAPH_DRAWS {
-                        log::warn!(
-                            "граф-слоты исчерпаны ({}): хвост кадра не нарисован",
-                            resources::MAX_GRAPH_DRAWS
-                        );
-                        break;
-                    }
+                    debug_assert!(slot < draw_capacity.camera);
                     self.graph_sources.stage_shared(
                         slot,
                         indices,
@@ -1816,7 +1856,9 @@ impl Renderer {
                             slot,
                             self.resources.instance_capacity,
                         ),
-                        params_offset: resources::sg_params_page_offset(slot),
+                        params_offset: resources::sg_params_page_offset(
+                            draw_capacity.camera_page(slot),
+                        ),
                         count: chunk.len() as u32,
                         first_index,
                         index_count,
@@ -1872,7 +1914,7 @@ impl Renderer {
                         }
                     }
                     if let Some(src) = page_src {
-                        pages.write(slot, src);
+                        pages.write(draw_capacity.camera_page(slot), src);
                     }
                     slot += 1;
                 }
@@ -1965,7 +2007,7 @@ impl Renderer {
                 let mut local = 0u32;
                 while local < tile.slots[1] {
                     assert!(
-                        slot < resources::MAX_GRAPH_DRAWS,
+                        slot < draw_capacity.camera,
                         "GPU scatter Shader Graph exhausts camera draw slots"
                     );
                     let count = (tile.slots[1] - local).min(resources::GRAPH_SLOT_ENTRIES as u32);
@@ -1987,7 +2029,9 @@ impl Renderer {
                         variant: vi,
                         mesh,
                         byte_offset,
-                        params_offset: resources::sg_params_page_offset(slot),
+                        params_offset: resources::sg_params_page_offset(
+                            draw_capacity.camera_page(slot),
+                        ),
                         count,
                         first_index,
                         index_count,
@@ -1996,7 +2040,7 @@ impl Renderer {
                         glass_depth: true,
                     });
                     if let Some(values) = page {
-                        pages.write(slot, values);
+                        pages.write(draw_capacity.camera_page(slot), values);
                     }
                     slot += 1;
                     local += count;
@@ -2014,7 +2058,8 @@ impl Renderer {
         };
         uploads.write_buffer(
             self.resources.cull_buffer(),
-            resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity)
+            draw_capacity
+                .cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity)
                 * 4,
             cluster_bytes(&phase_header),
         );
@@ -2039,7 +2084,7 @@ impl Renderer {
                         ))
                         / resources::GRAPH_SLOT_ENTRIES;
                     let at = slot as usize * resources::CULL_ARGS_STRIDE as usize;
-                    let dest = resources::cull_camera_graph_list_base(
+                    let dest = draw_capacity.cull_camera_graph_list_base(
                         mesh_count as u64,
                         late,
                         self.resources.instance_capacity,
@@ -2071,7 +2116,7 @@ impl Renderer {
                 }
                 uploads.write_buffer(
                     self.resources.cull_buffer(),
-                    resources::cull_camera_graph_args_base(
+                    draw_capacity.cull_camera_graph_args_base(
                         mesh_count as u64,
                         late,
                         self.resources.instance_capacity,
@@ -2156,7 +2201,7 @@ impl Renderer {
         // Бакеты эмитятся чанками по GRAPH_SLOT_ENTRIES (кап слота — без
         // чанкования хвост бакета молча отрезался, см. граф-регион выше).
         let mut shadow_slot = 0usize;
-        'shadow: for (vi, mesh, section, key, lod, indices) in shadow_buckets.iter() {
+        for (vi, mesh, section, key, lod, indices) in shadow_buckets.iter() {
             let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
             let base_range = |level: usize| {
                 if level == 0 {
@@ -2200,21 +2245,15 @@ impl Renderer {
             };
             let chunk_size = resources::GRAPH_SLOT_ENTRIES as usize;
             for (chunk_index, chunk) in indices.chunks(chunk_size).enumerate() {
-                if shadow_slot >= resources::MAX_SHADOW_GRAPH_DRAWS {
-                    log::warn!(
-                        "теневые граф-слоты исчерпаны ({}): хвост не нарисован",
-                        resources::MAX_SHADOW_GRAPH_DRAWS
-                    );
-                    break 'shadow;
-                }
-                let region_slot = resources::MAX_GRAPH_DRAWS + shadow_slot;
+                debug_assert!(shadow_slot < draw_capacity.shadow);
+                let region_slot = draw_capacity.camera + shadow_slot;
                 self.graph_sources.stage_shared(
                     region_slot,
                     indices,
                     chunk_index * chunk_size,
                     chunk.len(),
                 );
-                let page = resources::SG_SHADOW_PARAM_BASE + shadow_slot;
+                let page = draw_capacity.shadow_page(shadow_slot);
                 self.resources
                     .shadow_graph_draws
                     .push(resources::GraphDraw {
@@ -2222,7 +2261,7 @@ impl Renderer {
                         probe_base: false,
                         variant: *vi,
                         mesh: *mesh,
-                        byte_offset: resources::cull_shadow_graph_slot_bytes(
+                        byte_offset: draw_capacity.cull_shadow_graph_slot_bytes(
                             mesh_count as u64,
                             shadow_slot,
                             self.resources.instance_capacity,
@@ -2310,24 +2349,24 @@ impl Renderer {
                 let mut local = 0u32;
                 while local < tile.slots[1] {
                     assert!(
-                        shadow_slot < resources::MAX_SHADOW_GRAPH_DRAWS,
+                        shadow_slot < draw_capacity.shadow,
                         "GPU procedural Shader Graph shadow slots overflow"
                     );
                     let count = (tile.slots[1] - local).min(resources::GRAPH_SLOT_ENTRIES as u32);
-                    let byte_offset = resources::cull_shadow_graph_slot_bytes(
+                    let byte_offset = draw_capacity.cull_shadow_graph_slot_bytes(
                         mesh_count as u64,
                         shadow_slot,
                         self.resources.instance_capacity,
                     );
                     self.graph_sources
-                        .mark_gpu(resources::MAX_GRAPH_DRAWS + shadow_slot);
+                        .mark_gpu(draw_capacity.camera + shadow_slot);
                     procedural_graph_spans.push(crate::procedural_scatter::ScatterGraphSpan {
                         first_object: snapshot.instances.len() as u32,
                         first_candidate: tile.slots[0] + local,
                         output_word: byte_offset / 4,
                         count,
                     });
-                    let page = resources::SG_SHADOW_PARAM_BASE + shadow_slot;
+                    let page = draw_capacity.shadow_page(shadow_slot);
                     self.resources
                         .shadow_graph_draws
                         .push(resources::GraphDraw {
@@ -2429,8 +2468,7 @@ impl Renderer {
                     );
                     break 'mp;
                 }
-                let region_slot =
-                    resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS + mp_slot;
+                let region_slot = draw_capacity.camera + draw_capacity.shadow + mp_slot;
                 self.graph_sources.stage_shared(
                     region_slot,
                     &indices,
@@ -2449,7 +2487,7 @@ impl Renderer {
                     .push(resources::MaterialPassDraw {
                         variant: vi,
                         mesh,
-                        byte_offset: resources::cull_material_pass_slot_bytes(
+                        byte_offset: draw_capacity.cull_material_pass_slot_bytes(
                             mesh_count as u64,
                             mp_slot,
                             self.resources.instance_capacity,
@@ -2492,8 +2530,7 @@ impl Renderer {
                 );
                 break;
             }
-            let region_slot =
-                resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS + mp_slot;
+            let region_slot = draw_capacity.camera + draw_capacity.shadow + mp_slot;
             self.graph_sources.stage(region_slot, &[instance]);
 
             let page = *mp_page_of.entry((vi, key)).or_insert_with(|| {
@@ -2508,7 +2545,7 @@ impl Renderer {
                 .push(resources::MaterialPassDraw {
                     variant: vi,
                     mesh,
-                    byte_offset: resources::cull_material_pass_slot_bytes(
+                    byte_offset: draw_capacity.cull_material_pass_slot_bytes(
                         mesh_count as u64,
                         mp_slot,
                         self.resources.instance_capacity,
@@ -2536,10 +2573,9 @@ impl Renderer {
             phase_header[12] = (surface_camera_slots + mp_camera_slots) as u32;
             uploads.write_buffer(
                 self.resources.cull_buffer(),
-                resources::cull_phase_words_base(
-                    mesh_count as u64,
-                    self.resources.instance_capacity,
-                ) * 4,
+                draw_capacity
+                    .cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity)
+                    * 4,
                 cluster_bytes(&phase_header),
             );
             for late in [false, true] {
@@ -2555,7 +2591,7 @@ impl Renderer {
                     let local = camera_slot as usize - surface_camera_slots;
                     let at = local * resources::CULL_ARGS_STRIDE as usize;
                     let source = u64::from(gd.byte_offset) / 4;
-                    let dest = resources::cull_camera_graph_list_base(
+                    let dest = draw_capacity.cull_camera_graph_list_base(
                         mesh_count as u64,
                         late,
                         self.resources.instance_capacity,
@@ -2579,7 +2615,7 @@ impl Renderer {
                 }
                 uploads.write_buffer(
                     self.resources.cull_buffer(),
-                    (resources::cull_camera_graph_args_base(
+                    (draw_capacity.cull_camera_graph_args_base(
                         mesh_count as u64,
                         late,
                         self.resources.instance_capacity,
@@ -3076,7 +3112,7 @@ impl Renderer {
             } else {
                 let ids = self
                     .graph_sources
-                    .slot(resources::MAX_GRAPH_DRAWS + draw_index, gd.count as usize);
+                    .slot(draw_capacity.camera + draw_index, gd.count as usize);
                 shadow_graph_bounds(ids, &snapshot.instances, &self.frame_bounds, &safe_graphs)
             };
             self.resources
@@ -3136,6 +3172,7 @@ impl Renderer {
                     .join(" ")
             );
         }
+        Ok(())
     }
 
     /// Неизменяемый срез рендерера для кодирования диапазона стадий (этап 4):
@@ -3189,6 +3226,24 @@ impl Renderer {
         compute: Option<&wgpu::ComputeQueue>,
     ) -> EncodedFrame {
         let ranges_started = Instant::now();
+        let defer_pyramids = self.resources.oit_hdr_mips.enabled
+            && self.resources.oit_hdr_mips.certified
+            && snapshot.glass_enabled
+            && snapshot.debug_view != crate::DebugView::PathTrace
+            && snapshot.instances.iter().any(|i| i.transparent)
+            // Particle Shader Graph (including CustomExpr) can bind the full
+            // scene_color chain, so only builtin particles are certified.
+            && (!snapshot.particles_enabled
+                || snapshot.particles.draws.iter().all(|draw| draw.shader == 0))
+            && crate::passes::forward::hdr_mips::snapshot_survives_frame(
+                self.stages
+                    .iter()
+                    .zip(&plan.skips)
+                    .filter(|(_, skip)| skip.is_none())
+                    .map(|(stage, _)| stage.name),
+            );
+        let generation = self.resources.rt_size_generation();
+        self.resources.oit_hdr_mips.begin_frame(generation, defer_pyramids);
         // Число граней считает та же чистая функция, что и CPU-запись кадра;
         // пассы читают его из FrameContext (одинаково во всех диапазонах).
         self.shadow_point_faces = point_shadow_selection(snapshot).len() * POINT_FACE_FACES;

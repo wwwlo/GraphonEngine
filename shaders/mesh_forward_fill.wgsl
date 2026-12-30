@@ -144,6 +144,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vert
 // targets 1/2/3 are albedo, normal/roughness, metallic/shading model; the
 // remaining targets hold velocity, identity and SSS for SSR/GI/TAA.
 struct ForwardFillOut {
+    //%SG_PRELIT_FIELD%
     // g0 пишется только в режимах RG16/RGB10A2: там шероховатость живёт в
     // g0.a (у GBuffer1 нет своего канала — см. common.wgsl pack_gbuffer1), и
     // fill обязан дать паритет main-view. WebGPU требует output на каждый
@@ -258,6 +259,7 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     let ndc_now = in.clip_now.xy / in.clip_now.w;
     let ndc_prev = in.clip_prev.xy / in.clip_prev.w;
     var out: ForwardFillOut;
+    //%SG_PRELIT_COLOR%
     out.gbuffer0 = vec4f(sg_albedo, select(1.0, rough, frame.normals.x > 0.5));
     out.gbuffer1 = pack_gbuffer1(dither_guide_normal(n_view), rough, in.pos.xy);
     // Keep Forward PBR and shading metadata in sync with mesh.wgsl. Without
