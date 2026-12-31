@@ -1153,6 +1153,13 @@ impl SimulationSession {
         if region == self.primary && !self.stream_primary {
             return Err("primary region is pinned".into());
         }
+        // Dormant regions only own live simulation entities. Do not evict an
+        // authored holder with no entities: it cannot be in that ownership set.
+        if region == self.primary {
+            if let Some(warning) = world.unresolved_prefab_warnings().next() {
+                return Err(format!("Выгрузка региона отменена: {warning}"));
+            }
+        }
         if self.living.system.residency.pinned(region) {
             return Err("region is pinned".into());
         }
@@ -1258,6 +1265,11 @@ impl ReadyRegion {
         }
         prepared.scene.navmesh_rel = None;
         let mut additive = World::from_scene_in(&prepared.scene, &world.assets);
+        // Publishing a partially materialized region makes ownership and future
+        // dormant saves lossy. Staging already logged the specific source.
+        if !additive.unresolved_prefabs.is_empty() {
+            return Err(ResidencyError::Backend);
+        }
         if additive
             .ui_doc
             .as_ref()

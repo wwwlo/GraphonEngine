@@ -172,6 +172,14 @@ impl World {
         // id уже уникальны (мировой used-сет парсера).
         self.physics_joints.extend(additive.physics_joints);
         // Префабы: инстансы и связи (id уникальны мировым used-сетом).
+        // Editor scene ownership includes the authored holder, not just expanded children.
+        // Streaming ownership tracks real simulation entities instead.
+        if !streaming {
+            ids.extend(additive.prefab_instances.iter().map(|p| p.instance_id));
+            ids.extend(additive.unresolved_prefabs.iter().map(|p| p.record.id));
+        }
+        self.unresolved_prefabs.extend(additive.unresolved_prefabs);
+        self.prefab_reload.invalidate_index();
         self.prefab_instances.extend(additive.prefab_instances);
         self.prefab_links.extend(additive.prefab_links);
 
@@ -248,6 +256,7 @@ impl World {
             .retain(|j| !ids.contains(&j.a) && !ids.contains(&j.b));
         self.prefab_instances
             .retain(|p| !ids.contains(&p.instance_id));
+        self.unresolved_prefabs.retain(|p| !ids.contains(&p.record.id));
         // Порядок детей (v2): чистим по выжившим (stale-записи и так
         // фильтруются на чтении — тут профилактика роста).
         self.child_order.roots.retain(|id| !ids.contains(id));

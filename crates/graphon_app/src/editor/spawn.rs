@@ -1245,62 +1245,56 @@ impl EditorSession {
     /// assets/prefabs/<имя>.gesp + meta-uid. Мутации мира нет — команда
     /// undo не нужна (как импорт ассета).
     pub fn create_prefab_from_selected(&mut self, world: &mut World, name: &str) {
-        let root = self.selected.and_then(|i| world.instances.get(i).map(|o| o.id))
-            .or_else(|| self.selected_group.and_then(|i| world.groups.get(i).map(|g| g.id)));
-        let Some(root) = root else {
-            log::info!("создать префаб нечего — нет выделения");
-            self.add_toast(Kind::Warn, "Создать префаб нечего — нет выделения");
-            return;
-        };
-        match world.create_node_prefab(root, name) {
+        let ids = self.selected_entity_slots(world).into_iter().filter_map(|s|world.slot_entity_id(s)).collect::<Vec<_>>();
+        self.create_prefab_from_ids(world, &ids, name, "prefabs");
+    }
+
+    pub(crate) fn create_prefab_from_ids(&mut self, world: &mut World, ids: &[u64], name: &str, folder: &str) {
+        if let Some(first) = ids.first() {
+            if ids.iter().any(|id|self.scene_of_entity(*id)!=self.scene_of_entity(*first)) {
+                self.add_toast(Kind::Warn,"Выберите ноды одной сцены"); return;
+            }
+        }
+        let result=world.create_hierarchy_prefab_at(ids, name, std::path::Path::new(crate::asset_ids::ASSETS_ROOT), folder);
+        self.report_created_prefab(result);
+    }
+
+    pub(crate) fn report_created_prefab(&mut self,result:Result<String,String>) {
+        match result {
             Ok(rel) => {
-                log::info!("готово: {rel} (спавн — из Content Browser)");
+                self.refs_dirty=true;
+                self.browser.invalidate();
                 self.add_toast(Kind::Success, format!("Префаб сохранён: {rel}"));
             }
-            Err(e) => {
-                log::warn!("создание префаба: {e}");
-                self.add_toast(Kind::Error, format!("Создание префаба не удалось: {e}"));
-            }
+            Err(error) => self.add_toast(Kind::Error, format!("Префаб не создан: {error}")),
         }
     }
 
     /// Удалить инстанс целиком: сущности снимаются со слотов (undo вернёт),
     /// запись инстанса и связи убираются.
     pub fn delete_instance(&mut self, world: &mut World, instance: usize) {
-        let Some(inst) = world.prefab_instances.get(instance) else {
+        let Some(cmd) = self.take_prefab_delete(world, instance) else {
             return;
         };
-        let instance_id = inst.instance_id;
-        let name = inst.name.clone();
-        let instances_before = world.prefab_instances.clone();
-        let removes = world.drop_prefab_entities(instance_id);
-        let instances_after = world.prefab_instances.clone();
-        self.push(Command::PrefabStructural {
-            inserts: Vec::new(),
-            removes,
-            instances_before,
-            instances_after,
-        });
-        self.selected = None;
+        self.push(cmd);
+        self.clear_entity_selection();
+        self.extra_selected.clear();
         self.gizmo_drag = None;
         world.touch();
-        log::info!("инстанс «{name}» удалён");
     }
 
-    /// Применить инстанс к префабу: локальные правки впечатываются в файл
-    /// .gesp (все будущие спавны), патчи инстанса снимаются. Правка списка
-    /// инстансов — одна undo-команда; запись файла в историю не входит.
+    /// One reversible publication, covering both the file and the scene instance.
     pub fn apply_instance(&mut self, world: &mut World, instance: usize) {
-        match world.apply_instance_to_prefab(instance) {
-            Ok((before, after)) => {
-                self.push(Command::PrefabStructural {
-                    inserts: Vec::new(),
-                    removes: Vec::new(),
-                    instances_before: before,
-                    instances_after: after,
-                });
+        self.finish_prefab_apply(world.apply_instance_to_prefab(instance));
+    }
+
+    pub(crate) fn finish_prefab_apply(&mut self, result: Result<crate::world::PrefabApplyTransaction, String>) {
+        match result {
+            Ok(change) => self.push(Command::PrefabApply(change)),
+            Err(e) => {
+                log::warn!("apply к префабу: {e}");
+                self.add_toast(Kind::Error, format!("Префаб не изменён: {e}"));
             }
-            Err(e) => log::warn!("apply к префабу: {e}"),
         }
     }
 
@@ -1323,21 +1317,33 @@ impl EditorSession {
         };
         let patches_before = world.prefab_instances[instance].patches.clone();
         let mut patches_after = patches_before.clone();
-        crate::scene::drop_patches_for(&mut patches_after, link.template_id);
-        world.set_entity(slot, after.clone());
-        if let Some(inst) = world.prefab_instances.get_mut(instance) {
-            inst.patches = patches_after.clone();
-        }
-        world.recompute_hierarchy();
-        world.touch();
-        self.push(Command::PatchEdit {
+        crate::scene::drop_set_patches_for(&mut patches_after, link.template_id);
+        let entity = before.id();
+        let deform_before = world.deformable_scene.get(&entity).cloned();
+        let deform_after = world.template_deformable(link);
+        let patch = Command::PatchEdit {
             slot,
             before,
             after,
             instance,
             patches_before,
             patches_after,
-        });
+        };
+        let command = if deform_before != deform_after {
+            Command::Batch {
+                cmds: vec![
+                    patch,
+                    Command::DeformableEdit { entity, before: deform_before, after: deform_after },
+                ],
+            }
+        } else {
+            patch
+        };
+        if let Err(error) = apply_command(world, &command, false) {
+            log::warn!("revert: {error}");
+            return;
+        }
+        self.push(command);
         log::info!("сущность возвращена к шаблону (id {})", link.template_id);
     }
 }

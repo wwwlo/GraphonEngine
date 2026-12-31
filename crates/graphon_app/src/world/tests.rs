@@ -8754,3 +8754,6 @@ fn escape_external_condition_reads_named_graph_and_rejects_broken_references() {
         Some("Не найден объект условия")
     );
 }
+
+#[path = "missing_prefab_tests.rs"]
+mod missing_prefab_tests;

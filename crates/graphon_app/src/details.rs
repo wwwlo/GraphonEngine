@@ -1,7 +1,7 @@
 //! Панель «Параметры» (этап 11, переработка PM1 по образцу окна Parameters
 //! редактора Unigine): приколотый слева док со свойствами выделенной
 //! сущности — общая секция (имя/тип/id), сворачиваемые секции-панели
-//! ([`crate::editor::inspect_object`] и соседи), подсказка при пустом
+//! ([`crate::editor::inspect_object_category`] и соседи), подсказка при пустом
 //! выделении.
 //!
 //! Вкладка-переключатель — на левой рельсе (rails.rs, образец — Substance
@@ -59,6 +59,66 @@ impl PanelTab {
     }
 }
 
+/// Фильтр одиночного меша. Не меняет активную вкладку и не записывается в сцену.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InspectorCategory {
+    #[default]
+    All,
+    General,
+    Geometry,
+    Material,
+    Animation,
+    Behavior,
+    Audio,
+}
+
+impl InspectorCategory {
+    const ITEMS: [Self; 7] = [Self::All, Self::General, Self::Geometry, Self::Material, Self::Animation, Self::Behavior, Self::Audio];
+
+    fn metadata(self) -> (&'static str, &'static str) {
+        match self {
+            Self::All => ("all", "Все параметры"),
+            Self::General => ("general", "Общее"),
+            Self::Geometry => ("geometry", "Геометрия"),
+            Self::Material => ("material", "Материал"),
+            Self::Animation => ("animation", "Анимация"),
+            Self::Behavior => ("behavior", "Поведение"),
+            Self::Audio => ("audio", "Звук"),
+        }
+    }
+
+    pub(crate) fn groups() -> impl Iterator<Item = Self> {
+        Self::ITEMS.into_iter().filter(|&category| category != Self::All)
+    }
+
+    pub fn key(self) -> &'static str {
+        self.metadata().0
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        Self::ITEMS.into_iter().find(|item| item.key() == key).unwrap_or_default()
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        self.metadata().1
+    }
+
+    fn picker(&mut self, ui: &mut egui::Ui) {
+        egui::ComboBox::from_id_salt("object_inspector_category")
+            .width(ui.available_width().clamp(1.0, 200.0))
+            .selected_text(self.label())
+            .show_ui(ui, |ui| {
+                for category in Self::ITEMS {
+                    if ui.selectable_value(self, category, category.label()).clicked() {
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Раздел параметров выбранного объекта");
+    }
+}
+
 /// Состояние панели «Параметры» (живёт в EditorSession).
 #[derive(Default)]
 pub struct Details {
@@ -68,7 +128,11 @@ pub struct Details {
     pub docked: bool,
     /// Активная вкладка (PM3); сохраняется в UiPrefs.details_tab.
     pub tab: PanelTab,
+    pub category: InspectorCategory,
     pub(crate) surface_rows: crate::editor::inspector::SurfaceRowsCache,
+    // Move one pointer out during immediate-mode drawing rather than copying and
+    // initializing the entire (potentially large) selected-object draft every frame.
+    pub(crate) object_draft: Option<Box<crate::editor::inspector::ObjectInspectorDraft>>,
     pub(crate) shader_rows: crate::editor::inspector::ShaderRowsCache,
 }
 
@@ -80,6 +144,8 @@ impl Details {
             open: true,
             docked: true,
             tab: PanelTab::Node,
+            category: InspectorCategory::All,
+            object_draft: Default::default(),
             shader_rows: Default::default(),
             surface_rows: Default::default(),
         }
@@ -124,12 +190,14 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
 }
 
 fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let _panel = crate::inspector_cpu::panel();
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(WIN_DETAILS).strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Место под пин открепления (рисуется поверх угла; в доке — шире).
             ui.add_space(if session.details.docked { 40.0 } else { 26.0 });
             // «Висячие» индексы (узел удалён) снимаются до диспетчера.
+            let _timing = crate::inspector_cpu::scope(crate::inspector_cpu::Section::Selection);
             session.clear_stale_selection(world);
         });
     });
@@ -140,61 +208,91 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     // ужатой вкладками (~110px), и ScrollArea обрежет контент по ней
     // (регресс «пропали настройки», ловится world_settings_visible_headless).
     // SidePanel честно оставляет контенту полную высоту панели/окна.
+    let target = InspectorTarget::selected(world, session);
+    let mesh = matches!(target, InspectorTarget::Single(EntitySlot::Object(_)));
     egui::Panel::left("details_tabs")
         .frame(egui::Frame::NONE)
         .resizable(false)
         .exact_size(40.0)
-        .show(ui, |ui| tab_strip_ui(ui, world, session));
-    // Контент вкладки — под вертикальным скроллом (как тело главного окна,
-    // windows.rs): секции инспектора бывают выше панели/окна.
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| tab_content_ui(ui, world, session));
+        .show(ui, |ui| tab_strip_ui(ui, mesh, session));
+    let view = if let InspectorTarget::Single(EntitySlot::Object(idx)) = target {
+        let tab = session.details.tab;
+        let section = if tab == PanelTab::Node {
+            session.details.category.picker(ui);
+            session.details.category.key()
+        } else {
+            ""
+        };
+        // Отдельны и прокрутка, и ID полей: активный ввод из соседнего
+        // раздела не должен попасть в другую строку или другой объект.
+        egui::Id::new(("mesh_details", world.scene_serial, world.instances[idx].id, tab.key(), section))
+    } else {
+        target.view_key()
+    };
+    ui.push_id(view, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("details_content")
+            .auto_shrink([false, false])
+            .show(ui, |ui| tab_content_ui(ui, world, session, target));
+    });
 }
 
-/// Диспетчер контента вкладки: мультиселект → узел «Мир» → типовые секции
-/// по якорю выделения.
-fn tab_content_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    // Мультиселект (PM5, образец — Unigine): больше одной сущности — общие
-    // поля вместо инспектора якоря.
-    if session.selected_entity_slots(world).len() > 1 {
-        crate::editor::inspect_multi(ui, world, session);
-        return;
+#[derive(Clone, Copy)]
+enum InspectorTarget {
+    Multi,
+    World,
+    Single(EntitySlot),
+    Empty,
+}
+
+impl InspectorTarget {
+    /// Resolve once for the rail, picker and content; never clone the selected object.
+    fn selected(world: &World, session: &EditorSession) -> Self {
+        let _timing = crate::inspector_cpu::scope(crate::inspector_cpu::Section::Selection);
+        if session.selected_entity_slots(world).len() > 1 {
+            Self::Multi
+        } else if session.world_selected() {
+            Self::World
+        } else {
+            session.anchor_slot(world).map_or(Self::Empty, Self::Single)
+        }
     }
-    // Узел «Мир» (этап 39): глобальные настройки сцены.
-    if session.world_selected() {
-        crate::editor::inspect_world(ui, world, session);
-        return;
+
+    fn view_key(self) -> egui::Id {
+        match self {
+            Self::Single(slot) => egui::Id::new(("entity_details", std::mem::discriminant(&slot))),
+            target => egui::Id::new(("details_selection", std::mem::discriminant(&target))),
+        }
     }
-    // Вкладка «Физика» существует только у меша; у прочих якорей показываем
-    // содержимое «Ноды» (сам флаг не сбрасываем — вернулись на меш,
-    // вернулась и вкладка).
-    let tab = match (session.anchor_slot(world), session.details.tab) {
-        (Some(EntitySlot::Object(_)), t) => t,
-        _ => PanelTab::Node,
-    };
-    match session.anchor_slot(world) {
-        Some(EntitySlot::Object(idx)) => {
-            if tab == PanelTab::Physics {
+}
+
+fn tab_content_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, target: InspectorTarget) {
+    match target {
+        InspectorTarget::Multi => crate::editor::inspect_multi(ui, world, session),
+        InspectorTarget::World => crate::editor::inspect_world(ui, world, session),
+        InspectorTarget::Single(EntitySlot::Object(idx)) => {
+            crate::inspector_cpu::mark_object();
+            if session.details.tab == PanelTab::Physics {
                 crate::editor::inspect_object_physics(ui, world, idx, session);
             } else {
-                crate::editor::inspect_object(ui, world, idx, session);
+                let category = session.details.category;
+                crate::editor::inspect_object_category(ui, world, idx, session, category);
             }
         }
-        Some(EntitySlot::Group(gi)) => inspect_group(ui, world, gi, session),
-        Some(EntitySlot::Light(li)) => inspect_light(ui, world, li, session),
-        Some(EntitySlot::Emitter(ei)) => inspect_emitter(ui, world, ei, session),
-        Some(EntitySlot::Particles(pi)) => inspect_particles(ui, world, pi, session),
-        Some(EntitySlot::Decal(di)) => inspect_decal(ui, world, di, session),
-        Some(EntitySlot::Camera(ci)) => inspect_camera(ui, world, ci, session),
-        Some(EntitySlot::PostVolume(vi)) => inspect_post_volume(ui, world, vi, session),
-        Some(EntitySlot::FogVolume(vi)) => {
+        InspectorTarget::Single(EntitySlot::Group(gi)) => inspect_group(ui, world, gi, session),
+        InspectorTarget::Single(EntitySlot::Light(li)) => inspect_light(ui, world, li, session),
+        InspectorTarget::Single(EntitySlot::Emitter(ei)) => inspect_emitter(ui, world, ei, session),
+        InspectorTarget::Single(EntitySlot::Particles(pi)) => inspect_particles(ui, world, pi, session),
+        InspectorTarget::Single(EntitySlot::Decal(di)) => inspect_decal(ui, world, di, session),
+        InspectorTarget::Single(EntitySlot::Camera(ci)) => inspect_camera(ui, world, ci, session),
+        InspectorTarget::Single(EntitySlot::PostVolume(vi)) => inspect_post_volume(ui, world, vi, session),
+        InspectorTarget::Single(EntitySlot::FogVolume(vi)) => {
             crate::editor::inspect_fog_volume(ui, world, vi, session)
         }
-        Some(EntitySlot::ReflectionProbe(vi)) => {
+        InspectorTarget::Single(EntitySlot::ReflectionProbe(vi)) => {
             crate::editor::inspect_reflection_probe(ui, world, vi, session)
         }
-        None => {
+        InspectorTarget::Empty => {
             ui.add_space(8.0);
             ui.small("Выберите объект —");
             ui.small("ЛКМ по вьюпорту или");
@@ -205,22 +303,21 @@ fn tab_content_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
 
 /// Полоска вкладок (PM3): узкая колонка кнопок-иконок слева; «Физика»
 /// рисуется только когда якорь — меш.
-fn tab_strip_ui(ui: &mut egui::Ui, world: &World, session: &mut EditorSession) {
+fn tab_strip_ui(ui: &mut egui::Ui, mesh: bool, session: &mut EditorSession) {
     ui.vertical(|ui| {
         ui.set_min_width(30.0);
         ui.add_space(2.0);
         if tab_button_ui(
             ui,
             "Нода",
-            session.details.tab == PanelTab::Node,
+            !mesh || session.details.tab == PanelTab::Node,
             paint_node_icon,
         ) {
             session.details.tab = PanelTab::Node;
         }
         // «Физика» показывается только у одиночного меша (в мультиселекте
         // контент — общие поля).
-        if matches!(session.anchor_slot(world), Some(EntitySlot::Object(_)))
-            && session.selected_entity_slots(world).len() <= 1
+        if mesh
             && tab_button_ui(
                 ui,
                 "Физика",
@@ -327,6 +424,9 @@ pub(crate) fn paint_sliders_icon(p: &egui::Painter, rect: Rect, active: bool) {
 }
 
 #[cfg(test)]
+mod category_tests;
+
+#[cfg(test)]
 mod tests {
     /// Диагностика регресса ScrollArea: контент вкладки «Параметров»
     /// обязан попадать в кадр (настройки «пропали» после обёртки в скролл).
@@ -408,9 +508,9 @@ nodes:
             // («Теги» ниже сгиба — как и раньше, с HP-строкой): там проверяем
             // подписи до сгиба, в доке — полный набор.
             let needles: &[&str] = if docked {
-                &["Имя", "Теги", "ai.enemy ✕", "goblin? ✕", "из словаря…"]
+                &["Все параметры", "Имя", "Теги", "ai.enemy ✕", "goblin? ✕", "из словаря…"]
             } else {
-                &["Имя", "Трансформ", "Поверхности"]
+                &["Все параметры", "Имя", "Трансформ"]
             };
             for needle in needles {
                 assert!(
@@ -957,40 +1057,29 @@ nodes:
         session.details.tab = crate::details::PanelTab::Node;
         session.selected = Some(0);
 
-        // Скин-нода: чекбокс + соседние секции (хвост «LOD» ниже точки).
-        let texts = frame_texts(&mut world, &mut session, true);
-        for needle in [
-            "Ragdoll в Play",
-            "физическая кукла из костей скелета",
-            "LOD",
-        ] {
-            assert!(
-                texts.iter().any(|t| t.contains(needle)),
-                "док: «{needle}» пропал из кадра: {texts:?}"
-            );
-        }
-        session.details.docked = false;
-        let texts = frame_texts(&mut world, &mut session, false);
-        for needle in ["Ragdoll в Play", "Трансформ"] {
-            assert!(
-                texts.iter().any(|t| t.contains(needle)),
-                "окно: «{needle}» пропал из кадра: {texts:?}"
-            );
+        use super::InspectorCategory as Cat;
+        session.details.category = Cat::Animation;
+        for docked in [true, false] {
+            session.details.docked = docked;
+            session.selected = Some(0);
+            let texts = frame_texts(&mut world, &mut session, docked);
+            for needle in ["Ragdoll в Play", "физическая кукла из костей скелета", "Контроллер анимации"] {
+                assert!(texts.iter().any(|t| t.contains(needle)), "docked={docked} {needle}: {texts:?}");
+            }
+
+            session.selected = Some(1);
+            let texts = frame_texts(&mut world, &mut session, docked);
+            assert!(!texts.iter().any(|t| t.contains("Ragdoll в Play")));
+            assert!(texts.iter().any(|t| t.contains("со скелетом")), "{texts:?}");
+            session.selected = Some(0);
+            assert!(frame_texts(&mut world, &mut session, docked).iter().any(|t| t.contains("Ragdoll в Play")));
         }
 
-        // Без скина чекбокс не рисуется (соседний инстанс — обычный меш).
-        session.details.docked = true;
-        session.selected = Some(1);
-        let texts = frame_texts(&mut world, &mut session, true);
-        assert!(
-            !texts.iter().any(|t| t.contains("Ragdoll в Play")),
-            "чекбокс у ноды без скина не предусмотрен: {texts:?}"
-        );
-        for needle in ["Трансформ", "LOD"] {
-            assert!(
-                texts.iter().any(|t| t.contains(needle)),
-                "док (без скина): «{needle}» пропал из кадра: {texts:?}"
-            );
+        // Старые соседние контролы не исчезли: доступны в своих категориях.
+        for (category, needle) in [(Cat::General, "Трансформ"), (Cat::Geometry, "LOD"), (Cat::Material, "Поверхности")] {
+            session.details.category = category;
+            let texts = frame_texts(&mut world, &mut session, false);
+            assert!(texts.iter().any(|t| t.contains(needle)), "{category:?}: {texts:?}");
         }
     }
 }

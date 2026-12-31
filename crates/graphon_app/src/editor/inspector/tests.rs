@@ -129,7 +129,7 @@ mod negative_scale {
         // Кадр 1: промежуточный парс «-0» — нулевой масштаб по X.
         {
             let obj = world.instances[idx].clone();
-            let mut edits = ObjectEdits::snapshot(&obj, None);
+            let mut edits = ObjectInspectorDraft::testing_draft(world.scene_serial, &obj);
             edits.scale = vec3(0.0, 1.0, 1.0);
             edits.dirty_transform = true;
             edits.apply(&mut world, idx, &mut session);
@@ -147,7 +147,7 @@ mod negative_scale {
         // Кадр 2 (продолжение): пользователь дописал «.5» — зеркало −0.5.
         {
             let obj = world.instances[idx].clone();
-            let mut edits = ObjectEdits::snapshot(&obj, None);
+            let mut edits = ObjectInspectorDraft::testing_draft(world.scene_serial, &obj);
             edits.scale = vec3(-0.5, 1.0, 1.0);
             edits.dirty_transform = true;
             edits.apply(&mut world, idx, &mut session);
@@ -162,7 +162,7 @@ mod negative_scale {
         // Кадр 3: сброс ⟳ «Масштаб» — объект обязан вернуться к единичному.
         {
             let obj = world.instances[idx].clone();
-            let mut edits = ObjectEdits::snapshot(&obj, None);
+            let mut edits = ObjectInspectorDraft::testing_draft(world.scene_serial, &obj);
             edits.scale = Vec3::ONE;
             edits.dirty_transform = true;
             edits.apply(&mut world, idx, &mut session);
@@ -297,48 +297,52 @@ mod scene_scatter_guard {
                 ctx.set_zoom_factor(zoom);
                 for legacy in [false, true] {
                     world.instances[0].grass = legacy.then(Default::default);
-                    let mut labels = Vec::new();
-                    for _ in 0..4 {
-                        let raw = egui::RawInput {
-                            screen_rect: Some(egui::Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                egui::vec2(1600.0, 900.0),
-                            )),
-                            ..Default::default()
-                        };
-                        let mut out = ctx.run_ui(raw, |ui| {
-                            egui::CentralPanel::default().show(ui, |ui| {
-                                if docked {
-                                    crate::details::docked_ui(ui, &mut world, &mut session);
-                                } else {
-                                    crate::details::float_ui(ui, &mut world, &mut session);
-                                }
+                    use crate::details::InspectorCategory as Cat;
+                    for category in std::iter::once(Cat::All).chain(Cat::groups()) {
+                        session.details.category = category;
+                        let mut labels = Vec::new();
+                        for _ in 0..4 {
+                            let raw = egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(1600.0, 900.0),
+                                )),
+                                ..Default::default()
+                            };
+                            let mut out = ctx.run_ui(raw, |ui| {
+                                egui::CentralPanel::default().show(ui, |ui| {
+                                    if docked {
+                                        crate::details::docked_ui(ui, &mut world, &mut session);
+                                    } else {
+                                        crate::details::float_ui(ui, &mut world, &mut session);
+                                    }
+                                });
                             });
-                        });
-                        out.textures_delta.clear();
-                        labels = out
-                            .shapes
-                            .iter()
-                            .filter_map(|s| match &s.shape {
-                                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
-                                _ => None,
-                            })
-                            .collect();
-                    }
-                    assert!(
-                        labels.iter().any(|t| t.contains("LOD")),
-                        "{docked}/{zoom}: {labels:?}"
-                    );
-                    for obsolete in [
-                        "Расселение",
-                        "Добавить расселение",
-                        "Удалить расселение",
-                        "Кустов:",
-                    ] {
+                            out.textures_delta.clear();
+                            labels = out
+                                .shapes
+                                .iter()
+                                .filter_map(|s| match &s.shape {
+                                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                                    _ => None,
+                                })
+                                .collect();
+                        }
                         assert!(
-                            !labels.iter().any(|t| t.contains(obsolete)),
-                            "{docked}/{zoom}, legacy={legacy}: {obsolete}"
+                            category != Cat::Geometry || labels.iter().any(|t| t.contains("LOD")),
+                            "{docked}/{zoom}: {labels:?}"
                         );
+                        for obsolete in [
+                            "Расселение",
+                            "Добавить расселение",
+                            "Удалить расселение",
+                            "Кустов:",
+                        ] {
+                            assert!(
+                                !labels.iter().any(|t| t.contains(obsolete)),
+                                "{docked}/{zoom}, category={category:?}, legacy={legacy}: {obsolete}"
+                            );
+                        }
                     }
                 }
             }
@@ -645,6 +649,7 @@ mod nla_section_guard {
     fn nla_section_visible_headless_both_variants() {
         let mut session = crate::editor::test_session();
         session.details.open = true;
+        session.details.category = crate::details::InspectorCategory::Animation;
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         // Скин на первом объекте: секция видна только у скин-нод.
         let rest = vec![graphon_render::anim::LocalTransform::default(); 2];
@@ -705,7 +710,7 @@ mod nla_section_guard {
                 })
                 .collect()
         };
-        for needle in ["Анимация", "NLA:", "Аниматор:", "Скелет:"] {
+        for needle in ["Анимация", "Контроллер анимации", "NLA:", "Аниматор:", "Скелет:"] {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -716,7 +721,7 @@ mod nla_section_guard {
         // со второго.
         session.details.docked = false;
         let _ = run(&mut world, &mut session);
-        for needle in ["Анимация", "NLA:", "Аниматор:", "Скелет:"] {
+        for needle in ["Анимация", "Контроллер анимации", "NLA:", "Аниматор:", "Скелет:"] {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),

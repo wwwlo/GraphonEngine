@@ -11,6 +11,7 @@ use std::path::Path;
 
 use crate::asset_ids::{asset_scan_metadata, AssetRegistry};
 use crate::project::ProjectSettings;
+use crate::scene::{GesRef, SceneData};
 
 /// «Пользователь» ассетов, живущий вне дерева scenes: сам файл проекта.
 /// Таблица surfaces (footsteps) ссылается на звуки без сцены-посредника —
@@ -26,6 +27,8 @@ pub struct RefsIndex {
     pub(crate) baked_fog_scenes: std::collections::BTreeSet<String>,
     /// Source image needed by a reachable scene, distinct from cooked material texture dependencies.
     pub(crate) raw_mask_sources: HashMap<String, HashMap<String, bool>>,
+    /// Diagnostics belong to their author; an unrelated broken asset must not pollute a Player build.
+    pub(crate) diagnostics: HashMap<String, Vec<String>>,
     /// Ассет → сцены/префабы, которые его используют.
     pub users_of: HashMap<String, Vec<String>>,
     /// Сцена/префаб → используемые ассеты.
@@ -45,6 +48,10 @@ impl RefsIndex {
     /// Сборка индекса по дереву корня. Нечитаемые файлы пропускаются с
     /// предупреждением (индекс — диагностика, не критический путь).
     pub fn build(root: &Path) -> Self {
+        Self::build_using_registry(root, &AssetRegistry::scan_read_only(root))
+    }
+
+    pub(crate) fn build_using_registry(root: &Path, registry: &AssetRegistry) -> Self {
         let mut index = Self {
             build_id: next_build_id(),
             ..Default::default()
@@ -57,8 +64,6 @@ impl RefsIndex {
         // Материалы декалей (50b): albedo/normal/mr ссылки.
         let mut decal_mats = Vec::new();
         walk_decal_materials(root, "", &mut decal_mats);
-        // Пустой реестр: резолв ссылок парсеру не нужен — берём сырые пути.
-        let empty = AssetRegistry::empty();
         // .gmat: ссылки на шейдер и текстуру.
         for rel in mats {
             let path = root.join(&rel);
@@ -71,23 +76,10 @@ impl RefsIndex {
                 continue;
             };
             let mut uses: Vec<String> = Vec::new();
-            if let Some(g) = &mat.shader {
-                if let Some(asset) = asset_rel_from_key(&g.path) {
-                    uses.push(asset);
-                }
-            }
-            if let Some(t) = &mat.texture {
-                if let Some(asset) = asset_rel_from_key(&t.path) {
-                    uses.push(asset);
-                }
-            }
-            // Карты материала (44b) — тоже ссылки на PNG-ассеты.
-            for slot in [&mat.texture_normal, &mat.texture_mr, &mat.texture_emissive] {
-                if let Some(t) = slot {
-                    if let Some(asset) = asset_rel_from_key(&t.path) {
-                        uses.push(asset);
-                    }
-                }
+            let mut warnings = Vec::new();
+            for asset in [&mat.shader, &mat.texture, &mat.texture_normal, &mat.texture_mr,
+                &mat.texture_emissive, &mat.texture_height].into_iter().flatten() {
+                uses.extend(resolved_edge(registry, asset, &mut warnings));
             }
             // Texture overrides входят в runtime-замыкание так же, как слоты.
             for value in mat.sg_params.values() {
@@ -101,7 +93,7 @@ impl RefsIndex {
             // и чтение целей других .gmat — тоже зависимости ассета.
             for pass in &mat.passes {
                 if let Some(g) = &pass.shader {
-                    if let Some(asset) = asset_rel_from_key(&g.path) {
+                    if let Some(asset) = resolved_edge(registry, g, &mut warnings) {
                         uses.push(asset);
                     }
                 }
@@ -114,12 +106,13 @@ impl RefsIndex {
                 }
                 for read in &pass.reads {
                     if let Some(m) = &read.material {
-                        if let Some(asset) = asset_rel_from_key(&m.path) {
+                        if let Some(asset) = resolved_edge(registry, m, &mut warnings) {
                             uses.push(asset);
                         }
                     }
                 }
             }
+            index.record_warnings(&rel, warnings);
             uses.sort();
             uses.dedup();
             uses.retain(|a| a != &rel);
@@ -143,13 +136,11 @@ impl RefsIndex {
                 continue;
             };
             let mut uses: Vec<String> = Vec::new();
-            for slot in [&mat.albedo, &mat.normal, &mat.mr, &mat.shader] {
-                if let Some(t) = slot {
-                    if let Some(asset) = asset_rel_from_key(&t.path) {
-                        uses.push(asset);
-                    }
-                }
+            let mut warnings = Vec::new();
+            for asset in [&mat.albedo, &mat.normal, &mat.mr, &mat.shader].into_iter().flatten() {
+                uses.extend(resolved_edge(registry, asset, &mut warnings));
             }
+            index.record_warnings(&rel, warnings);
             for value in mat.sg_params.values() {
                 if let graphon_render::shader_graph::SgParamValue::Texture(t) = value {
                     if let Some(asset) = asset_rel_from_key(&t.path) {
@@ -246,20 +237,20 @@ impl RefsIndex {
             }
             register_uses(&mut index, &rel, uses);
         }
-        // Old fallback paths can survive external moves. Load this read-only index
-        // lazily; projects without a camera stack pay no additional scan.
-        let camera_assets = std::cell::OnceCell::new();
+        // A template can be patched differently by many instances. Cache only the
+        // immutable input; never share the mutable result of an instance's patches.
+        let mut templates = HashMap::new();
         for rel in files {
             let path = root.join(&rel);
             let Ok(text) = std::fs::read_to_string(&path) else {
-                log::warn!("индекс ссылок: {rel} не читается");
+                index.record_warnings(&rel, vec!["файл сцены не читается".into()]);
                 continue;
             };
-            let (scene, gei) = match crate::scene::gei::index_document(&text, &empty) {
+            let (scene, gei) = match crate::scene::gei::index_document_kind(&text, registry, rel.ends_with(".gesp")) {
                 Ok(scene) => scene,
                 Err(e) => {
                     log::warn!("индекс ссылок: {rel} не разбирается как сцена: {e}");
-                    eprintln!("refs_index: {rel}: {e}");
+                    index.record_warnings(&rel, vec![e]);
                     continue;
                 }
             };
@@ -274,70 +265,34 @@ impl RefsIndex {
             for node in &scene.fog_volumes {
                 let uid = node.medium.bake.baked_uid;
                 if uid != 0 {
-                    let registry =
-                        camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
                     if let Some(rel) = registry.path_of(uid) {
                         uses.push(rel.to_owned());
                     }
                 }
             }
-            for key in scene.file_mesh_refs() {
-                if let Some(asset) = asset_rel_from_key(key) {
-                    uses.push(asset);
-                }
-            }
-            for key in scene.texture_refs() {
-                if let Some(asset) = asset_rel_from_key(key) {
-                    uses.push(asset);
-                }
-            }
-            // Шейдер-графы материалов (SG7e): .gsg виден в «Используется в».
-            for key in scene.shader_refs() {
-                if let Some(asset) = asset_rel_from_key(key) {
-                    uses.push(asset);
-                }
-            }
-            // Материалы-ассеты (43): .gmat виден в «Используется в».
-            for key in scene.material_refs() {
-                if let Some(asset) = asset_rel_from_key(key) {
-                    uses.push(asset);
-                }
-            }
-            // Карты данных (44b): normal/MR — отдельный слот библиотеки,
-            // для билда (Б2) это те же текстурные зависимости.
-            for key in scene.data_texture_refs() {
-                if let Some(asset) = asset_rel_from_key(key) {
-                    uses.push(asset);
-                }
-            }
-            // Поведения (.geb, 23b/35b) и материалы декалей (.gdm, 50b) —
-            // Б2: сборщик билда тянет их в замыкание со сценой.
-            for key in scene.behavior_graph_refs() {
-                if let Some(asset) = asset_rel_from_key(key) {
-                    uses.push(asset);
-                }
-            }
-            for key in scene.decal_material_refs() {
-                if let Some(asset) = asset_rel_from_key(key) {
-                    uses.push(asset);
-                }
-            }
-            // Кривые/градиенты частиц (.gecv): пикеры полей частиц.
-            for key in scene.curve_refs() {
-                if let Some(asset) = asset_rel_from_key(key) {
-                    uses.push(asset);
-                }
-            }
-            // NLA-композиции (.genla): монтаж анимации меш-нод.
-            for key in scene.nla_refs() {
-                if let Some(asset) = asset_rel_from_key(key) {
-                    uses.push(asset);
-                }
-            }
-            // Анимационные машины (.geam): записи с кривыми смешивания.
-            for key in scene.machine_refs() {
-                if let Some(asset) = asset_rel_from_key(key) {
-                    uses.push(asset);
+            let mut warnings = scene.warnings.clone();
+            uses.extend(node_dependencies(&scene, registry, &mut warnings));
+            // A variant links to its base even when it overrides nothing. Preserve the
+            // direct authoring edge and inspect the effective model for newly introduced assets.
+            if rel.ends_with(".gesp") {
+                match crate::world::prefab_graph::variant_base(text.as_bytes()) {
+                    Ok(base) => {
+                        let linked = base.is_some() || !scene.instances.is_empty();
+                        if let Some(base) = &base {
+                            uses.extend(resolved_edge(registry, base, &mut warnings));
+                        }
+                        if linked {
+                            let source = GesRef { uid: 0, path: rel.clone() };
+                            match crate::world::prefab_graph::index_at(registry, root, &source) {
+                                Ok(resolved) => {
+                                    uses.extend(node_dependencies(&resolved.template, registry, &mut warnings));
+                                    warnings.extend(resolved.template.warnings);
+                                }
+                                Err(e) => warnings.push(format!("{rel}: {e}")),
+                            }
+                        }
+                    }
+                    Err(e) => warnings.push(format!("{rel}: {e}")),
                 }
             }
             // Небо (Б2): HDRI и sky-граф — без них сцена в билде теряет небо.
@@ -386,7 +341,7 @@ impl RefsIndex {
                     .iter()
                     .filter_map(|v| v.profile.resources.lut_asset.as_ref()?.asset()),
             ) {
-                let reg = camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
+                let reg = registry;
                 let rel = asset.path.strip_prefix("assets/").unwrap_or(&asset.path);
                 let path = if asset.uid == 0 {
                     Some(rel)
@@ -406,8 +361,6 @@ impl RefsIndex {
                 let path = if graph.uid == 0 {
                     Some(graph.path.as_str())
                 } else {
-                    let registry =
-                        camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
                     registry.path_of(graph.uid).or_else(|| {
                         let rel = graph.path.strip_prefix("assets/").unwrap_or(&graph.path);
                         registry.uid_of(rel).is_none().then_some(rel)
@@ -427,24 +380,6 @@ impl RefsIndex {
                     uses.push(asset);
                 }
             }
-            for canvas in scene
-                .objects
-                .iter()
-                .filter_map(|node| node.canvas.as_ref())
-                .chain(scene.groups.iter().filter_map(|node| node.canvas.as_ref()))
-                .chain(scene.cameras.iter().filter_map(|node| node.canvas.as_ref()))
-            {
-                for path in [&canvas.doc, &canvas.view_model] {
-                    if let Some(asset) = asset_rel_from_key(path) {
-                        uses.push(asset);
-                    }
-                }
-                for mount in &canvas.item_templates {
-                    if let Some(asset) = asset_rel_from_key(&mount.template) {
-                        uses.push(asset);
-                    }
-                }
-            }
             if scene.ui_doc.is_some()
                 || scene.objects.iter().any(|o| o.canvas.is_some())
                 || scene.groups.iter().any(|o| o.canvas.is_some())
@@ -455,27 +390,40 @@ impl RefsIndex {
                     uses.push(dictionary);
                 }
             }
-            for object in &scene.objects {
-                for value in object.gameplay.values().flat_map(|fields| fields.values()) {
-                    value.visit_references(&mut |reference| {
-                        if let crate::scene::GameplayValue::Asset(asset) = reference {
-                            if let Some(rel) = asset_rel_from_key(&asset.path) {
-                                uses.push(rel);
-                            }
-                        }
-                    });
-                }
-            }
-            for key in scene.audio_buffer_refs() {
-                if let Some(asset) = asset_rel_from_key(key) {
-                    uses.push(asset);
-                }
-            }
             for inst in &scene.instances {
-                if let Some(asset) = asset_rel_from_key(&inst.source.path) {
-                    uses.push(asset);
+                let Some(source) = resolved_edge(registry, &inst.source, &mut warnings) else {
+                    warnings.push(format!("префаб экземпляра {} не задан (uid {})", inst.id, inst.source.uid));
+                    continue;
+                };
+                uses.push(source.clone());
+                if inst.patches.is_empty() {
+                    continue;
+                }
+                let cached = templates.entry(source.clone()).or_insert_with(|| -> Result<_, String> {
+                    let asset = GesRef { uid: 0, path: source.clone() };
+                    let template = crate::world::prefab_graph::index_at(registry, root, &asset)?.template;
+                    let baseline: std::collections::HashSet<_> = node_dependencies(&template, registry, &mut Vec::new()).into_iter().collect();
+                    Ok((template, baseline))
+                });
+                match cached {
+                    Ok((template, baseline)) => {
+                        let mut effective = template.clone();
+                        let warning_count = effective.warnings.len();
+                        match crate::world::prefab_graph::apply_checked_patches(&mut effective,&inst.patches,registry) {
+                            Ok(()) => {
+                                // Base dependencies remain on the template edge. Record
+                                // only additional edges introduced by this particular instance.
+                                uses.extend(node_dependencies(&effective, registry, &mut warnings)
+                                    .into_iter().filter(|asset| !baseline.contains(asset)));
+                                warnings.extend(effective.warnings.drain(warning_count..));
+                            }
+                            Err(e) => warnings.push(format!("{source}, экземпляр {}: {e}", inst.id)),
+                        }
+                    }
+                    Err(e) => warnings.push(format!("экземпляр {}: {e}", inst.id)),
                 }
             }
+            index.record_warnings(&rel, warnings);
             let cooked_dependencies: std::collections::HashSet<_> = uses.iter().cloned().collect();
             for asset in scene
                 .cloud_thickness_map
@@ -488,7 +436,7 @@ impl RefsIndex {
                         .filter_map(|v| v.profile.resources.dirt_mask.as_ref()?.asset()),
                 )
             {
-                let reg = camera_assets.get_or_init(|| AssetRegistry::scan_read_only(root));
+                let reg = registry;
                 let fallback = crate::scene::dirt_rel(&asset.path);
                 let path = if asset.uid == 0 {
                     fallback.as_deref()
@@ -521,9 +469,9 @@ impl RefsIndex {
 
     /// Build the diagnostic index with typed project dependencies.
     pub fn build_with_project(root: &Path, project: &ProjectSettings) -> Self {
-        let mut index = Self::build(root);
         // Dependency preflight must not backfill metadata before confirmation.
         let registry = AssetRegistry::scan_read_only(root);
+        let mut index = Self::build_using_registry(root, &registry);
         index.add_project_usage(project, &registry);
         index
     }
@@ -576,6 +524,15 @@ impl RefsIndex {
         }
     }
 
+    fn record_warnings(&mut self, owner: &str, warnings: Vec<String>) {
+        if !warnings.is_empty() {
+            let entries = self.diagnostics.entry(owner.to_owned()).or_default();
+            entries.extend(warnings);
+            entries.sort();
+            entries.dedup();
+        }
+    }
+
     /// Кто использует ассет (пусто — никто или ассет не в индексе).
     pub fn users_of(&self, rel: &str) -> &[String] {
         self.users_of.get(rel).map(Vec::as_slice).unwrap_or(&[])
@@ -585,6 +542,72 @@ impl RefsIndex {
     pub fn uses_of(&self, rel: &str) -> &[String] {
         self.uses_of.get(rel).map(Vec::as_slice).unwrap_or(&[])
     }
+}
+
+/// UID-backed references use the same path fallback and mesh suffix as scene loading.
+fn resolved_edge(registry: &AssetRegistry, asset: &GesRef, warnings: &mut Vec<String>) -> Option<String> {
+    asset_rel_from_key(&crate::scene::resolve_ref_into(registry, asset, warnings))
+}
+
+/// Index the effective node model, not arbitrary strings inside YAML patches.
+/// Both ordinary authoring and patched instances go through this exact visitor.
+fn node_dependencies(scene: &SceneData, registry: &AssetRegistry, warnings: &mut Vec<String>) -> Vec<String> {
+    let mut uses: Vec<_> = [
+        scene.file_mesh_refs(), scene.texture_refs(), scene.shader_refs(),
+        scene.material_refs(), scene.data_texture_refs(), scene.behavior_graph_refs(),
+        scene.curve_refs(), scene.audio_buffer_refs(),
+    ].into_iter().flatten().filter_map(asset_rel_from_key).collect();
+    for d in &scene.decals {
+        if let Some(r) = &d.material {
+            uses.extend(resolved_edge(registry, r, warnings));
+        }
+    }
+    for o in scene.objects.iter().chain(scene.scatter_fields.iter().map(|f| &f.owner)) {
+        for r in [&o.animation_nla, &o.animation_machine, &o.skeleton].into_iter().flatten() {
+            uses.extend(resolved_edge(registry, r, warnings));
+        }
+        let scatter_types = || o.scatter.iter().flat_map(|h| &h.types);
+        uses.extend(scatter_types().filter_map(|t| t.noise_texture.as_deref()).filter_map(asset_rel_from_key));
+        let materials = std::iter::once(&o.material)
+            .chain(o.surfaces.iter().map(|s| &s.material))
+            .chain(scatter_types().flat_map(|t| &t.variants).filter_map(|v| v.material.as_ref()));
+        for value in materials.flat_map(|m| m.sg_params.values()) {
+            if let graphon_render::shader_graph::SgParamValue::Texture(t) = value {
+                uses.extend(asset_rel_from_key(&t.path));
+            }
+        }
+        for value in o.gameplay.values().flat_map(|fields| fields.values()) {
+            value.visit_references(&mut |reference| {
+                if let crate::scene::GameplayValue::Asset(asset) = reference {
+                    uses.extend(resolved_edge(registry, asset, warnings));
+                }
+            });
+        }
+    }
+    for c in scene.deformables.values() {
+        for r in c.asset.iter().chain(&c.material_asset).chain(c.colliders.iter().map(|c| &c.sdf)) {
+            uses.extend(resolved_edge(registry, r, warnings));
+        }
+    }
+    for canvas in scene
+        .objects
+        .iter()
+        .filter_map(|node| node.canvas.as_ref())
+        .chain(scene.groups.iter().filter_map(|node| node.canvas.as_ref()))
+        .chain(scene.cameras.iter().filter_map(|node| node.canvas.as_ref()))
+    {
+        for path in [&canvas.doc, &canvas.view_model] {
+            if let Some(asset) = asset_rel_from_key(path) {
+                uses.push(asset);
+            }
+        }
+        for mount in &canvas.item_templates {
+            if let Some(asset) = asset_rel_from_key(&mount.template) {
+                uses.push(asset);
+            }
+        }
+    }
+    uses
 }
 
 /// Ключ библиотеки/ссылка → rel ассета: «file:meshes/x.glb#Имя» →

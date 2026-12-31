@@ -52,6 +52,8 @@ mod dock_workspace;
 pub(crate) mod fog_editor;
 pub(crate) mod fonts;
 mod frame;
+mod prefab_mode;
+mod prefab_reload;
 mod gizmo;
 mod grass_brush;
 pub(crate) mod inspector;
@@ -61,6 +63,7 @@ pub mod probe_overlay;
 mod reflection_plane_overlay;
 mod project_window;
 mod runtime_settings_ui;
+pub(crate) mod prefab_overrides;
 pub(crate) mod save_prompt;
 mod scatter_window;
 mod scene_io;
@@ -129,7 +132,16 @@ pub const WIN_SEQUENCE: &str = "Последовательность";
 /// Пустая сессия без оконной системы: команды/тесты/смоук-бины. Без
 /// #[cfg(test)] — бинарники пакета (curve_smoke и пр.) тоже пользуются.
 pub fn test_session() -> EditorSession {
-    let mut session = EditorSession {
+    let mut session=empty_editor_session();
+    let scene=crate::scene::SceneData::demo();
+    let world=crate::world::World::from_scene(&scene);
+    session.reset_scenes(String::new(),&scene,&world);
+    session
+}
+
+fn empty_editor_session() -> EditorSession {
+    EditorSession {
+        prefab_stage:None, pending_prefab_open:None,
         workspace_dock: Default::default(),
         gameplay_schemas: None,
         visible: true,
@@ -335,14 +347,7 @@ pub fn test_session() -> EditorSession {
         refs: crate::refs_index::RefsIndex::default(),
         refs_dirty: true,
         build: Default::default(),
-    };
-    // Реестр мультисцены засеивается демо-миром: тесты атрибуции dirty и
-    // стражей получают сцену по умолчанию (путь пуст — сейвы идут во
-    // временные файлы тестов).
-    let scene = crate::scene::SceneData::demo();
-    let seed_world = crate::world::World::from_scene(&scene);
-    session.reset_scenes(String::new(), &scene, &seed_world);
-    session
+    }
 }
 
 #[cfg(test)]
@@ -416,6 +421,7 @@ mod tests {
     #[test]
     fn empty_ui_frame_detected() {
         let frame = UiFrame {
+            build_id: None,
             pixels_per_point: 1.0,
             textures_delta: egui::TexturesDelta::default(),
             primitives: Vec::new(),
@@ -1292,6 +1298,8 @@ mod tests {
         s.profiler_docked = true;
         // Прикрепление окон (этап 29): микс дока и плавания.
         s.details.docked = false;
+        s.details.tab = crate::details::PanelTab::Physics;
+        s.details.category = crate::details::InspectorCategory::Material;
         s.main_docked = true;
         s.anim_docked = true;
         s.behavior_editor_docked = true;
@@ -1319,6 +1327,8 @@ mod tests {
         let mut b = test_session();
         b.apply_ui_settings(&ui, &vp, false, false);
         assert_eq!(b.ui_snapshot(), ui, "полный перенос");
+        assert_eq!(b.details.tab, crate::details::PanelTab::Physics);
+        assert_eq!(b.details.category, crate::details::InspectorCategory::Material);
         assert_eq!(b.viewport_snapshot(), vp);
 
         // env-гейты: смоук-хуки GRAPHON_PANEL/GRAPHON_ICONS сильнее —

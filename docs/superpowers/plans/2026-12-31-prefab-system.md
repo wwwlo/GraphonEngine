@@ -1,0 +1,16 @@
+# Advanced prefab system: linked authoring and packed rendering
+
+Goal: extend the verified P0 linked `.gesp` system without losing the source/overrides or altering existing scene data. The user explicitly requested O3DE-style dependency/propagation, Unity-style editing and variants, Flax-style live reload and comparison, UNIGINE-style hierarchy creation, and Unreal-style Packed Prefab. Master, Debug only; no commit/push until requested. Preserve existing dirty P0 and Inspector work. Use temporary fixtures and profiles; protect real settings/cameras/scene/meta/profiler.
+
+## Boundaries and contracts
+
+1. `world/prefabs/graph.rs`: immutable resolved template + source revision + transitive dependency revisions. `.gesp` remains compatible, optional `prefab_variant` base and patches; nested links resolve recursively with stable namespaced IDs, cycle and collision rejection. Authoring/packaging keep original link records; do not flatten source on save. Validate direct variant overrides or explicitly refuse unsupported operations.
+2. `world/prefabs/propagate.rs`: dependency reverse index, dirty change queue, effective old/new diff, preflight and targeted identity-preserving in-place update or safe structural replacement. Detect external changes via watcher/poll budget, propagate Apply and Undo/Redo, forbid unsafe Play updates, retain old state on errors. Tests cover no-op, sibling local overrides, additions/removals/ID invariance, nested/variant change and errors.
+3. Per-property Diff UI: compare typed override paths/values, actual Apply/Revert of selected field, preserve unrelated patches, history and disk revisions; structural or unknown conflicts explicit. Dock/floating and visibility tests.
+4. Prefab Mode: isolated working authoring context, explicit save/cancel/back, dirty guard, source and breadcrumb; no accidental .ges overwrite. Restore original scene and selection safely. Edit with existing hierarchy/inspector; save invokes safe graph publication. Test editing real fixtures, reopen, cancel, variants.
+5. Create from selection: gather canonical selected hierarchy, shared stable UID and internal references, full supported schema (including relevant deformable and gameplay properties), select target, verify no overwrite, replace with linked instance safely/Undo. Variant creation references base asset, not a flattened duplicate. UI guard tests.
+6. Packed Prefab: explicit static-only eligible mode, retain authoring source and stable IDs, actual draw-command grouping compatible with existing renderer, conservative fallback for unsupported material/geometry/state. Measure GPU draw counts/memory and visual parity on isolated RTX fixture. No claims of a gain without evidence.
+
+## Execution gates
+
+Six GPT-6.2 Astra [high] implementers scoped by boundaries above. Coordinate signatures before shared file edits. Write source regressions before production code where practical and run shared checks, then integrate tests and independently review. Full app tests with texture picker isolated to avoid global asset races; native Debug and Player/screenshot smoke on disposable project. For Packed renderer tests run hardware-required Vulkan (RTX 4070 Ti). List unimplemented or conservative fallback behavior explicitly.

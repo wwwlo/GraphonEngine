@@ -247,6 +247,7 @@ impl SceneData {
 
         let mut scene = Self {
             scatter_fields: Vec::new(),
+            prefab_packed: false,
             alife_authoring: None,
             deformables: Default::default(),
             // ui_doc не задаём: ui/demo.gui удалён (4c5ede0), ссылка

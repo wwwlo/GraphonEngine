@@ -18,6 +18,7 @@ impl EditorSession {
     }
 
     fn save_scene_to(&mut self, world: &World, path: &str) -> bool {
+        if self.in_prefab_stage(){return self.save_prefab_stage(world);}
         if world.playing {
             log::warn!("сохранение в Play заблокировано — выйдите из Play (Esc/F5)");
             return false;
@@ -94,6 +95,7 @@ impl EditorSession {
     /// выполняется — действие откладывается в `pending_guard` до решения
     /// модалки «Сохранить / Не сохранять / Отмена».
     pub fn load_scene_from(&mut self, world: &mut World, path: &str) {
+        if self.block_stage_scene_command(){return;}
         if world.playing || !self.any_dirty() {
             self.load_scene_from_now(world, path);
             return;
@@ -109,6 +111,7 @@ impl EditorSession {
     /// упавший парсинг не должен оставлять прежний мир нацеленным на
     /// выбранный файл — следующий Ctrl+S молча записал бы старую сцену в него.
     pub(crate) fn load_scene_from_now(&mut self, world: &mut World, path: &str) -> bool {
+        if self.block_stage_scene_command(){return false;}
         if world.playing {
             log::warn!("загрузка в Play заблокирована — выйдите из Play (Esc/F5)");
             return false;
@@ -158,6 +161,7 @@ impl EditorSession {
                 let mut tag_warnings = crate::project::unknown_scene_tags(&scene, &world.project);
                 self.load_warnings = scene.warnings;
                 self.load_warnings.append(&mut tag_warnings);
+                self.load_warnings.extend(world.unresolved_prefab_warnings().map(str::to_owned));
                 self.selected = None;
                 self.gizmo_drag = None;
                 self.selected_camera = None;
@@ -199,6 +203,7 @@ impl EditorSession {
     /// Выход: world.stop_play + восстановление из снимка (правки симуляции
     /// откатываются, undo-история не трогается — Play в историю не пишется).
     pub fn toggle_play(&mut self, world: &mut World) {
+        if self.block_stage_scene_command(){return;}
         if world.playing {
             self.exit_play(world);
         } else {
@@ -245,6 +250,7 @@ impl EditorSession {
     /// с применением свежайшего слота saves/*.gesave. Ошибка загрузки —
     /// тост, в Play не входим.
     pub fn play_from_latest_save(&mut self, world: &mut World) {
+        if self.block_stage_scene_command(){return;}
         match World::latest_save().map(|p| (p.clone(), crate::world::SaveFile::load(&p))) {
             Some((_, Ok(save))) => self.start_play_with_save(world, &save),
             Some((path, Err(e))) => {
@@ -268,6 +274,7 @@ impl EditorSession {
     /// редакторский снимок, грязный страж сцены не нужен). Ошибка
     /// применения — выход из Play с откатом к снапшоту.
     pub fn start_play_with_save(&mut self, world: &mut World, save: &crate::world::SaveFile) {
+        if self.block_stage_scene_command(){return;}
         if world.playing {
             self.exit_play(world);
         }
@@ -288,6 +295,7 @@ impl EditorSession {
     /// Синхронный диалог блокирует GUI-поток — рендер-поток приостанавливает
     /// заказ кадров (render-driven), после закрытия цикл продолжается.
     pub fn browse_and_load_scene(&mut self, world: &mut World) {
+        if self.block_stage_scene_command(){return;}
         let Some(file) = rfd::FileDialog::new()
             .add_filter("Сцены GraphonEngine", &["ges"])
             .set_title("Открыть сцену")
@@ -302,6 +310,7 @@ impl EditorSession {
     /// присоединяется к живому миру, не закрывая открытые. Стража нет —
     /// ничего не разрушается.
     pub fn browse_and_load_additive(&mut self, world: &mut World) {
+        if self.block_stage_scene_command(){return;}
         let Some(file) = rfd::FileDialog::new()
             .add_filter("Сцены GraphonEngine", &["ges"])
             .set_title("Открыть сцену добавочно")
@@ -319,6 +328,7 @@ impl EditorSession {
     /// Сохранить как (этап 24d): rfd-диалог имени, затем обычное
     /// сохранение по выбранному пути.
     pub fn save_scene_as(&mut self, world: &mut World) {
+        if self.block_stage_scene_command(){return;}
         if world.playing {
             log::warn!("сохранение в Play заблокировано — выйдите из Play (Esc/F5)");
             return;
@@ -366,6 +376,7 @@ impl EditorSession {
     /// путь файла очищен. Страж мультисценности: при несохранённых правках
     /// действие откладывается в `pending_guard` до решения модалки.
     pub fn new_scene(&mut self, world: &mut World) {
+        if self.block_stage_scene_command(){return;}
         if !world.playing && self.any_dirty() {
             self.pending_guard = Some(PendingGuard {
                 action: GuardAction::New,
@@ -379,6 +390,7 @@ impl EditorSession {
     /// история и выделение сброшены, путь файла очищен. Реестр ассетов
     /// переживает (миру нужен для последующих импортов).
     pub(crate) fn new_scene_now(&mut self, world: &mut World) {
+        if self.block_stage_scene_command(){return;}
         self.exit_play(world);
         // Превью секвенции — снять до замены контента: снимок возвращает
         // авторскую сцену, а не кладёт кадр таймлайна в новую.
@@ -419,6 +431,7 @@ impl EditorSession {
         world: &mut World,
         handle: super::scenes::SceneHandle,
     ) -> bool {
+        if self.in_prefab_stage(){return self.save_prefab_stage(world);}
         let Some(idx) = self.scene_index(handle) else {
             return false;
         };
@@ -492,6 +505,7 @@ impl EditorSession {
     /// мир-настройки новой сцены НЕ применяются (они активной). Без
     /// стража — ничего не закрывается; в Play блок, как обычная загрузка.
     pub fn load_scene_additive(&mut self, world: &mut World, path: &str) {
+        if self.block_stage_scene_command(){return;}
         if world.playing {
             log::warn!("аддитивная загрузка в Play заблокирована — выйдите из Play (Esc/F5)");
             return;
@@ -507,6 +521,25 @@ impl EditorSession {
                 return;
             }
         };
+        // The parser already remapped colliding authored IDs, but expanded
+        // children have deterministic IDs that only exist after instantiation.
+        // Validate before touching the current world, preview or authored assets.
+        let mut temp = World::from_scene_in(&scene, &world.assets);
+        if !temp.prefab_links.is_empty() {
+            let existing = super::scenes::world_entity_ids(world);
+            if let Some((&id, link)) = temp.prefab_links.iter()
+                .filter(|(id, _)| existing.contains(*id))
+                .min_by_key(|(id, _)| **id)
+            {
+                let error = format!(
+                    "Не удалось добавить сцену «{path}»: ID {id} дочерней ноды префаба уже занят в открытом мире (экземпляр {}, нода шаблона {}). Откройте сцену отдельно и пересоздайте этот экземпляр. Открытые сцены не изменены.",
+                    link.instance_id, link.template_id
+                );
+                log::warn!("{error}");
+                self.load_error = Some(error);
+                return;
+            }
+        }
         self.load_error = None;
         // Файл прочитан и распарсен — загрузка возможна, превью можно снять
         // (битый/отсутствующий файл превью не гасит). Снимок восстанавливает
@@ -514,13 +547,11 @@ impl EditorSession {
         if self.sequence_editor.preview {
             crate::sequence_editor::stop_preview(world, self);
         }
-        // Временный мир — обычный from_scene_in: вся логика спавна
-        // (префабы/шейдеры/материалы/аниматоры) переиспользуется как есть.
-        // Миграция inline-кривых частиц → .gecv — как у обычной загрузки.
-        let mut temp = World::from_scene_in(&scene, &world.assets);
+        // Миграция inline-кривых частиц → .gecv — только после валидации.
         temp.migrate_particle_curves();
         let name = scene.name.clone();
-        let warnings = scene.warnings.clone();
+        let mut warnings = scene.warnings.clone();
+        warnings.extend(temp.unresolved_prefab_warnings().map(str::to_owned));
         let ids = world.adopt_scene_additive(temp);
         let handle = self.push_scene(path.to_owned(), scene, ids);
         log::info!(
@@ -544,6 +575,7 @@ impl EditorSession {
     /// Последнюю сцену закрыть нельзя. При закрытии активной активной
     /// становится первая оставшаяся; undo чистится целиком (решение 4).
     pub fn close_scene(&mut self, world: &mut World, handle: super::scenes::SceneHandle) {
+        if self.block_stage_scene_command(){return;}
         if world.playing {
             log::warn!("закрытие сцены в Play заблокировано — выйдите из Play (Esc/F5)");
             return;
@@ -571,6 +603,7 @@ impl EditorSession {
         world: &mut World,
         handle: super::scenes::SceneHandle,
     ) {
+        if self.block_stage_scene_command(){return;}
         // Устаревший handle не должен гасить превью: сначала валидность.
         let Some(idx) = self.scene_index(handle) else {
             return;
@@ -664,6 +697,8 @@ impl EditorSession {
             return;
         };
         match guard.action {
+            GuardAction::LeavePrefab => self.leave_prefab_stage(world),
+            GuardAction::ReloadPrefab => self.reload_prefab_stage(world),
             GuardAction::Open(path) => {
                 self.load_scene_from_now(world, &path);
             }
@@ -674,6 +709,13 @@ impl EditorSession {
             // Выход из приложения: main.rs завершает цикл по флагу
             // (exit живёт в обоих путях закрытия окна).
             GuardAction::Quit => {
+                if self.in_prefab_stage() {
+                    self.leave_prefab_stage(world);
+                    if self.any_dirty() {
+                        self.pending_guard=Some(PendingGuard{action:GuardAction::Quit});
+                        return;
+                    }
+                }
                 if self.any_ui_dirty() {
                     self.ui_close_pending = Some(super::UiCloseAction::Quit);
                 } else {
@@ -688,6 +730,7 @@ impl EditorSession {
     /// Страж мультисценности: грязная сцена откладывает действие в
     /// `pending_guard` (GuardAction::OpenPlay). Без стартовой — тост.
     pub fn play_start_scene(&mut self, world: &mut World) {
+        if self.block_stage_scene_command(){return;}
         let Some(r) = world.project.start_scene.clone() else {
             self.add_toast(crate::toast::Kind::Warn, "Стартовая сцена не задана");
             return;

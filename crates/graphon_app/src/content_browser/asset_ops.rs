@@ -2505,6 +2505,17 @@ pub(crate) fn asset_context_menu(
                 }
             });
         }
+        if kind == AssetKind::Prefab && !world.playing {
+            ui.menu_button("Создать вариант префаба…", |ui| {
+                let key=ui.id().with(("create_prefab_variant",rel));
+                let stem=Path::new(rel).file_stem().and_then(|v|v.to_str()).unwrap_or("Prefab");
+                if let Some(name)=crate::outliner::prefab_create::asset_name_form(ui,key,&format!("{stem} Variant"),"Наследует базовый префаб. Изменения хранятся отдельно.","Создать вариант") {
+                    let result=world.create_prefab_variant_in(rel,&name,Path::new(ROOT));
+                    session.report_created_prefab(result);
+                    ui.close();
+                }
+            });
+        }
         selection_context_entries(ui, session, rel);
         if matches!(
             kind,

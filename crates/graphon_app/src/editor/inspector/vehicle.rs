@@ -755,7 +755,7 @@ pub(crate) fn vehicle_section_ui(
     ui: &mut egui::Ui,
     world: &World,
     obj: &WorldObject,
-    edits: &mut ObjectEdits,
+    edits: &mut ObjectInspectorDraft,
 ) {
     let Some(default_path) = vehicle_config_ref(world, obj) else {
         return;
@@ -795,6 +795,7 @@ pub(crate) fn vehicle_section_ui(
                     });
             });
             if selected_path != old_path {
+                edits.sync_script(obj);
                 edits
                     .script_params
                     .insert(VEHICLE_VAR.into(), BgValue::Str(selected_path.clone()));
@@ -849,6 +850,7 @@ pub(crate) fn vehicle_section_ui(
                     if ui.button("Дублировать конфиг").clicked() {
                         match duplicate_config(obj.id, &draft.config) {
                             Ok(new_path) => {
+                                edits.sync_script(obj);
                                 edits
                                     .script_params
                                     .insert(VEHICLE_VAR.into(), BgValue::Str(new_path.clone()));
@@ -903,14 +905,17 @@ mod tests {
 
         for docked in [true, false] {
             session.details.docked = docked;
+            session.details.category = crate::details::InspectorCategory::Behavior;
+            session.details.tab = crate::details::PanelTab::Node;
             let ctx = egui::Context::default();
             ctx.all_styles_mut(|style| style.animation_time = 0.0);
-            let mut draw = || {
+            let mut draw = |events: Vec<egui::Event>| {
                 let mut input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(1600.0, 5000.0),
                     )),
+                    events,
                     ..Default::default()
                 };
                 input
@@ -931,8 +936,29 @@ mod tests {
                 output.shapes
             };
             // Floating windows perform a sizing pass on their first frame.
-            draw();
-            let shapes = draw();
+            draw(vec![]);
+            let shapes = draw(vec![]);
+            let link = shapes.iter().find_map(|clipped| {
+                let egui::epaint::Shape::Text(text) = &clipped.shape else { return None };
+                let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                (text.galley.job.text == "Транспорт → Физика" && clipped.clip_rect.contains(rect.center()))
+                    .then_some(rect.center())
+            }).expect("Behavior must link to vehicle settings in Physics");
+            for pressed in [true, false] {
+                draw(vec![
+                    egui::Event::PointerMoved(link),
+                    egui::Event::PointerButton {
+                        pos: link,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+            // The Node frame handles the click and the next frame draws Physics.
+            let shapes = draw(vec![]);
+            // Also verify original controls at the same layout/scale after following the link.
+            assert_eq!(session.details.tab, crate::details::PanelTab::Physics);
             let visible: Vec<_> = shapes
                 .iter()
                 .filter_map(|clipped| {

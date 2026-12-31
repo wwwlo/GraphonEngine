@@ -806,6 +806,7 @@ impl World {
         let mut surface_values: Vec<u32> = Vec::new();
         let mut material_values: Vec<u32> = Vec::new();
         let billboard_up = view.inverse().y_axis.truncate();
+        let packed_sections = self.packed_prefab_sections();
         for (i, o) in self.ordered_render_sources(&draw_order).filter(|(_, o)| {
             o.enabled
                 && self.simulation_rendering_enabled(o.id)
@@ -951,7 +952,8 @@ impl World {
                         &object_mat_params,
                     );
                 } else {
-                    for si in 0..surface_count as u32 {
+                    let collapse = packed_sections.contains(&o.id);
+                    for si in 0..if collapse { 1 } else { surface_count as u32 } {
                         match o.instance.surface_mats.get(&si) {
                             Some(sm) => {
                                 // Материал-ассет поверхности (43): задан — секция
@@ -994,7 +996,7 @@ impl World {
                                     transparent,
                                     o.instance.cast_shadows,
                                     si,
-                                    true,
+                                    !collapse,
                                     &sm_mat_params,
                                 );
                             }
@@ -1004,7 +1006,7 @@ impl World {
                                     object_transparent,
                                     o.instance.cast_shadows,
                                     si,
-                                    true,
+                                    !collapse,
                                     &object_mat_params,
                                 );
                             }

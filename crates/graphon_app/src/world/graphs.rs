@@ -28,6 +28,11 @@ pub struct ShaderFunctionAsset {
 }
 
 impl World {
+    /// Invalidates working copies on .gmat reload or in-place authoring under the same UID.
+    pub(crate) fn material_registry_revision(&self) -> u64 {
+        self.material_revision
+    }
+
     /// Имена слоёв библиотеки текстур — для пикеров SG-UI (индекс = слой).
     /// Имена текстур для пикеров/проверок UI (SG8/SG22): обе библиотеки —
     /// цветная sRGB и линейная data (44b); с 2026-10-26 карты нормалей/MR

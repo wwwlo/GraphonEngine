@@ -55,6 +55,21 @@ impl GameplayValue {
 pub type GameplayFields = BTreeMap<String, GameplayValue>;
 pub type GameplayComponents = BTreeMap<String, GameplayFields>;
 
+/// Convert only entity references from one ID space to another. IDs outside
+/// the instance remain external references; numeric script properties are not IDs.
+pub(crate) fn remap_script_params(
+    params: &mut BTreeMap<String, crate::behavior_graph::BgValue>,
+    ids: &std::collections::HashMap<u64, u64>,
+) {
+    for value in params.values_mut() {
+        if let crate::behavior_graph::BgValue::Entity(id) = value {
+            if let Some(&mapped) = ids.get(id) {
+                *id = mapped;
+            }
+        }
+    }
+}
+
 /// Instantiate prefab-local entity references with the same stable ID map
 /// used for hierarchy parents. External scene references are left untouched.
 pub fn remap_gameplay_entities(

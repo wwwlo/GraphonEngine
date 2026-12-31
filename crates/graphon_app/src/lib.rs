@@ -56,6 +56,7 @@ pub mod photo;
 pub mod probe;
 pub mod probe_panel;
 pub mod probes;
+pub(crate) mod inspector_cpu;
 pub mod profiler_panel;
 pub mod project;
 pub mod rails;

@@ -206,6 +206,7 @@ impl EditorSession {
 pub fn world_entity_ids(world: &World) -> HashSet<u64> {
     let mut ids = HashSet::with_capacity(world.total_entities());
     ids.extend(world.instances.iter().map(|o| o.id));
+    ids.extend(world.authored_prefab_ids());
     ids.extend(world.scene_scatter.iter().map(|f| f.owner.id));
     ids.extend(world.groups.iter().map(|g| g.id));
     ids.extend(world.lights.iter().map(|l| l.id));

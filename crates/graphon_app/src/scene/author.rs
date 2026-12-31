@@ -6,6 +6,122 @@
 use super::*;
 use crate::world::SurfaceMat;
 
+impl SceneObject {
+    /// Canonical authored mesh channels before UID-based assets are loaded.
+    pub(crate) fn runtime_mesh(
+        &self,
+        library: &MeshLibrary,
+        textures: &TextureLibrary,
+        textures_data: &TextureLibrary,
+        transform: Mat4,
+    ) -> MeshInstance {
+        MeshInstance {
+            // LOD (49b/49g): явный оверрайд сцены сильнее пина
+            // из суффикса ссылки `#base_LODk`.
+            reflection_probes: match self.refl_probes.as_str() {
+                "off" => crate::world::ReflectionProbeUsage::Off,
+                "simple" => crate::world::ReflectionProbeUsage::Simple,
+                _ => crate::world::ReflectionProbeUsage::Blend,
+            },
+            reflection_probe_anchor: self.refl_probe_anchor.unwrap_or(0),
+            lod_override: self
+                .lod_override
+                .or_else(|| crate::world::lod_pin_of_ref(&self.mesh)),
+            sg_params: self.material.sg_params.clone(),
+            material_params: self.material.params.clone(),
+            // Материал-ассет (43): в файле путь, uid ставит
+            // сборщик мира (load.rs) — как у шейдера.
+            material_asset: 0,
+            mesh: resolve_mesh(library, &self.mesh),
+            transform,
+            prev_transform: transform,
+            material: self.material.to_material(textures, textures_data),
+            transparent: self.transparent,
+            cast_shadows: self.cast_shadows,
+            // Поверхности (41b): PBR-снимки сейчас, uid шейдеров
+            // досматривает сборщик мира (load.rs) — как у объекта.
+            surface_mats: self
+                .surfaces
+                .iter()
+                .map(|s| {
+                    (
+                        s.index,
+                        SurfaceMat {
+                            material: s.material.to_material(textures, textures_data),
+                            sg_params: s.material.sg_params.clone(),
+                            material_asset: 0,
+                            material_params: s.material.params.clone(),
+                            transparent: false,
+                        },
+                    )
+                })
+                .collect(),
+            // Кастомные параметры поверхностей (42c): индекс →
+            // имя → значение (только переопределённые).
+            surface_params: self
+                .surfaces
+                .iter()
+                .filter(|s| !s.params.is_empty())
+                .map(|s| (s.index, s.params.clone()))
+                .collect(),
+            morph_weights: Vec::new(),
+        }
+    }
+
+    pub(crate) fn runtime_scatter(
+        &self,
+        library: &MeshLibrary,
+        textures: &TextureLibrary,
+        textures_data: &TextureLibrary,
+    ) -> Option<crate::world::ScatterHost> {
+        self.scatter.as_ref().map(|h| crate::world::ScatterHost {
+            types: h
+                .types
+                .iter()
+                .map(|t| crate::world::ScatterType {
+                    variants: t
+                        .variants
+                        .iter()
+                        .map(|v| crate::world::ScatterVariant {
+                            mesh: match &v.mesh {
+                                Some(key) => resolve_mesh(library, key),
+                                None => graphon_render::mesh::MeshId::BLADE,
+                            },
+                            material: v
+                                .material
+                                .as_ref()
+                                .map(|m| m.to_material(textures, textures_data)),
+                            material_asset: 0,
+                        })
+                        .collect(),
+                    variant_weights: t.variant_weights.clone(),
+                    density: t.density,
+                    spacing: t.spacing,
+                    slope_max_deg: t.slope_max_deg,
+                    slope_min_deg: t.slope_min_deg,
+                    scale_min: t.scale_min,
+                    scale_max: t.scale_max,
+                    rot_init: t.rot_init,
+                    rot_range: t.rot_range,
+                    align_to_normal: t.align_to_normal,
+                    brush_center_scale: t.brush_center_scale,
+                    brush_edge_scale: t.brush_edge_scale,
+                    brush_scale_exp: t.brush_scale_exp,
+                    rand_scale_offset: t.rand_scale_offset,
+                    noise_texture: t.noise_texture.clone(),
+                    noise_min: t.noise_min,
+                    noise_max: t.noise_max,
+                    noise_tile: t.noise_tile,
+                    z_offset_min: t.z_offset_min,
+                    z_offset_max: t.z_offset_max,
+                })
+                .collect(),
+            layers: h.layers.clone(),
+        })
+    }
+}
+
+
 impl SceneData {
     pub(crate) fn authored_scatter_fields(world: &World) -> Vec<SceneScatterField> {
         world
@@ -57,57 +173,7 @@ impl SceneData {
                     o.id,
                     o.name.clone(),
                     o.parent,
-                    MeshInstance {
-                        // LOD (49b/49g): явный оверрайд сцены сильнее пина
-                        // из суффикса ссылки `#base_LODk`.
-                        reflection_probes: match o.refl_probes.as_str() {
-                            "off" => crate::world::ReflectionProbeUsage::Off,
-                            "simple" => crate::world::ReflectionProbeUsage::Simple,
-                            _ => crate::world::ReflectionProbeUsage::Blend,
-                        },
-                        reflection_probe_anchor: o.refl_probe_anchor.unwrap_or(0),
-                        lod_override: o
-                            .lod_override
-                            .or_else(|| crate::world::lod_pin_of_ref(&o.mesh)),
-                        sg_params: o.material.sg_params.clone(),
-                        material_params: o.material.params.clone(),
-                        // Материал-ассет (43): в файле путь, uid ставит
-                        // сборщик мира (load.rs) — как у шейдера.
-                        material_asset: 0,
-                        mesh: resolve_mesh(library, &o.mesh),
-                        transform,
-                        prev_transform: transform,
-                        material: o.material.to_material(textures, textures_data),
-                        transparent: o.transparent,
-                        cast_shadows: o.cast_shadows,
-                        // Поверхности (41b): PBR-снимки сейчас, uid шейдеров
-                        // досматривает сборщик мира (load.rs) — как у объекта.
-                        surface_mats: o
-                            .surfaces
-                            .iter()
-                            .map(|s| {
-                                (
-                                    s.index,
-                                    SurfaceMat {
-                                        material: s.material.to_material(textures, textures_data),
-                                        sg_params: s.material.sg_params.clone(),
-                                        material_asset: 0,
-                                        material_params: s.material.params.clone(),
-                                        transparent: false,
-                                    },
-                                )
-                            })
-                            .collect(),
-                        // Кастомные параметры поверхностей (42c): индекс →
-                        // имя → значение (только переопределённые).
-                        surface_params: o
-                            .surfaces
-                            .iter()
-                            .filter(|s| !s.params.is_empty())
-                            .map(|s| (s.index, s.params.clone()))
-                            .collect(),
-                        morph_weights: Vec::new(),
-                    },
+                    o.runtime_mesh(library, textures, textures_data, transform),
                     o.physics.map(physics_to_body),
                     o.enabled,
                     o.tags.clone(),
@@ -116,50 +182,7 @@ impl SceneData {
                     // Хост расселения (Э7): хэндлы резолвятся здесь (библиотека
                     // уже зарегистрировала файловые меши типов), uid .gmat
                     // дорисует сборщик мира — как у объектов.
-                    o.scatter.as_ref().map(|h| crate::world::ScatterHost {
-                        types: h
-                            .types
-                            .iter()
-                            .map(|t| crate::world::ScatterType {
-                                variants: t
-                                    .variants
-                                    .iter()
-                                    .map(|v| crate::world::ScatterVariant {
-                                        mesh: match &v.mesh {
-                                            Some(key) => resolve_mesh(library, key),
-                                            None => graphon_render::mesh::MeshId::BLADE,
-                                        },
-                                        material: v
-                                            .material
-                                            .as_ref()
-                                            .map(|m| m.to_material(textures, textures_data)),
-                                        material_asset: 0,
-                                    })
-                                    .collect(),
-                                variant_weights: t.variant_weights.clone(),
-                                density: t.density,
-                                spacing: t.spacing,
-                                slope_max_deg: t.slope_max_deg,
-                                slope_min_deg: t.slope_min_deg,
-                                scale_min: t.scale_min,
-                                scale_max: t.scale_max,
-                                rot_init: t.rot_init,
-                                rot_range: t.rot_range,
-                                align_to_normal: t.align_to_normal,
-                                brush_center_scale: t.brush_center_scale,
-                                brush_edge_scale: t.brush_edge_scale,
-                                brush_scale_exp: t.brush_scale_exp,
-                                rand_scale_offset: t.rand_scale_offset,
-                                noise_texture: t.noise_texture.clone(),
-                                noise_min: t.noise_min,
-                                noise_max: t.noise_max,
-                                noise_tile: t.noise_tile,
-                                z_offset_min: t.z_offset_min,
-                                z_offset_max: t.z_offset_max,
-                            })
-                            .collect(),
-                        layers: h.layers.clone(),
-                    }),
+                    o.runtime_scatter(library, textures, textures_data),
                 )
             })
             .collect()
@@ -1008,6 +1031,7 @@ impl SceneData {
         let (orbit_radius, height, target) = world.orbit_camera();
         Self {
             name: world.scene_name.clone(),
+            prefab_packed: false,
             alife_authoring: world.alife_authoring.clone(),
             custom_params: ges_custom_params_of(&world.custom_params),
             // Явный порядок детей (v2): из живого мира (реордер дерева).
@@ -1318,6 +1342,7 @@ impl SceneData {
                     },
                     patches: inst.patches.clone(),
                 })
+                .chain(world.unresolved_prefabs.iter().map(|p| p.record.clone()))
                 .collect(),
             // from_world — выгрузка живого мира (Ctrl+S): файл не читался,
             // предупреждений парсера нет.
@@ -1340,6 +1365,7 @@ pub(crate) fn content_scene(
 ) -> SceneData {
     SceneData {
         name,
+        prefab_packed: false,
         alife_authoring: None,
         ui_lang: crate::scene::default_ui_lang(),
         camera: SceneCamera {

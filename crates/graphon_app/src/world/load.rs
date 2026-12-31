@@ -50,6 +50,19 @@ fn asset_disk_path(rel: &str) -> std::path::PathBuf {
 }
 
 impl World {
+    /// Holder IDs belong to the authoring scene even if the asset is not resident.
+    pub(crate) fn unresolved_prefab_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.unresolved_prefabs.iter().map(|p| p.record.id)
+    }
+
+    pub(crate) fn authored_prefab_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.prefab_instances.iter().map(|p| p.instance_id).chain(self.unresolved_prefab_ids())
+    }
+
+    pub(crate) fn unresolved_prefab_warnings(&self) -> impl Iterator<Item = &str> + '_ {
+        self.unresolved_prefabs.iter().map(|p| p.warning.as_str())
+    }
+
     /// Мир из данных сцены: контент (объекты/свет/солнце/окружение/камера)
     /// — из сцены, режимы рендера — дефолты. Орбита тёплого света
     /// остаётся частью симуляции — см. `update()`; прыгун — .geb-скрипт.
@@ -910,6 +923,9 @@ impl World {
             decals,
             post_volumes,
             prefab_instances: Vec::new(),
+            packed_slots: Default::default(),
+            prefab_reload: Default::default(),
+            unresolved_prefabs: Vec::new(),
             prefab_links: std::collections::HashMap::new(),
             editor_hidden: std::collections::HashSet::new(),
             isolated: None,
@@ -1265,7 +1281,9 @@ impl World {
             }
             world.decals[i] = node;
         }
-        // Инстансы префабов (14b): спавн после основного контента.
+        // Reserve every authored holder before derived children can claim its ID.
+        // This set lives only during this load; holders are not gameplay entities.
+        let prefab_holders: std::collections::HashSet<_> = scene.instances.iter().map(|p| p.id).collect();
         for inst in &scene.instances {
             let t = &inst.transform;
             let m = trs(
@@ -1273,10 +1291,18 @@ impl World {
                 vec3(t.rot_x, t.rot_y, t.rot_z),
                 vec3(t.scale[0], t.scale[1], t.scale[2]),
             );
-            if let Err(e) =
-                world.spawn_prefab_ref(inst.id, &inst.source, &inst.name, m, &inst.patches)
-            {
-                log::warn!("инстанс «{}»: {e}", inst.name);
+            if let Err(e) = world.spawn_prefab_ref_reserved(
+                inst.id, &inst.source, &inst.name, m, &inst.patches, Some(&prefab_holders),
+            ) {
+                let warning = format!(
+                    "Префаб «{}» (UID {}, путь «{}») не загружен: {e}. Ссылка, трансформация и локальные правки сохранены. Проверьте шаблон и откройте сцену снова.",
+                    inst.name, inst.source.uid, inst.source.path,
+                );
+                log::warn!("{warning}");
+                world.unresolved_prefabs.push(UnresolvedPrefabInstance {
+                    record: inst.clone(),
+                    warning,
+                });
             }
         }
         // Материализация поверхностей (41b): у объектов старых сцен нет

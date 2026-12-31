@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 mod legacy;
 mod pack;
+pub(crate) use pack::replace_checked;
 mod paths;
 pub(crate) use paths::valid_rel as valid_instance_path;
 
@@ -134,7 +135,20 @@ pub(crate) fn index_document(
     src: &str,
     reg: &AssetRegistry,
 ) -> Result<(SceneData, Vec<GesInstanceFile>), String> {
+    index_document_kind(src, reg, false)
+}
+
+/// A .gesp has stable template-local IDs. Apply the same pre-conversion
+/// validation as the runtime before any normalization can hide duplicates.
+pub(crate) fn index_document_kind(
+    src: &str,
+    reg: &AssetRegistry,
+    prefab: bool,
+) -> Result<(SceneData, Vec<GesInstanceFile>), String> {
     let mut doc: GesDocument = serde_yaml_ng::from_str(src).map_err(|e| e.to_string())?;
+    if prefab {
+        SceneData::validate_prefab_document_ids(&doc)?;
+    }
     let refs = std::mem::take(&mut doc.instance_files);
     if refs.iter().any(|r| !paths::valid_rel(&r.path)) {
         return Err("небезопасный путь GEI".into());
@@ -228,8 +242,13 @@ fn layer_mut(
 
 pub(super) fn read_document(path: &Path) -> Result<GesDocument, String> {
     let body = fs::read_to_string(path).map_err(|e| format!("чтение {}: {e}", path.display()))?;
+    read_document_body(path, body.as_bytes())
+}
+
+/// Decode the exact revision used by prefab edit history, including optional GEI extents.
+pub(crate) fn read_document_body(path: &Path, body: &[u8]) -> Result<GesDocument, String> {
     let mut doc: GesDocument =
-        serde_yaml_ng::from_str(&body).map_err(|e| format!("разбор {}: {e}", path.display()))?;
+        serde_yaml_ng::from_slice(body).map_err(|e| format!("разбор {}: {e}", path.display()))?;
     if doc.instance_files.is_empty() {
         return Ok(doc);
     }

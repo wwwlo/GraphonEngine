@@ -195,6 +195,7 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         scatter_fields: vec![],
         instance_files: vec![],
         scene: GesHeader {
+            prefab_packed: false,
             version: GES_VERSION,
             name: name.clone(),
         },

@@ -172,6 +172,8 @@ mod nla;
 mod play;
 mod post_volume;
 mod prefabs;
+pub(crate) use prefabs::graph as prefab_graph;
+pub(crate) use prefabs::PrefabApplyTransaction;
 pub mod probe_volume;
 pub(crate) mod ragdoll;
 mod reflection_probe;
@@ -1007,6 +1009,14 @@ pub struct PrefabLink {
     pub template_id: u64,
 }
 
+/// Original authoring intent retained when a template cannot be materialized.
+/// No synthetic mesh, template ID, transform or runtime entity is invented.
+#[derive(Clone, Debug)]
+pub(crate) struct UnresolvedPrefabInstance {
+    pub(crate) record: crate::scene::SceneInstance,
+    warning: String,
+}
+
 /// Живой инстанс префаба: авторские патчи (пишутся в файл как есть),
 /// кэш шаблона и список scene-id своих сущностей.
 #[derive(Clone, Debug)]
@@ -1018,6 +1028,10 @@ pub struct PrefabInstance {
     /// Путь относительно assets/ («prefabs/dom.gesp»).
     pub source_path: String,
     pub patches: Vec<GesPatch>,
+    /// Exact source revision used for conflict-safe Apply. Shared across undo snapshots.
+    pub(crate) source_bytes: Option<std::sync::Arc<[u8]>>,
+    pub(crate) source_dependencies: std::collections::BTreeMap<String, std::sync::Arc<[u8]>>,
+    pub(crate) spawn_transform: Mat4,
     /// Кэш шаблона БЕЗ патчей (правки патчей не портят базу).
     pub template: SceneData,
     /// scene-id корневого объекта инстанса.
@@ -2302,6 +2316,9 @@ pub struct World {
     pub reflection_probe_baked: std::collections::HashMap<u64, std::sync::Arc<Vec<u8>>>,
     /// Живые инстансы префабов (этап 14b).
     pub prefab_instances: Vec<PrefabInstance>,
+    packed_slots: std::cell::RefCell<prefabs::PackedSlots>,
+    pub(crate) prefab_reload: prefabs::propagate::ReloadQueue,
+    pub(crate) unresolved_prefabs: Vec<UnresolvedPrefabInstance>,
     /// Карта scene-id → связь с шаблоном (общая для всех типов сущностей).
     pub prefab_links: std::collections::HashMap<u64, PrefabLink>,
     /// Редакторская видимость (глаз аутлайнера, ВСЕ типы сущностей):
@@ -4750,6 +4767,9 @@ pub struct PlayBg {
 /// Снимок мутируемого контента мира для Play/Stop (этап 21c).
 #[derive(Clone)]
 pub struct WorldSnapshot {
+    prefab_instances: Vec<PrefabInstance>,
+    unresolved_prefabs: Vec<UnresolvedPrefabInstance>,
+    prefab_links: HashMap<u64, PrefabLink>,
     pub time_of_day: time_of_day::TimeOfDaySettings,
     pub weather: crate::world::weather::WeatherSettings,
     pub weather_runtime: weather::WeatherRuntime,
@@ -5075,21 +5095,22 @@ impl World {
     pub fn materialize_surface_materials(&mut self) {
         for obj in &mut self.instances {
             let count = self.meshes.asset(obj.instance.mesh).surface_count();
-            for si in 0..count as u32 {
-                if obj.instance.surface_mats.contains_key(&si) {
-                    continue;
-                }
-                obj.instance.surface_mats.insert(
-                    si,
-                    SurfaceMat {
-                        material: obj.instance.material,
-                        sg_params: obj.instance.sg_params.clone(),
-                        material_asset: obj.instance.material_asset,
-                        material_params: obj.instance.material_params.clone(),
-                        transparent: obj.instance.transparent,
-                    },
-                );
-            }
+            obj.instance.fill_inherited_surfaces(count);
+        }
+    }
+}
+
+impl MeshInstance {
+    /// Each section without its own binding inherits the object's resolved material.
+    pub(crate) fn fill_inherited_surfaces(&mut self, count: usize) {
+        for index in 0..count as u32 {
+            self.surface_mats.entry(index).or_insert_with(|| SurfaceMat {
+                material: self.material,
+                sg_params: self.sg_params.clone(),
+                material_asset: self.material_asset,
+                material_params: self.material_params.clone(),
+                transparent: self.transparent,
+            });
         }
     }
 }

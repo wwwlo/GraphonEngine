@@ -942,7 +942,7 @@ fn scene_tile(
     asset_context_menu(&resp, world, session, &rel, e.kind, None);
 }
 
-/// Префаб: двойной клик — спавн в центр вида; драг — DnD в вьюпорт
+/// Префаб: двойной клик открывает Prefab Mode, драг размещает экземпляр
 /// (этап 14b). Точка дропа обрабатывается в drop_payload.
 fn prefab_tile(
     ui: &mut egui::Ui,
@@ -955,12 +955,7 @@ fn prefab_tile(
         paint_scene_big(p, r);
     });
     if resp.double_clicked() {
-        let center = (
-            session.browser.win_px.0 * 0.5,
-            session.browser.win_px.1 * 0.5,
-        );
-        let (w, h) = session.browser.win_px;
-        session.spawn_prefab_at(world, center, (w.max(1.0) as u32, h.max(1.0) as u32), &rel);
+        session.request_prefab_stage(&rel);
     }
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }

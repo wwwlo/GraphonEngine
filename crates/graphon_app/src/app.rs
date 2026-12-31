@@ -669,6 +669,7 @@ impl App {
             (Some(w), Some(e)) => (w, e),
             _ => return,
         };
+        if editor.session.in_prefab_stage(){return;} // Transient stage is not a startup scene or a profile.
         let mut current = self.settings.clone();
         // Избранное живёт в browser.settings (этап 15e) — притягиваем сюда,
         // чтобы у файла был единственный писатель с полной картиной.
@@ -1017,6 +1018,7 @@ impl App {
                             Err(_) => continue,
                         };
                         let mut reimport_ok = !gone;
+                        self.world.queue_prefab_reload(&rel);
                         if gone {
                             self.world.remove_asset_record(&rel);
                         } else {
@@ -1067,6 +1069,7 @@ impl App {
                     crate::watcher::AssetEvent::TreeChanged(rel) => {
                         match self.world.reconcile_asset_subtree(&rel) {
                             Ok(changes) => {
+                                for path in changes.removed.iter().chain(&changes.upserted) { self.world.queue_prefab_reload(path); }
                                 refresh_consumers |=
                                     !changes.removed.is_empty() || !changes.upserted.is_empty();
                                 if let Some(editor) = &mut self.editor {
@@ -1092,6 +1095,7 @@ impl App {
             }
             if structural {
                 self.world.rescan_assets();
+                self.world.queue_all_prefab_reloads();
                 if let Some(editor) = &mut self.editor {
                     editor.session.browser.invalidate();
                     editor.session.refs_dirty = true;
@@ -1102,6 +1106,9 @@ impl App {
         // Панель редактора: кнопки мутируют мир до extract — изменения
         // (пауза, тени, debug-режим) уходят в рендер уже этим кадром.
         // Захваченная камера скрывает гизмо (egui-указатель заморожен).
+        if let Some(editor) = &mut self.editor {
+            editor.session.drain_prefab_reloads(&mut self.world);
+        }
         let mut pending_bookmark_jump = None;
         let ui = match (self.window.as_ref(), self.editor.as_mut()) {
             (Some(window), Some(editor)) => {
@@ -1858,6 +1865,11 @@ impl ApplicationHandler for App {
             let project_warnings =
                 crate::project::validate_refs(&self.world.project, &self.world.assets);
             editor.session.load_warnings.extend(project_warnings);
+            for warning in self.world.unresolved_prefab_warnings() {
+                if !editor.session.load_warnings.iter().any(|w| w == warning) {
+                    editor.session.load_warnings.push(warning.to_owned());
+                }
+            }
             // Кэш ракурсов сцен сеется из настроек: ракурсы прошлых сессий
             // применяются при первом же переключении, новые записи сливаются
             // обратно при закрытии (sync_settings).
@@ -2042,6 +2054,7 @@ impl ApplicationHandler for App {
         }
         match event {
             WindowEvent::CloseRequested => {
+                if let Some(editor)=&mut self.editor{editor.session.restore_clean_prefab_before_quit(&mut self.world);}
                 // Страж мультисценности: грязная сцена не закрывается молча —
                 // модалка «Сохранить / Не сохранять / Отмена» (guard_ui).
                 // В Play правки временные (снимок их откатит) — выходим как
@@ -2545,6 +2558,7 @@ impl ApplicationHandler for App {
                     .as_ref()
                     .is_some_and(|e| e.ctx.input(|i| i.viewport().close_requested()))
                 {
+                    if let Some(editor)=&mut self.editor{editor.session.restore_clean_prefab_before_quit(&mut self.world);}
                     if self.editor.as_ref().is_some_and(|e| crate::editor::save_prompt::pending(&e.session)) {
                         if let Some(editor) = &self.editor {
                             editor.ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

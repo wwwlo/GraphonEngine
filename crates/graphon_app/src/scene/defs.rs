@@ -57,6 +57,7 @@ pub const GES_VERSION: u32 = 1;
 /// Сцена: объекты, свет, солнце, окружение и стартовая камера.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneData {
+    pub prefab_packed: bool,
     /// A-Life authored scene components. Never contains live NPC records.
     pub alife_authoring: Option<graphon_alife::SceneAlifeAuthoring>,
     pub name: String,
@@ -994,6 +995,8 @@ pub(crate) fn is_default_custom_params(p: &GesCustomParams) -> bool {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesHeader {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prefab_packed: bool,
     pub version: u32,
     pub name: String,
 }

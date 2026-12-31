@@ -50,6 +50,9 @@ impl BuildPlan {
 /// дерева ассетов редактора (обычно `asset_ids::ASSETS_ROOT`).
 pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPlan, String> {
     // Сцены билда: uid в приоритете, путь — фолбэк (семантика загрузчика).
+    // A real Player build backfills missing metadata; read-only browser
+    // dependency preflight uses RefsIndex::build instead. Reuse this registry
+    // throughout the closure so newly assigned IDs and source paths agree.
     let registry = asset_ids::AssetRegistry::scan(assets_root);
     let mut warnings: Vec<String> = Vec::new();
     let mut queue: Vec<String> = Vec::new();
@@ -103,7 +106,7 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
     queue.sort();
     log::info!("сборка: сцены билда: {}", queue.join(", "));
 
-    let mut index = RefsIndex::build(assets_root);
+    let mut index = RefsIndex::build_using_registry(assets_root, &registry);
     // Таблица surfaces project.gproj (footsteps): звук может жить только в
     // проекте — без этой записи манифест теряет его. Тот же резолв uid→путь
     // по реестру с фолбэком на путь; procedural:* и дубли отсеивает индекс.
@@ -129,7 +132,13 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
         if !visited.insert(rel.clone()) {
             continue;
         }
-        let src = assets_root.join(&rel);
+        if let Some(messages) = index.diagnostics.get(&rel) {
+            plan.warnings.extend(messages.iter().map(|message| format!("{rel}: {message}")));
+        }
+        let Some(src) = asset_ids::checked_index_path(assets_root, &rel) else {
+            plan.warnings.push(format!("{rel}: небезопасный путь ассета — в билд не попадёт"));
+            continue;
+        };
         if !src.is_file() {
             plan.warnings
                 .push(format!("{rel}: файла нет на диске — в билд не попадёт"));
@@ -170,7 +179,7 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
         let meta_dst = asset_ids::meta_path_of(Path::new(&rel))
             .to_string_lossy()
             .replace('\\', "/");
-        if meta_src.is_file() {
+        if asset_ids::asset_scan_metadata(&meta_src).is_some_and(|m| m.is_file()) {
             add_file(&mut plan, &mut files, meta_src, meta_dst);
         } else if ext != "gei" {
             // Generated scene sidecars are addressed by checked path + revision, not UID.
@@ -265,7 +274,6 @@ fn expand_asset(
     src: &Path,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<(PathBuf, String)>, String> {
-    let _ = assets_root;
     let ext = src
         .extension()
         .and_then(|e| e.to_str())
@@ -303,7 +311,7 @@ fn expand_asset(
                 .into_iter()
                 .chain(sibling_with_ext(src, "gskel"))
             {
-                if !sib.is_file() {
+                if !asset_ids::asset_scan_metadata(&sib).is_some_and(|m| m.is_file()) {
                     continue;
                 }
                 let sib_rel = Path::new(rel)
@@ -312,7 +320,7 @@ fn expand_asset(
                     .replace('\\', "/");
                 out.push((sib.clone(), sib_rel.clone()));
                 let sib_meta = asset_ids::meta_path_of(&sib);
-                if sib_meta.is_file() {
+                if asset_ids::asset_scan_metadata(&sib_meta).is_some_and(|m| m.is_file()) {
                     out.push((
                         sib_meta,
                         asset_ids::meta_path_of(Path::new(&sib_rel))
@@ -332,7 +340,12 @@ fn expand_asset(
                 return Ok(out); // предупреждение о .meta уже выше
             };
             let gtex = crate::texture_import::runtime_gtex_path(src, meta.uid);
-            if gtex.is_file() {
+            // The authored path was checked above, but a generated .runtimes path
+            // can still contain a redirected directory. Never read or rebuild there.
+            let trusted = assets_root.canonicalize().map_err(|e| e.to_string())?;
+            if gtex.is_file() && !gtex.canonicalize().is_ok_and(|p| p.starts_with(&trusted)) {
+                warnings.push(format!("{rel}: недопустимый путь runtime-текстуры"));
+            } else if gtex.is_file() {
                 if !crate::texture_import::current_cooked_header(&gtex) {
                     crate::texture_import::ensure_gtex(src).map_err(|e| {
                         format!("{rel}: cannot rebuild obsolete texture for packaging: {e}")
@@ -356,11 +369,14 @@ fn expand_asset(
 
 /// Все файлы дерева (рекурсивно) как пары (abs, rel-под-префиксом).
 fn collect_tree(dir: &Path, rel_prefix: &str, out: &mut Vec<(PathBuf, String)>) {
+    if !asset_ids::asset_scan_metadata(dir).is_some_and(|m| m.is_dir()) {
+        return;
+    }
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
     };
     for e in read.flatten() {
-        let Ok(ft) = e.file_type() else { continue };
+        let Some(ft) = asset_ids::asset_scan_metadata(&e.path()) else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
         let rel = format!("{rel_prefix}/{name}");
         if ft.is_dir() {
@@ -630,6 +646,135 @@ pub(crate) mod tests {
         for e in &plan.entries {
             assert!(e.src.is_file(), "src на диске: {}", e.src.display());
         }
+    }
+
+    #[test]
+    fn prefab_graph_player_cooks_nested_variant_assets_without_flattening() {
+        let t = golden_tree("prefab_variant_player");
+        let a = t.assets();
+        let header = scene_yaml().split_once("nodes:\n").unwrap().0.to_owned();
+        let dir = a.join("prefabs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = format!("{header}nodes:\n  - id: 1\n    name: base\n    kind: mesh\n    mesh: {{source: {{path: 'procedural:cube'}}, material: {{albedo: [1,1,1]}}}}\n");
+        std::fs::write(dir.join("base.gesp"),base).unwrap();
+        write_meta(&dir,"base.gesp",101);
+        let variant=crate::world::prefab_graph::variant_bytes(&ges(101,"prefabs/renamed.gesp"),&[
+            crate::scene::GesPatch::Set{node:1,prop:"material.texture".into(),value:"textures/nrm.png".into()}
+        ]).unwrap();
+        std::fs::write(dir.join("variant.gesp"),&variant).unwrap();
+        write_meta(&dir,"variant.gesp",102);
+        let instance=|id:u64,uid:u64,source:&str| format!("{header}nodes:\n  - id: {id}\n    name: link\n    kind: instance\n    instance:\n      source: {{uid: {uid}, path: {source}}}\n");
+        std::fs::write(dir.join("building.gesp"),instance(20,102,"prefabs/variant.gesp")).unwrap();
+        write_meta(&dir,"building.gesp",103);
+        std::fs::write(a.join("scenes/main.ges"),instance(30,103,"prefabs/building.gesp")).unwrap();
+        let mut project=ProjectSettings::default();
+        project.scenes.push(ges(100,"scenes/main.ges"));
+        let plan=collect(&project,&a).unwrap();
+        for path in ["prefabs/base.gesp","prefabs/variant.gesp","prefabs/building.gesp","textures/.runtimes/00/0000000000000006.gtex"] {
+            assert!(plan.contains_dst(path),"missing {path}: {:?}",plan.warnings);
+        }
+        assert!(plan.warnings.is_empty(),"{:?}",plan.warnings);
+        assert_eq!(std::fs::read(dir.join("variant.gesp")).unwrap(),variant);
+    }
+
+    #[test]
+    fn prefab_p0_player_closure_includes_effective_patch_assets() {
+        let t = golden_tree("prefab_p0_closure");
+        let a = t.assets();
+        let header = scene_yaml().split_once("nodes:\n").unwrap().0.to_owned();
+        std::fs::create_dir_all(a.join("prefabs")).unwrap();
+        let template = format!("{header}nodes:\n  - id: 1\n    name: base\n    kind: mesh\n    mesh: {{source: {{path: 'procedural:cube'}}, material: {{albedo: [1,1,1]}}}}\n");
+        std::fs::write(a.join("prefabs/base.gesp"), template).unwrap();
+        write_meta(&a.join("prefabs"), "base.gesp", 101);
+        let stage = format!("{header}{}", r#"nodes:
+  - id: 20
+    name: patched
+    kind: instance
+    instance:
+      source: {uid: 101, path: prefabs/base.gesp}
+      patches:
+        - {op: set, node: 1, prop: mesh.source, value: 'meshes/hero.glb#Hero'}
+        - {op: set, node: 1, prop: material.texture, value: textures/nrm.png}
+        - {op: set, node: 1, prop: name, value: decals/d.gdm}
+        - op: add
+          node: 1
+          child:
+            id: 2
+            name: child
+            kind: mesh
+            mesh:
+              source: {path: 'procedural:cube'}
+              material: {albedo: [1,1,1], material: {uid: 12, path: materials/before_rename.gmat}}
+  - id: 21
+    name: second
+    kind: instance
+    instance:
+      source: {uid: 101, path: prefabs/before_rename.gesp}
+      patches:
+        - {op: set, node: 1, prop: behavior_graph, value: behaviors/step.geb}
+"#);
+        // An independent edge: the Add-only material is the only source of alb.png.
+        let mut mat = crate::graphon_material::GraphonMaterial::new("material");
+        mat.texture = Some(ges(5, "textures/before_rename.png"));
+        std::fs::write(a.join("materials/m.gmat"), mat.to_gmat_string().unwrap()).unwrap();
+        std::fs::write(a.join("scenes/main.ges"), &stage).unwrap();
+        crate::scene::SceneData::from_ges_str(&stage, &asset_ids::AssetRegistry::empty()).unwrap();
+        let mut p = ProjectSettings::default();
+        p.scenes.push(ges(100, "scenes/main.ges"));
+        let plan = collect(&p, &a).unwrap();
+        for dst in [
+            "prefabs/base.gesp", "materials/m.gmat", "meshes/.runtimes/ab/hero.gem",
+            "behaviors/step.geb", "sounds/step.wav",
+            "textures/.runtimes/00/0000000000000005.gtex",
+            "textures/.runtimes/00/0000000000000006.gtex",
+        ] {
+            assert!(plan.contains_dst(dst), "missing {dst}: {:?}", plan.warnings);
+        }
+        assert!(!plan.contains_dst("decals/d.gdm"), "a display name is not an asset");
+        assert!(!plan.contains_dst("meshes/hero.glb") && !plan.contains_dst("textures/nrm.png"));
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+
+        let out = t.root.join("player");
+        crate::build::package::package(&plan, &t.project(), &t.root.join("unused_dll"), &out, "prefab", &Default::default()).unwrap();
+        let data = out.join("data");
+        let uids = std::fs::read_to_string(data.join("uids.map")).unwrap();
+        let player_registry = asset_ids::AssetRegistry::from_uids(&uids).unwrap();
+        assert_eq!(player_registry.path_of(12), Some("materials/m.gmat"));
+        assert_eq!(player_registry.path_of(101), Some("prefabs/base.gesp"));
+        for dst in ["materials/m.gmat", "meshes/.runtimes/ab/hero.gem",
+            "textures/.runtimes/00/0000000000000005.gtex", "sounds/step.wav"] {
+            assert_eq!(std::fs::read(a.join(dst)).unwrap(), std::fs::read(data.join("assets").join(dst)).unwrap());
+        }
+        let missing = stage.replace("uid: 101, path: prefabs/base.gesp", "uid: 182, path: prefabs/missing.gesp");
+        std::fs::write(a.join("scenes/main.ges"), missing).unwrap();
+        let not_found = collect(&p, &a).unwrap();
+        assert!(not_found.warnings.iter().any(|w| w.contains("prefabs/missing.gesp")));
+        assert!(!not_found.contains_dst("materials/m.gmat"));
+
+        // A missing allowed edge is diagnosed, an outside path is never copied.
+        std::fs::write(t.root.join("outside.wav"), b"must stay outside").unwrap();
+        let bad = stage.replace("textures/nrm.png", "../outside.wav")
+            .replace("meshes/hero.glb#Hero", "meshes/missing.glb#Hero");
+        std::fs::write(a.join("scenes/main.ges"), &bad).unwrap();
+        let plan = collect(&p, &a).unwrap();
+        assert!(plan.warnings.iter().any(|w| w.contains("meshes/missing.glb")));
+        let canonical = a.canonicalize().unwrap();
+        assert!(plan.entries.iter().all(|e| e.src.canonicalize().unwrap().starts_with(&canonical)));
+        assert!(plan.warnings.iter().any(|w| w.contains("outside.wav")));
+
+        // A syntactically valid but ambiguous template must not be silently remapped.
+        std::fs::write(a.join("scenes/main.ges"), &stage).unwrap();
+        let ambiguous = format!("{header}nodes:\n  - {{id: 1, name: first, kind: group}}\n  - {{id: 1, name: second, kind: group}}\n");
+        std::fs::write(a.join("prefabs/base.gesp"), ambiguous).unwrap();
+        let duplicate = collect(&p, &a).unwrap();
+        assert!(duplicate.warnings.iter().any(|w| w.contains("prefabs/base.gesp") && w.contains("ID 1")));
+        assert!(!duplicate.contains_dst("materials/m.gmat"));
+
+        // A corrupt reachable template is actionable, not a silently empty closure.
+        std::fs::write(a.join("prefabs/base.gesp"), ": [not a document").unwrap();
+        let broken = collect(&p, &a).unwrap();
+        assert!(broken.warnings.iter().any(|w| w.contains("prefabs/base.gesp")));
+        assert!(!broken.contains_dst("materials/m.gmat"));
     }
 
     /// Particle `.gmat → .gsg` и texture override в params доходят до билда.

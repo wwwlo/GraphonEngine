@@ -80,6 +80,8 @@ pub fn surface_flash_verts(
 pub enum GuardAction {
     /// Открыть сцену по пути (переключатель сцен, недавние, браузер, Ctrl+O).
     Open(String),
+    LeavePrefab,
+    ReloadPrefab,
     /// Открыть сцену по пути и сразу войти в Play (ПР4: «Играть из
     /// стартовой») — после решения стража грязной сцены.
     OpenPlay(String),
@@ -165,6 +167,8 @@ pub struct ParticleGraphDiagnostic {
 }
 
 pub struct EditorSession {
+    pub(super) prefab_stage: Option<Box<super::prefab_mode::PrefabStage>>,
+    pub(super) pending_prefab_open: Option<String>,
     pub(crate) workspace_dock: super::dock_layout::DockLayout,
     /// Loaded project .gcs descriptors; explicitly reloaded from Inspector.
     pub gameplay_schemas: Option<Result<crate::scene::GameplaySchemaRegistry, String>>,
@@ -1270,6 +1274,8 @@ impl EditorSession {
             outliner_search: self.outliner.search_str().to_string(),
             outliner_expanded: self.outliner.expanded_vec(),
             details_tab: self.details.tab.key().to_string(),
+            details_category: (self.details.category != crate::details::InspectorCategory::All)
+                .then(|| self.details.category.key().to_string()),
             browser_cwd: self.browser.cwd_rel().to_string(),
             browser_search: self.browser.search_str().to_string(),
             browser_expanded: self.browser.expanded_vec(),
@@ -1334,6 +1340,9 @@ impl EditorSession {
         self.outliner.set_expanded_vec(ui.outliner_expanded.clone());
         // Вкладка «Параметров» (PM3): неизвестный ключ — «Нода».
         self.details.tab = crate::details::PanelTab::from_key(&ui.details_tab);
+        self.details.category = crate::details::InspectorCategory::from_key(
+            ui.details_category.as_deref().unwrap_or_default(),
+        );
         // Режим браузера (значки/список/таблица…) — не «открытость», env-гейт
         // GRAPHON_PANEL его не перекрывает.
         self.browser.view = crate::content_browser::ViewMode::from_key(&ui.browser_view);

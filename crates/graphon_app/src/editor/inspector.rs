@@ -107,6 +107,7 @@ pub(crate) fn inspect_group(
             ui.label(egui::RichText::new("◈ префаб").weak());
             ui.small(&source);
         });
+        crate::editor::prefab_overrides::button(ui,world,link.instance_id);
         if ui.button("Вернуть ноду из префаба").clicked() {
             session.revert_entity(world, EntitySlot::Group(gi));
             return;
@@ -263,6 +264,7 @@ mod object_material;
 mod script_section;
 mod shader_rows_cache;
 mod surface_rows_cache;
+mod virtual_rows;
 mod time_of_day_ui;
 mod weather_ui;
 pub(crate) use shader_rows_cache::ShaderRowsCache;

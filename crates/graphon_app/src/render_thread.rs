@@ -552,13 +552,17 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                             (Some(old), Some(new)) => {
                                 old.textures_delta.append(new.textures_delta);
                                 old.primitives = new.primitives;
+                                old.build_id = new.build_id;
                                 old.pixels_per_point = new.pixels_per_point;
                             }
                             // Панель скрыта: примитивы гасим, но дельты
                             // остаются — paint_ui применяет их даже при
                             // пустых примитивах (free освобождает GPU-
                             // текстуры).
-                            (Some(old), None) => old.primitives.clear(),
+                            (Some(old), None) => {
+                                old.primitives.clear();
+                                old.build_id = None;
+                            }
                             (None, Some(new)) => prev.ui = Some(new),
                             (None, None) => {}
                         }
@@ -1254,6 +1258,7 @@ fn run(
         // к моменту блита готов. egui-таргет sRGB8 вне зависимости от
         // формата свопчейна (egui-wgpu паникует на не-sRGB8). Размер —
         // полный (оверлей вне зависимости от render scale).
+        let editor_build_id = ui.as_ref().and_then(|frame| frame.build_id);
         if let Some(ui) = ui {
             let overlay = renderer.overlay_view(&gfx.device, size);
             paint_ui(&mut egui_renderer, &gfx, &overlay, size, ui);
@@ -1605,6 +1610,7 @@ fn run(
                 (Some(last), Some(end)) => (end - last).as_secs_f32() * 1e3,
                 _ => 0.0,
             };
+            report.editor_build_id = editor_build_id;
             report.render_present_interval_ms = present_interval_ms;
             report.acquire_profile = Some(acquire_profile);
             report.queue_observation = observe_queue.then_some(queue_observation);
@@ -1985,6 +1991,7 @@ mod tests {
             extract_ms: snapshot as f32 + 0.5,
             photo: photo.map(std::path::PathBuf::from),
             ui: ui.then_some(UiFrame {
+                build_id: Some(snapshot as u64),
                 pixels_per_point: 1.0,
                 textures_delta: Default::default(),
                 primitives: Vec::new(),
@@ -2073,6 +2080,7 @@ mod tests {
         // применяет paint_ui даже при пустых примитивах.
         let mut ui = f.ui.expect("дельты не потеряны");
         assert!(ui.primitives.is_empty());
+        assert_eq!(ui.build_id, None);
         assert!(ui.textures_delta.free.contains(&egui::TextureId::User(7)));
         // В paint_ui дельты гасятся после применения — повторяем здесь,
         // иначе epaint паникует на Drop с необработанными дельтами.
@@ -2096,6 +2104,7 @@ mod tests {
         assert!(ui.textures_delta.free.contains(&egui::TextureId::User(1)));
         assert!(ui.textures_delta.free.contains(&egui::TextureId::User(2)));
         assert_eq!(ui.pixels_per_point, 2.0);
+        assert_eq!(ui.build_id, Some(2));
         ui.textures_delta.clear();
     }
 

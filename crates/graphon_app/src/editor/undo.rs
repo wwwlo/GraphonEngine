@@ -421,6 +421,8 @@ pub(crate) enum Command {
         patches_before: Vec<GesPatch>,
         patches_after: Vec<GesPatch>,
     },
+    /// Exact before/after revisions of one published prefab and its scene instance.
+    PrefabApply(crate::world::PrefabApplyTransaction),
     /// Структурное изменение префабов (этап 14b): спавн/создание/удаление
     /// инстанса, add/remove ноды внутри, обновление из префаба, apply.
     /// Вставки/удаления сущностей хранят слоты на момент операции —
@@ -559,7 +561,12 @@ fn spawned_ids(cmd: &Command) -> Vec<u64> {
         Command::PostVolumeAdd { node, .. } => vec![node.id],
         Command::FogVolumeAdd { node, .. } => vec![node.id],
         Command::ReflectionProbeAdd { node, .. } => vec![node.id],
-        Command::PrefabStructural { inserts, .. } => inserts.iter().map(|(_, v)| v.id()).collect(),
+        Command::PrefabStructural { inserts, instances_before, instances_after, .. } => {
+            let previous: std::collections::HashSet<_> = instances_before.iter().map(|p| p.instance_id).collect();
+            inserts.iter().map(|(_, v)| v.id())
+                .chain(instances_after.iter().map(|p| p.instance_id).filter(|id| !previous.contains(id)))
+                .collect()
+        }
         Command::Batch { cmds } => cmds.iter().flat_map(spawned_ids).collect(),
         _ => Vec::new(),
     }
@@ -675,7 +682,7 @@ fn any_post_owner(cmd: &Command, test: &impl Fn(super::scenes::SceneHandle) -> b
     }
 }
 
-fn cmd_touches_scene(cmd: &Command) -> bool {
+pub(super) fn cmd_touches_scene(cmd: &Command) -> bool {
     match cmd {
         Command::ShaderGraph { .. }
         | Command::ShaderGraphDraft { .. }
@@ -1138,7 +1145,7 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
 fn apply_prefab(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(), String>> {
     let is_prefab = matches!(
         *cmd,
-        Command::PatchEdit { .. } | Command::PrefabStructural { .. }
+        Command::PatchEdit { .. } | Command::PrefabStructural { .. } | Command::PrefabApply(_)
     );
     if !is_prefab {
         return None;
@@ -1153,11 +1160,17 @@ fn apply_prefab(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(
                 ref patches_before,
                 ref patches_after,
             } => {
-                world.set_entity(slot, if undo { before.clone() } else { after.clone() });
-                let Some(inst) = world.prefab_instances.get_mut(instance) else {
-                    return Err("инстанс префаба не найден".into());
-                };
-                inst.patches = if undo {
+                let target = if undo {before} else {after};
+                let id = target.id();
+                let valid = world.prefab_instances.get(instance).is_some_and(|p| p.entity_ids.contains(&id))
+                    && world.get_entity(slot).is_some_and(|e| e.id() == id);
+                if !valid { return Err("слот или инстанс префаба изменились".into()); }
+                let tags = world.tags_of(id).map(<[String]>::to_vec);
+                world.set_entity(slot, target.clone());
+                if tags.as_deref() != world.tags_of(id) {
+                    world.tag_version = world.tag_version.wrapping_add(1);
+                }
+                world.prefab_instances[instance].patches = if undo {
                     patches_before.clone()
                 } else {
                     patches_after.clone()
@@ -1188,6 +1201,7 @@ fn apply_prefab(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(
                 world.prefab_instances = target.clone();
                 world.rebuild_prefab_links();
             }
+            Command::PrefabApply(ref change) => change.apply(world, undo)?,
             _ => unreachable!("is_prefab отсёк чужие варианты"),
         }
         Ok(())
@@ -3578,6 +3592,9 @@ impl EditorSession {
                 );
             }
             Err(e) => {
+                if matches!(cmd, Command::PrefabApply(_)) {
+                    self.undo.push(cmd);
+                }
                 log::warn!("undo: {e}");
                 self.add_toast(crate::toast::Kind::Error, format!("Undo не удался: {e}"));
             }
@@ -3649,6 +3666,9 @@ impl EditorSession {
                 );
             }
             Err(e) => {
+                if matches!(cmd, Command::PrefabApply(_)) {
+                    self.redo.push(cmd);
+                }
                 log::warn!("redo: {e}");
                 self.add_toast(crate::toast::Kind::Error, format!("Redo не удался: {e}"));
             }
@@ -3847,6 +3867,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         Delete { .. } => "Удаление объекта".into(),
         PatchEdit { .. } => "Правка ноды префаба".into(),
         PrefabStructural { .. } => "Структура префабов".into(),
+        PrefabApply(_) => "Применить изменения к префабу".into(),
         PaintStroke { .. } => "Мазок кисти".into(),
         GrassStroke { paint: true, .. } => "Расселение: посадка".into(),
         GrassStroke { paint: false, .. } => "Расселение: вырывание".into(),

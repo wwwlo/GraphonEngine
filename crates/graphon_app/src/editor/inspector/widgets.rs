@@ -383,6 +383,7 @@ pub(crate) fn section_ui(
     title: &str,
     body: impl FnOnce(&mut egui::Ui),
 ) {
+    let _timing = crate::inspector_cpu::section_ui(id_salt);
     egui::CollapsingHeader::new(egui::RichText::new(title).strong())
         .id_salt(id_salt)
         .default_open(true)

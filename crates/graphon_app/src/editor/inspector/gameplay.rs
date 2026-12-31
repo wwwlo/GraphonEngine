@@ -162,7 +162,8 @@ fn gameplay_value_row(
 pub(crate) fn gameplay_components_section_ui(
     ui: &mut egui::Ui,
     world: &World,
-    edits: &mut ObjectEdits,
+    idx: usize,
+    edits: &mut ObjectInspectorDraft,
     cache: &mut Option<Result<GameplaySchemaRegistry, String>>,
 ) {
     section_ui(
@@ -182,6 +183,7 @@ pub(crate) fn gameplay_components_section_ui(
                     return;
                 }
             };
+            edits.sync_gameplay(&world.instances[idx]);
             egui::ComboBox::from_id_salt(("gameplay_add", world.instances.len()))
                 .selected_text("＋ Добавить компонент")
                 .show_ui(ui, |ui| {

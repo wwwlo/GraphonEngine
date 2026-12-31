@@ -528,6 +528,7 @@ pub(crate) fn prefab_badge_ui(
         ui.label(egui::RichText::new("◈ префаб").weak());
         ui.small(&source);
     });
+    crate::editor::prefab_overrides::button(ui,world,link.instance_id);
     if ui.button("Вернуть ноду из префаба").clicked() {
         session.revert_entity(world, slot);
         return true;

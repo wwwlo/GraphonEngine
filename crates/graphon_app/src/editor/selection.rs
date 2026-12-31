@@ -743,6 +743,17 @@ impl EditorSession {
                 );
                 return;
             }
+            // Snapshot owner IDs before any removal can shift the pool slots.
+            // A linked selection always means the entire instance, just as
+            // Delete on a single linked mesh does. Remove each owner only once.
+            let mut owners = std::collections::BTreeSet::new();
+            let slots: Vec<_> = slots.into_iter().filter(|slot| {
+                let link = world.get_entity(*slot).and_then(|v| world.link_of(v.id()));
+                if let Some(link) = link {
+                    owners.insert(link.instance_id);
+                }
+                link.is_none()
+            }).collect();
             let mut cmds = Vec::new();
             let pool =
                 |slots: &[EntitySlot], kind: fn(&EntitySlot) -> Option<usize>| -> Vec<usize> {
@@ -814,13 +825,6 @@ impl EditorSession {
             // Объекты: дети (любого типа, v2) отвязываются с запеканием
             // мирового трансформа — не прыгают.
             for i in pool(&slots, obj_of).into_iter().rev() {
-                if world.link_of(world.instances[i].id).is_some() {
-                    log::warn!(
-                        "«{}» — сущность префаба: удалите инстанс целиком (контекстное меню)",
-                        world.instances[i].name
-                    );
-                    continue;
-                }
                 let id = world.instances[i].id;
                 // Дети любого типа отвязываются с запеканием мира (v2).
                 world.detach_children_of(id);
@@ -884,25 +888,30 @@ impl EditorSession {
                 let node = world.reflection_probe_nodes.remove(vi);
                 cmds.push(Command::ReflectionProbeDelete { idx: vi, node });
             }
+            for owner in owners {
+                if let Some(index) = world.instance_index(owner) {
+                    if let Some(cmd) = self.take_prefab_delete(world, index) {
+                        cmds.push(cmd);
+                    }
+                }
+            }
             if cmds.is_empty() {
                 return;
             }
-            self.selected = None;
-            self.selected_group = None;
-            self.selected_camera = None;
-            self.selected_light = None;
-            self.selected_emitter = None;
-            self.selected_particles = None;
-            self.selected_decal = None;
-            self.selected_post_volume = None;
-            self.selected_fog_volume = None;
-            self.selected_world = false;
+            self.clear_entity_selection();
             self.extra_selected.clear();
             let count = cmds.len();
             self.push(Command::Batch { cmds });
             world.recompute_hierarchy();
             world.touch();
             log::info!("удалено сущностей: {count} (мультиселект)");
+            return;
+        }
+
+        if let Some(link) = self.anchor_id(world).and_then(|id| world.link_of(id)) {
+            if let Some(index) = world.instance_index(link.instance_id) {
+                self.delete_instance(world, index);
+            }
             return;
         }
 
@@ -1083,16 +1092,6 @@ impl EditorSession {
             log::info!("удалить нечего — нет выделения");
             return;
         };
-        // Сущность префаб-инстанса: удаление = удаление ВСЕГО инстанса
-        // (частичное удаление сломало бы партицию from_world).
-        if let Some(link) = world.link_of(world.instances[idx].id) {
-            let instance = world.instance_index(link.instance_id);
-            self.selected = None;
-            if let Some(instance) = instance {
-                self.delete_instance(world, instance);
-            }
-            return;
-        }
         self.gizmo_drag = None;
         let id = world.instances[idx].id;
         // Дети удаляемого (любого типа, v2) отвязываются от его id —
@@ -1106,5 +1105,39 @@ impl EditorSession {
         log::info!("удалён [{}]", idx);
     }
 
-    // ─── Префабы (этап 14b) ──────────────────────────────────────────────
+    /// Mutates the instance once and returns a command suitable for either
+    /// a single delete or an outer multi-selection batch.
+    pub(super) fn take_prefab_delete(&mut self, world: &mut World, index: usize) -> Option<Command> {
+        let inst = world.prefab_instances.get(index)?;
+        if inst.entity_ids.iter().any(|id| self.locked.contains(id)) {
+            self.add_toast(crate::toast::Kind::Warn,
+                "Удаление префаба отменено: в экземпляре есть заблокированные ноды");
+            return None;
+        }
+        let instance_id = inst.instance_id;
+        let mut cmds: Vec<_> = inst.entity_ids.iter().filter_map(|&entity| {
+            world.deformable_scene.get(&entity).map(|before| Command::DeformableEdit {
+                entity,
+                before: Some(before.clone()),
+                after: None,
+            })
+        }).collect();
+        let instances_before = world.prefab_instances.clone();
+        let removes = world.drop_prefab_entities(instance_id);
+        let structural = Command::PrefabStructural {
+            inserts: Vec::new(),
+            removes,
+            instances_before,
+            instances_after: world.prefab_instances.clone(),
+        };
+        if cmds.is_empty() {
+            return Some(structural);
+        }
+        cmds.push(structural);
+        Some(Command::Batch { cmds })
+    }
 }
+
+#[cfg(test)]
+#[path = "prefab_structure_tests.rs"]
+mod prefab_structure_tests;

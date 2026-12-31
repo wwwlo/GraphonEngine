@@ -2423,7 +2423,7 @@ impl World {
     }
 
     /// id сущности по слоту (для глубины иерархии).
-    fn slot_entity_id(&self, slot: EntitySlot) -> Option<u64> {
+    pub(crate) fn slot_entity_id(&self, slot: EntitySlot) -> Option<u64> {
         match slot {
             EntitySlot::Object(i) => self.instances.get(i).map(|o| o.id),
             EntitySlot::Light(i) => self.lights.get(i).map(|o| o.id),

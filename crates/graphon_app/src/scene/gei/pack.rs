@@ -177,6 +177,20 @@ pub(super) fn publish(
     .map_err(|e| format!("{}: {e}", path.display()))
 }
 pub(super) fn replace_atomic(path: &Path, b: &[u8]) -> Result<(), String> {
+    write_atomic_if(path, b, || Ok(()))
+}
+
+/// Optimistic revision check is performed after staging, immediately before publication.
+pub(crate) fn replace_checked(path: &Path, expected: &[u8], updated: &[u8]) -> Result<(), String> {
+    write_atomic_if(path, updated, || {
+        if std::fs::read(path)? != expected {
+            return Err(std::io::Error::other("исходный файл изменён другой операцией"));
+        }
+        Ok(())
+    })
+}
+
+fn write_atomic_if(path: &Path, b: &[u8], check: impl FnOnce() -> std::io::Result<()>) -> Result<(), String> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let tmp = path.with_file_name(format!(
         ".gei-save-{}-{}.tmp",
@@ -186,7 +200,7 @@ pub(super) fn replace_atomic(path: &Path, b: &[u8]) -> Result<(), String> {
     let mut f = File::create_new(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let result = f.write_all(b).and_then(|()| f.sync_all());
     drop(f);
-    let result = result.and_then(|()| std::fs::rename(&tmp, path));
+    let result = result.and_then(|()| check()).and_then(|()| std::fs::rename(&tmp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

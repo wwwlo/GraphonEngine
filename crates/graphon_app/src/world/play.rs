@@ -5480,6 +5480,9 @@ impl World {
     /// трогает; scene_version не входит — restore делает touch().
     pub fn snapshot(&self) -> WorldSnapshot {
         WorldSnapshot {
+            prefab_instances: self.prefab_instances.clone(),
+            unresolved_prefabs: self.unresolved_prefabs.clone(),
+            prefab_links: self.prefab_links.clone(),
             deformable_scene: self.deformable_scene.clone(),
             instances: self.instances.clone(),
             scene_scatter: self.scene_scatter.clone(),
@@ -5526,6 +5529,10 @@ impl World {
     /// Восстановление мира из снимка (On Stop). Симуляция частиц —
     /// с нуля: пулы — runtime-состояние, авторские ноды вернул снимок.
     pub fn restore(&mut self, s: WorldSnapshot) {
+        self.prefab_instances = s.prefab_instances;
+        self.unresolved_prefabs = s.unresolved_prefabs;
+        self.prefab_links = s.prefab_links;
+        self.prefab_reload.invalidate_index();
         self.deformable_scene = s.deformable_scene;
         self.deformable_play = None;
         self.deformable_load_error = None;

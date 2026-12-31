@@ -2330,6 +2330,8 @@ pub struct FrameReport {
     /// A named GPU sample (possibly from an earlier frame); never used to route rendering.
     pub transparency_status: Option<String>,
     pub planar: Option<PlanarFrameStats>,
+    /// Opaque main-thread editor build ID for this submitted frame, if any.
+    pub editor_build_id: Option<u64>,
     pub profiler_stream_id: u64,
     pub webray_context: Option<crate::profiler_export::WebRayContext>,
     pub resolved_profiler_gpu: Option<crate::profiler_export::ResolvedProfilerGpu>,
@@ -2397,6 +2399,7 @@ impl FrameReport {
             post_effect_order: Default::default(),
             transparency_status: None,
             planar: None,
+            editor_build_id: None,
             profiler_stream_id: 0,
             webray_context: None,
             resolved_profiler_gpu: None,

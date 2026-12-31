@@ -32,6 +32,7 @@ use crate::world::{EntitySlot, EntityValue, World};
 // ─── Палитра (согласована с content_browser) ─────────────────────────────
 
 mod navigation;
+pub(crate) mod prefab_create;
 mod viewport;
 use crate::tree_controls::{DropZone as DropMode, SelectionMode, TreeFocus};
 use navigation::{focus_id, Cursor};
@@ -1205,10 +1206,12 @@ fn row_drag_and_menu(
         let name = world.entity_name(node.slot());
         ui.label(egui::RichText::new(format!("«{name}»")).weak());
         ui.separator();
+        prefab_create::hierarchy_menu(ui, world, session, id, &name);
         // Сущность префаб-инстанса (14b): прикрепления запрещены (структуру
         // шаблона не переприкрепляешь), вместо них — операции префаба.
         if let Some(link) = world.link_of(id) {
             ui.label(egui::RichText::new("◈ префаб-инстанс").weak());
+            if crate::editor::prefab_overrides::button(ui,world,link.instance_id){ui.close();return;}
             if ui.button("Вернуть ноду из префаба").clicked() {
                 let slot = world.slot_of(match node {
                     OutNode::Object(_) => crate::world::EntityId::Object(id),

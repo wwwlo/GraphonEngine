@@ -9,6 +9,8 @@ use graphon_runtime_config::Key as RuntimeKey;
 /// Готовые к отрисовке примитивы UI одного кадра: owned-данные (Send),
 /// ничего не ссылается на Context/State главного потока.
 pub struct UiFrame {
+    /// Opaque ID of the editor build that produced these primitives.
+    pub build_id: Option<u64>,
     /// Высокий DPI: физические пиксели на логический point.
     pub pixels_per_point: f32,
     /// Дельты текстур атласа шрифтов/иконок (обычно пуст после первого кадра).
@@ -78,6 +80,7 @@ impl EditorUi {
             rt_preview,
             custom_chrome,
             session: EditorSession {
+                prefab_stage:None,pending_prefab_open:None,
                 workspace_dock: Default::default(),
                 gameplay_schemas: None,
                 selected_reflection_probe: None,
@@ -496,7 +499,9 @@ impl EditorUi {
     ) -> UiFrame {
         // Профайлер: замер длительности постройки UI кадра (сэмпл уходит
         // в историю в конце build вместе с отчётом рендер-потока).
+        self.session.poll_prefab_stage(world);
         let t_ui_start = std::time::Instant::now();
+        crate::inspector_cpu::begin_frame(self.session.profiler_panel.capture);
         // FPS: экспоненциальное среднее, при первом кадре — сразу значение.
         let fps = if frame_dt > 1e-5 { 1.0 / frame_dt } else { 0.0 };
         let session = &mut self.session;
@@ -774,6 +779,7 @@ impl EditorUi {
                 if let Some(rect) = crate::ribbon::ribbon_ui(ctx, world, session, custom_chrome) {
                     session.ui_rects.push(rect);
                 }
+                if let Some(rect)=session.prefab_stage_toolbar(ctx,world){session.ui_rects.push(rect);}
                 // (Параметр замыкания `ctx` в egui 0.36 — корневой &mut Ui.)
                 session.browser.win_px = win_px;
                 // ── Док-блок (этап 29): ТОЛЬКО прикреплённые панели, строго
@@ -885,6 +891,7 @@ impl EditorUi {
                 // Окно «Настройки» (предпочтения редактора): плавающий диалог
                 // из ленты «Файл» — рядом с прочими окнами, до грипсов кэпшена.
                 crate::editor::settings_window::settings_window_ui(ctx, world, session);
+                crate::editor::prefab_overrides::show(ctx, world, session);
                 crate::editor::dithering_window::show(ctx, world, session);
                 crate::blue_noise::ui::show(ctx, world, session);
                 crate::editor::simulation_lod_panel::show(ctx, world, session);
@@ -974,7 +981,9 @@ impl EditorUi {
                 Some(layout_stats),
             );
         }
+        let build_id = session.profiler_panel.inspector_sources.record(crate::inspector_cpu::take_frame());
         UiFrame {
+            build_id: Some(build_id),
             pixels_per_point: full.pixels_per_point,
             textures_delta: full.textures_delta,
             primitives,

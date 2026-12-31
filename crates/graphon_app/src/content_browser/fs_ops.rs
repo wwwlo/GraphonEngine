@@ -114,7 +114,7 @@ pub(crate) fn copy_file_new(src: &Path, dst: &Path) -> std::io::Result<()> {
 /// Build the source and its sidecars in an owned hidden directory; publish
 /// the source last so neither watchers nor a late foreign .meta can race UID
 /// creation at the final path. Rollback never unlinks a preexisting sidecar.
-pub(super) fn publish_file_bundle(
+pub(crate) fn publish_file_bundle(
     dst: &Path,
     populate: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {

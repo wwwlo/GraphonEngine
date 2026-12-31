@@ -5,6 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 #[derive(Default)]
 pub(crate) struct ShaderRowsCache {
     entry: Option<Entry>,
+    pub(super) revision: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,6 +44,7 @@ impl ShaderRowsCache {
         } else {
             merge(saved, live.unwrap_or_default())
         };
+        self.revision = self.revision.wrapping_add(1);
         self.entry = Some(Entry {
             scope,
             saved: base,

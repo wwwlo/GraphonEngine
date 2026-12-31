@@ -259,6 +259,9 @@ pub struct UiPrefs {
     /// Активная вкладка «Параметров» (PM3): ключ PanelTab — «node»/«physics».
     #[serde(default)]
     pub details_tab: String,
+    /// Фильтр вкладки «Нода» для одиночного меша. Старые настройки — без фильтра.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details_category: Option<String>,
     /// Content Browser: папка (rel), поиск, раскрытые узлы, фильтры типов,
     /// режим отображения (ключ content_browser::ViewMode).
     #[serde(default)]
@@ -367,6 +370,7 @@ impl Default for UiPrefs {
             outliner_search: String::new(),
             outliner_expanded: Vec::new(),
             details_tab: "node".to_string(),
+            details_category: None,
             browser_cwd: String::new(),
             browser_search: String::new(),
             browser_expanded: Vec::new(),
@@ -792,6 +796,9 @@ impl BehaviorRuntimePrefs {
 /// Пользовательские настройки редактора.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct EditorSettings {
+    /// Isolated editor contexts may inspect preferences, never publish their temporary profile.
+    #[serde(skip)]
+    pub(crate) transient:bool,
     /// Избранные папки (rel от корня ассетов).
     #[serde(default)]
     pub favorite_folders: Vec<String>,
@@ -895,6 +902,7 @@ impl EditorSettings {
     /// Сохранение на диск (тихо: недоступный диск не должен ронять UI).
     /// GRAPHON_SETTINGS=off — no-op.
     pub fn save(&self) {
+        if self.transient{return;}
         if let Some(path) = Self::config_path() {
             if let Err(e) = self.save_to(&path) {
                 log::warn!("настройки редактора не сохранены: {e}");
@@ -1672,6 +1680,7 @@ mod tests {
         s.ui.outliner_expanded = vec![7, 42];
         // Вкладка «Параметров» (PM3).
         s.ui.details_tab = "physics".into();
+        s.ui.details_category = Some("geometry".into());
         s.ui.browser_cwd = "meshes".into();
         s.ui.browser_expanded = vec!["meshes".into()];
         s.ui.browser_filters.texture = false;

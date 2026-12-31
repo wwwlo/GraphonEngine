@@ -1311,6 +1311,8 @@ pub(crate) fn guard_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
         return;
     };
     let action_label = match &guard.action {
+        GuardAction::LeavePrefab=>"Вернуться к исходной сцене?".into(),
+        GuardAction::ReloadPrefab=>"Перечитать исходный префаб с диска?".into(),
         GuardAction::Open(path) => {
             let name = std::path::Path::new(path)
                 .file_stem()
@@ -1341,7 +1343,7 @@ pub(crate) fn guard_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
         "Несохранённые изменения",
         |ui| {
             ui.set_max_width(460.0);
-            ui.label(format!("Сцена «{}» изменена.", world.scene_name));
+            if session.in_prefab_stage(){ui.label(format!("Префаб «{}» изменён.",world.scene_name));}else{ui.label(format!("Сцена «{}» изменена.", world.scene_name));}
             ui.label(format!(
                 "{action_label} Несохранённые правки будут потеряны."
             ));

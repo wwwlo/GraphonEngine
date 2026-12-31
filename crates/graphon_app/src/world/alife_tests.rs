@@ -101,6 +101,37 @@ fn scene_only_play_has_navigation_and_restores_queued_rendering_without_gameplay
 }
 
 #[test]
+fn prefab_missing_template_rejects_streaming_before_publishing_or_evicting() {
+    let path = std::env::temp_dir().join(format!(
+        "graphon-missing-region-{}.gesp", crate::scene::new_scene_id()
+    ));
+    let mut scene = crate::scene::SceneData::empty();
+    scene.instances.push(crate::scene::SceneInstance {
+        id: 7001,
+        name: "Missing".into(),
+        transform: Default::default(),
+        source: crate::scene::GesRef { uid: 0, path: path.to_str().unwrap().into() },
+        patches: vec![],
+    });
+    let empty = World::from_scene(&crate::scene::SceneData::empty());
+    let stage = ReadyRegion::prepare(&empty, PreparedRegion { scene: scene.clone(), nav: None });
+    assert!(matches!(stage, Err(ResidencyError::Backend)));
+    assert!(empty.authored_prefab_ids().next().is_none());
+
+    let mut world = World::from_scene(&scene);
+    let primary = RegionId::new(1).unwrap();
+    let runtime = SimulationRuntime::new(world.project.alife, NpcDomain::default());
+    let mut session = SimulationSession::new(LivingWorld::new(runtime), primary);
+    session.stream_primary = true;
+    session.living.system.residency.register(primary, AssetUid::new(1).unwrap()).unwrap();
+    session.mark_loaded(primary, vec![], None).unwrap();
+    assert!(session.unload(&mut world, primary).unwrap_err().contains("Missing"));
+    assert!(session.living.system.residency.loaded(primary));
+    assert!(!session.dormant.contains_key(&primary));
+    assert_eq!(crate::scene::SceneData::from_world(&world).instances, scene.instances);
+}
+
+#[test]
 fn world_region_backend_attach_detach_real_entities() {
     let mut world = World::from_scene(&crate::scene::SceneData::demo());
     world.start_play();

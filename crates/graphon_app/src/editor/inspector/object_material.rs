@@ -702,22 +702,29 @@ pub(crate) fn material_section(
     world: &mut World,
     session: &mut EditorSession,
     idx: usize,
-    edits: &mut ObjectEdits,
+    edits: &mut ObjectInspectorDraft,
 ) {
     // Поверхность всегда выбрана (41d): PBR-строки и «Граф» правят её
     // оверрайд (или сидировку, пока оверрайда нет).
-    if let Some((si, mut sm)) = edits.surface.clone() {
+    if let Some((si, mut sm)) = edits.surface.take() {
         // Материал-ассет (43): назначен — секция правит ассет (обновляются
         // все пользователи материала); PBR-строки inline скрыты.
         let mut removed = false;
         // Рабочая копия ассета: фолдауты правят её, запись на диск — один
         // цикл в конце (save_material_asset: диск → мир → undo).
-        let mut working_asset: Option<(String, crate::graphon_material::GraphonMaterial)> =
-            if sm.material_asset != 0 {
-                working_asset_of(world, sm.material_asset)
-            } else {
-                None
-            };
+        let mut working_asset = edits.material_working.take();
+        let working_key = (sm.material_asset, world.material_registry_revision());
+        match (world.material_paths.get(&sm.material_asset), world.materials.get(&sm.material_asset)) {
+            (Some(rel), Some(material)) if sm.material_asset != 0 => {
+                if edits.material_working_key != Some(working_key)
+                    || !working_asset.as_ref().is_some_and(|(path, _)| path == rel)
+                {
+                    working_asset = Some((rel.clone(), material.clone()));
+                }
+            }
+            _ => working_asset = None,
+        }
+        edits.material_working_key = Some(working_key);
         if sm.material_asset != 0 {
             if working_asset.is_none() {
                 // Ассет потерян (файл удалён/не читается): без этой строки
@@ -816,30 +823,14 @@ pub(crate) fn material_section(
                 if !rel.is_empty() {
                     // Ассет назначен — перечитаем поверхность из мира
                     // (assign заменил оверрайд), кадр без правок.
-                    if let Some(slot) = world.instances.get(idx) {
-                        match slot.instance.surface_mats.get(&si) {
-                            Some(updated) => sm = updated.clone(),
-                            None => edits.surface = None,
-                        }
-                    }
+                    // The independent assignment has already committed. Refresh from the world next frame.
                     edits.dirty_surface = false;
-                    if let Some((_, sm_slot)) = edits.surface.as_mut() {
-                        *sm_slot = sm;
-                    }
                     return;
                 }
             }
             if assigned {
-                if let Some(slot) = world.instances.get(idx) {
-                    match slot.instance.surface_mats.get(&si) {
-                        Some(updated) => sm = updated.clone(),
-                        None => edits.surface = None,
-                    }
-                }
+                // The independent assignment has already committed. Refresh from the world next frame.
                 edits.dirty_surface = false;
-                if let Some((_, sm_slot)) = edits.surface.as_mut() {
-                    *sm_slot = sm;
-                }
                 return;
             }
         }
@@ -948,16 +939,8 @@ pub(crate) fn material_section(
             });
             if graph_assigned {
                 // Шейдер перечитан из мира — обновим копию кадра.
-                if let Some(slot) = world.instances.get(idx) {
-                    match slot.instance.surface_mats.get(&si) {
-                        Some(updated) => sm = updated.clone(),
-                        None => edits.surface = None,
-                    }
-                }
+                // The independent assignment has already committed. Refresh from the world next frame.
                 edits.dirty_surface = false;
-                if let Some((_, sm_slot)) = edits.surface.as_mut() {
-                    *sm_slot = sm;
-                }
                 return;
             }
         }
@@ -991,6 +974,7 @@ pub(crate) fn material_section(
                 }
             }
         }
+        let material_row_owner = egui::Id::new((world.scene_serial, world.instances[idx].id, si, active_shader, sm.material_asset));
         let graph_params = (active_shader != 0).then(|| {
             inspector_graph_rows(world, session, world.instances[idx].id, si, active_shader)
         });
@@ -1002,6 +986,7 @@ pub(crate) fn material_section(
                 session,
                 &mut sm,
                 &mut edits.dirty_surface,
+                material_row_owner,
                 &graph_params,
             );
         }
@@ -1027,22 +1012,17 @@ pub(crate) fn material_section(
                     }
                     // Звуковая поверхность .gmat (footsteps): необязательная
                     // классификация из каталога проекта.
-                    let catalog: Vec<String> = world
-                        .project
-                        .surfaces
-                        .iter()
-                        .map(|s| s.name.clone())
-                        .collect();
+                    let catalog = &world.project.surfaces;
                     if catalog.is_empty() {
                         ui.small("каталог пуст — «Проект» → «Поверхности»");
                     }
                     ui.horizontal(|ui| {
                         ui.label("Звуковая поверхность");
-                        if surface_catalog_combo_ui(
+                        if surface_catalog_names_ui(
                             ui,
                             egui::Id::new(("mat_sound_surface", si)),
                             &mut working.surface,
-                            &catalog,
+                            catalog.iter().map(|surface| surface.name.as_str()),
                             120.0,
                         ) {
                             asset_dirty = true;
@@ -1184,13 +1164,13 @@ pub(crate) fn material_section(
         if !world.custom_params.surface.is_empty() {
             ui.separator();
             ui.small("Кастомные параметры поверхности");
-            let mut values = edits
-                .surface_params
-                .clone()
-                .map(|(_, m)| m)
-                .unwrap_or_default();
+            let previous = edits.surface_params.take();
+            let original_index = previous.as_ref().map(|(index, _)| *index);
+            let mut values = previous.map(|(_, m)| m).unwrap_or_default();
             let dirty = custom_value_rows_ui(
                 ui,
+                "surface custom values",
+                material_row_owner,
                 &world.custom_params.surface,
                 &mut values,
                 &BTreeMap::new(),
@@ -1198,6 +1178,8 @@ pub(crate) fn material_section(
             if dirty || ui.small_button("Сбросить параметры").clicked() {
                 edits.surface_params = Some((si, values));
                 edits.dirty_surface_params = true;
+            } else if let Some(index) = original_index {
+                edits.surface_params = Some((index, values));
             }
         }
         // Значения материального набора (42d). Чистый Unity: назначен
@@ -1217,6 +1199,8 @@ pub(crate) fn material_section(
             if let Some((_, working)) = working_asset.as_mut() {
                 if custom_value_rows_ui(
                     ui,
+                    "material custom values",
+                    material_row_owner,
                     &world.custom_params.material,
                     &mut working.custom_params,
                     &asset_fallback,
@@ -1231,6 +1215,8 @@ pub(crate) fn material_section(
             } else {
                 if custom_value_rows_ui(
                     ui,
+                    "material custom values",
+                    material_row_owner,
                     &world.custom_params.material,
                     &mut sm.material_params,
                     &asset_fallback,
@@ -1265,17 +1251,15 @@ pub(crate) fn material_section(
                         edits.dirty_surface = true;
                     }
                 });
-                let overrides: Vec<(String, f32)> = sm
-                    .material_params
-                    .iter()
-                    .map(|(k, v)| (k.clone(), *v))
-                    .collect();
-                for (name, mut value) in overrides {
+                let mut actions = Vec::new();
+                show_override_rows(ui, "local material overrides", material_row_owner, 0,
+                    &sm.material_params, |_| 1, |ui, name, old_value| {
+                    let mut value = *old_value;
                     let kind = world
                         .custom_params
                         .material
                         .iter()
-                        .find(|p| p.name == name)
+                        .find(|p| &p.name == name)
                         .map(|p| p.kind)
                         .unwrap_or(crate::world::ParamKind::F32);
                     let mut changed = false;
@@ -1283,7 +1267,7 @@ pub(crate) fn material_section(
                     let mut to_asset = false;
                     ui.horizontal(|ui| {
                         ui.monospace(egui::RichText::new("•").small());
-                        ui.label(&name);
+                        ui.label(name);
                         changed = custom_value_widget_ui(ui, kind, &mut value);
                         if ui
                             .small_button("сброс")
@@ -1305,6 +1289,11 @@ pub(crate) fn material_section(
                             to_asset = true;
                         }
                     });
+                    if changed || reset || to_asset {
+                        actions.push((name.clone(), value, changed, reset, to_asset));
+                    }
+                });
+                for (name, value, changed, reset, to_asset) in actions {
                     if changed {
                         sm.material_params.insert(name.clone(), value);
                         edits.dirty_surface = true;
@@ -1328,10 +1317,18 @@ pub(crate) fn material_section(
         // Единый цикл записи ассета за кадр (поверхностные опции, PBR-строки,
         // кастомные параметры): save_material_asset сам сравнивает с диском.
         if asset_dirty {
-            if let Some((rel, working)) = working_asset.take() {
+            if let Some((rel, mut working)) = working_asset.take() {
+                // SG rows own their own undoable asset action; don't overwrite a change
+                // made there in the same frame when another (e.g. PBR) control also changed.
+                if world.material_registry_revision() != working_key.1 {
+                    if let Some(live) = world.materials.get(&sm.material_asset) {
+                        working.sg_params.clone_from(&live.sg_params);
+                    }
+                }
                 save_material_asset(world, session, &rel, working);
             }
         }
+        edits.material_working = working_asset;
         // Снимок кадра обновляется из мира: «Снять» мог убрать оверрайд.
         if removed {
             if let Some(slot) = world.instances.get(idx) {
@@ -1340,8 +1337,8 @@ pub(crate) fn material_section(
                 }
             }
             edits.dirty_surface = false;
-        } else if let Some((_, sm_slot)) = edits.surface.as_mut() {
-            *sm_slot = sm;
+        } else {
+            edits.surface = Some((si, sm));
         }
     }
 }
@@ -1439,40 +1436,146 @@ pub(crate) fn array_override_rows_ui(
     p: &graphon_render::shader_graph::SgParam,
     overrides: &mut BTreeMap<String, SgParamValue>,
 ) -> bool {
-    use graphon_render::shader_graph::SgParamValue;
-    let Some(n) = p.count else { return false };
-    let mut dirty = false;
+    let edits = array_edits_ui(ui, p, overrides);
+    apply_array_edits(overrides, edits)
+}
+
+fn apply_array_edits(
+    overrides: &mut BTreeMap<String, SgParamValue>,
+    edits: Vec<(String, Option<f32>)>,
+) -> bool {
+    let dirty = !edits.is_empty();
+    for (key, value) in edits {
+        if let Some(value) = value {
+            overrides.insert(key, SgParamValue::Scalar(value));
+        } else {
+            overrides.remove(&key);
+        }
+    }
+    dirty
+}
+
+fn array_edits_ui(
+    ui: &mut egui::Ui,
+    p: &graphon_render::shader_graph::SgParam,
+    overrides: &BTreeMap<String, SgParamValue>,
+) -> Vec<(String, Option<f32>)> {
+    let Some(n) = p.count else { return Vec::new() };
+    let mut edits = Vec::new();
     ui.horizontal(|ui| {
-        let any = (0..n as usize).any(|j| overrides.contains_key(&format!("{}[{}]", p.name, j)));
+        let prefix = format!("{}[", p.name);
+        let any = overrides
+            .range(prefix.clone()..)
+            .take_while(|(k, _)| k.starts_with(&prefix))
+            .any(|(k, _)| {
+                k[prefix.len()..]
+                    .strip_suffix(']')
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .is_some_and(|j| j < n)
+            });
         ui.monospace(egui::RichText::new(if any { "•" } else { " " }).small());
         ui.label(format!("{} [массив ×{n}]", p.name));
     });
-    for j in 0..n as usize {
-        let key = format!("{}[{}]", p.name, j);
-        let overridden = overrides.contains_key(&key);
-        let mut v = overrides
-            .get(&key)
-            .and_then(|v| match v {
-                SgParamValue::Scalar(x) => Some(*x),
-                _ => None,
-            })
-            .or_else(|| p.array_defaults.get(j).copied())
-            .unwrap_or(0.0);
-        ui.horizontal(|ui| {
-            ui.add_space(20.0);
-            ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
-            ui.label(format!("[{j}]"));
-            if ui.add(egui::DragValue::new(&mut v).speed(0.05)).changed() {
-                overrides.insert(key.clone(), SgParamValue::Scalar(v));
-                dirty = true;
-            }
-            if overridden && ui.small_button("сброс").clicked() {
-                overrides.remove(&key);
-                dirty = true;
-            }
-        });
+    super::virtual_rows::show(
+        ui,
+        "array elements",
+        ui.id().with(&p.name),
+        0,
+        usize::from(n),
+        |_| 1,
+        egui::Id::new,
+        |ui, j| {
+            let key = format!("{}[{}]", p.name, j);
+            let overridden = overrides.contains_key(&key);
+            let mut v = overrides
+                .get(&key)
+                .and_then(|v| match v {
+                    SgParamValue::Scalar(x) => Some(*x),
+                    _ => None,
+                })
+                .or_else(|| p.array_defaults.get(j).copied())
+                .unwrap_or(0.0);
+            ui.horizontal(|ui| {
+                ui.add_space(20.0);
+                ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
+                ui.label(format!("[{j}]"));
+                if ui.add(egui::DragValue::new(&mut v).speed(0.05)).changed() {
+                    edits.push((key.clone(), Some(v)));
+                }
+                if overridden && ui.small_button("сброс").clicked() {
+                    edits.push((key, None));
+                }
+            });
+        },
+    );
+    edits
+}
+
+// Map keys are editable without incrementing the shader schema revision. Only
+// index borrowed entries, never clone hidden names/values or build their widgets.
+fn show_override_rows<T>(
+    ui: &mut egui::Ui,
+    slot: &'static str,
+    owner: egui::Id,
+    schema: u64,
+    values: &BTreeMap<String, T>,
+    units: impl Fn(&T) -> usize,
+    mut paint: impl FnMut(&mut egui::Ui, &String, &T),
+) {
+    if values.len() <= super::virtual_rows::VIRTUALIZE_ABOVE {
+        for (name, value) in values {
+            paint(ui, name, value);
+        }
+        return;
     }
-    dirty
+    use std::hash::{Hash, Hasher};
+    let entries: Vec<_> = values.iter().collect();
+    let mut revision = std::collections::hash_map::DefaultHasher::new();
+    schema.hash(&mut revision);
+    for &(name, value) in &entries {
+        (name, units(value)).hash(&mut revision);
+    }
+    super::virtual_rows::show(
+        ui,
+        slot,
+        owner,
+        revision.finish(),
+        entries.len(),
+        |i| units(entries[i].1),
+        |i| egui::Id::new(entries[i].0),
+        |ui, i| {
+            let (name, value) = entries[i];
+            paint(ui, name, value);
+        },
+    );
+}
+
+fn show_sg_rows(
+    ui: &mut egui::Ui,
+    owner: egui::Id,
+    revision: u64,
+    params: &[graphon_render::shader_graph::SgParam],
+    mut row: impl FnMut(&mut egui::Ui, &graphon_render::shader_graph::SgParam),
+) {
+    super::virtual_rows::show(
+        ui,
+        "sg properties",
+        owner,
+        revision,
+        params.len(),
+        |i| {
+            let p = &params[i];
+            if let Some(n) = p.count {
+                1 + usize::from(n)
+            } else if matches!(p.default, SgParamValue::Texture(_)) {
+                3
+            } else {
+                1
+            }
+        },
+        |i| egui::Id::new(&params[i].name),
+        |ui, i| row(ui, &params[i]),
+    );
 }
 
 /// Свойства шейдера (Exposed Properties у Unity). Работает с рабочей
@@ -1487,6 +1590,7 @@ pub(crate) fn sg_params_section(
     session: &mut EditorSession,
     sm: &mut crate::world::SurfaceMat,
     dirty_surface: &mut bool,
+    owner: egui::Id,
     graph_params: &[graphon_render::shader_graph::SgParam],
 ) {
     use graphon_render::shader_graph::SgParamValue;
@@ -1494,78 +1598,93 @@ pub(crate) fn sg_params_section(
     // sg_params ассета (asset_rows ниже), все пользователи обновляются.
     if sm.material_asset != 0 {
         let uid = sm.material_asset;
-        sg_params_asset_rows_ui(ui, world, session, sm, dirty_surface, uid, graph_params);
+        sg_params_asset_rows_ui(
+            ui,
+            world,
+            session,
+            sm,
+            dirty_surface,
+            uid,
+            owner,
+            graph_params,
+        );
         return;
     }
     // Оверрайды пишутся поверхности (41d): без оверрайда — сидировка,
     // apply материализует её вместе со значениями. Inline — единственный
     // адрес значений (общего ассета нет, как MPB у Unity).
     // Фолбэк строки — дефолты графа (пустая карта).
-    for p in graph_params {
-        let overridden = sm.sg_params.contains_key(&p.name);
-        let mut value = sm
-            .sg_params
-            .get(&p.name)
-            .cloned()
-            .unwrap_or_else(|| p.default.clone());
-        if let Some(_n) = p.count {
-            // Массив (42f): элементы — скалярные оверрайды name[j].
-            if array_override_rows_ui(ui, p, &mut sm.sg_params) {
+    show_sg_rows(
+        ui,
+        owner,
+        session.details.shader_rows.revision,
+        graph_params,
+        |ui, p| {
+            let overridden = sm.sg_params.contains_key(&p.name);
+            let mut value = sm
+                .sg_params
+                .get(&p.name)
+                .cloned()
+                .unwrap_or_else(|| p.default.clone());
+            if let Some(_n) = p.count {
+                // Массив (42f): элементы — скалярные оверрайды name[j].
+                if array_override_rows_ui(ui, p, &mut sm.sg_params) {
+                    *dirty_surface = true;
+                }
+                return;
+            }
+            let mut edit: Option<SgParamValue> = None;
+            let mut reset = false;
+            ui.horizontal(|ui| {
+                ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
+                // Описание параметра (hints Godot-стиля) — подсказкой на имени.
+                let name_resp = ui.label(&p.name);
+                if let Some(d) = &p.desc {
+                    name_resp.on_hover_text(d);
+                }
+                // SG22b: общий редактор значений (все типы + слайдер).
+                if crate::sg_blackboard::param_value_ui(
+                    ui,
+                    egui::Id::new("sg_param").with(&p.name),
+                    &mut value,
+                    Some(world),
+                    p.range,
+                    false,
+                    p.options.as_deref(),
+                    true,
+                ) {
+                    edit = Some(value.clone());
+                }
+                if overridden && ui.small_button("сброс").clicked() {
+                    reset = true;
+                }
+            });
+            // Трансформ UV текстурного параметра (Tiling/Offset Unity) —
+            // строками под полем; оверрайд пишется как и правка значения.
+            if let SgParamValue::Texture(t) = &mut value {
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    ui.vertical(|ui| {
+                        if crate::sg_blackboard::texture_transform_ui(
+                            ui,
+                            egui::Id::new("sg_param_tr").with(&p.name),
+                            t,
+                        ) {
+                            edit = Some(SgParamValue::Texture(t.clone()));
+                        }
+                    });
+                });
+            }
+            if let Some(v) = edit {
+                sm.sg_params.insert(p.name.clone(), v);
                 *dirty_surface = true;
             }
-            continue;
-        }
-        let mut edit: Option<SgParamValue> = None;
-        let mut reset = false;
-        ui.horizontal(|ui| {
-            ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
-            // Описание параметра (hints Godot-стиля) — подсказкой на имени.
-            let name_resp = ui.label(&p.name);
-            if let Some(d) = &p.desc {
-                name_resp.on_hover_text(d);
+            if reset {
+                sm.sg_params.remove(&p.name);
+                *dirty_surface = true;
             }
-            // SG22b: общий редактор значений (все типы + слайдер).
-            if crate::sg_blackboard::param_value_ui(
-                ui,
-                egui::Id::new("sg_param").with(&p.name),
-                &mut value,
-                Some(world),
-                p.range,
-                false,
-                p.options.as_deref(),
-                true,
-            ) {
-                edit = Some(value.clone());
-            }
-            if overridden && ui.small_button("сброс").clicked() {
-                reset = true;
-            }
-        });
-        // Трансформ UV текстурного параметра (Tiling/Offset Unity) —
-        // строками под полем; оверрайд пишется как и правка значения.
-        if let SgParamValue::Texture(t) = &mut value {
-            ui.horizontal(|ui| {
-                ui.add_space(20.0);
-                ui.vertical(|ui| {
-                    if crate::sg_blackboard::texture_transform_ui(
-                        ui,
-                        egui::Id::new("sg_param_tr").with(&p.name),
-                        t,
-                    ) {
-                        edit = Some(SgParamValue::Texture(t.clone()));
-                    }
-                });
-            });
-        }
-        if let Some(v) = edit {
-            sm.sg_params.insert(p.name.clone(), v);
-            *dirty_surface = true;
-        }
-        if reset {
-            sm.sg_params.remove(&p.name);
-            *dirty_surface = true;
-        }
-    }
+        },
+    );
 }
 
 /// Свойства шейдера при назначенном .gmat (Unity-модель общих материалов):
@@ -1585,37 +1704,45 @@ fn sg_params_asset_rows_ui(
     sm: &mut crate::world::SurfaceMat,
     dirty_surface: &mut bool,
     uid: u64,
+    owner: egui::Id,
     graph_params: &[graphon_render::shader_graph::SgParam],
 ) {
     use graphon_render::shader_graph::SgParamValue;
-    let Some((rel, mut working)) = working_asset_of(world, uid) else {
+    let (Some(rel), Some(source)) = (world.material_paths.get(&uid), world.materials.get(&uid))
+    else {
         // Ассет потерян — material_section показывает «Материал потерян».
         return;
     };
-    let mut dirty = false;
-    for p in graph_params {
-        let overridden = working.sg_params.contains_key(&p.name);
-        // Keyword форсит true на резолве — редактор значения бессилен;
-        // показываем задизейбленный флажок и тег (список Keywords — в окне
-        // материала, двойной клик по .gmat).
-        let keyworded = p.is_static
-            && working.keywords.contains(&p.name)
-            && matches!(p.default, SgParamValue::Bool(_));
-        let mut value = working
-            .sg_params
-            .get(&p.name)
-            .cloned()
-            .unwrap_or_else(|| p.default.clone());
-        if let Some(_n) = p.count {
-            // Массив (42f): элементы — скалярные значения «name[j]» в ассете.
-            if array_override_rows_ui(ui, p, &mut working.sg_params) {
-                dirty = true;
+    let mut working = std::borrow::Cow::Borrowed(source);
+    show_sg_rows(
+        ui,
+        owner,
+        session.details.shader_rows.revision,
+        graph_params,
+        |ui, p| {
+            let overridden = working.sg_params.contains_key(&p.name);
+            // Keyword форсит true на резолве — редактор значения бессилен;
+            // показываем задизейбленный флажок и тег (список Keywords — в окне
+            // материала, двойной клик по .gmat).
+            let keyworded = p.is_static
+                && working.keywords.contains(&p.name)
+                && matches!(p.default, SgParamValue::Bool(_));
+            let mut value = working
+                .sg_params
+                .get(&p.name)
+                .cloned()
+                .unwrap_or_else(|| p.default.clone());
+            if let Some(_n) = p.count {
+                // Массив (42f): элементы — скалярные значения «name[j]» в ассете.
+                let edits = array_edits_ui(ui, p, &working.sg_params);
+                if !edits.is_empty() {
+                    apply_array_edits(&mut working.to_mut().sg_params, edits);
+                }
+                return;
             }
-            continue;
-        }
-        let mut edit: Option<SgParamValue> = None;
-        let mut reset = false;
-        ui.horizontal(|ui| {
+            let mut edit: Option<SgParamValue> = None;
+            let mut reset = false;
+            ui.horizontal(|ui| {
             ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
             let name_resp = ui.label(&p.name);
             if let Some(d) = &p.desc {
@@ -1645,31 +1772,30 @@ fn sg_params_asset_rows_ui(
                 reset = true;
             }
         });
-        // Трансформ UV текстурного параметра (Tiling/Offset Unity) — тоже
-        // в sg_params ассета.
-        if let SgParamValue::Texture(t) = &mut value {
-            ui.horizontal(|ui| {
-                ui.add_space(20.0);
-                ui.vertical(|ui| {
-                    if crate::sg_blackboard::texture_transform_ui(
-                        ui,
-                        egui::Id::new("sg_param_asset_tr").with(&p.name),
-                        t,
-                    ) {
-                        edit = Some(SgParamValue::Texture(t.clone()));
-                    }
+            // Трансформ UV текстурного параметра (Tiling/Offset Unity) — тоже
+            // в sg_params ассета.
+            if let SgParamValue::Texture(t) = &mut value {
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    ui.vertical(|ui| {
+                        if crate::sg_blackboard::texture_transform_ui(
+                            ui,
+                            egui::Id::new("sg_param_asset_tr").with(&p.name),
+                            t,
+                        ) {
+                            edit = Some(SgParamValue::Texture(t.clone()));
+                        }
+                    });
                 });
-            });
-        }
-        if let Some(v) = edit {
-            working.sg_params.insert(p.name.clone(), v);
-            dirty = true;
-        }
-        if reset {
-            working.sg_params.remove(&p.name);
-            dirty = true;
-        }
-    }
+            }
+            if let Some(v) = edit {
+                working.to_mut().sg_params.insert(p.name.clone(), v);
+            }
+            if reset {
+                working.to_mut().sg_params.remove(&p.name);
+            }
+        },
+    );
     // Локальные оверрайды поверхности (per-renderer, MPB-модель): мержатся
     // поверх ассета в extract, поэтому видны и редактируются построчно.
     // «сброс» снимает ключ (значение снова из ассета), «в ассет» переносит
@@ -1694,24 +1820,36 @@ fn sg_params_asset_rows_ui(
                 *dirty_surface = true;
             }
         });
-        let overrides: Vec<(String, SgParamValue)> = sm
-            .sg_params
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        for (name, mut value) in overrides {
-            let param = graph_params.iter().find(|p| p.name == name);
-            let keyworded = param.is_some_and(|p| {
-                p.is_static
-                    && working.keywords.contains(&p.name)
-                    && matches!(p.default, SgParamValue::Bool(_))
-            });
-            let mut edit: Option<SgParamValue> = None;
-            let mut reset = false;
-            let mut to_asset = false;
-            ui.horizontal(|ui| {
+        // A BTreeMap is not rank-addressable. Borrow names/values for indexing;
+        // clone only a displayed editable value; apply mutations after traversal.
+        let mut actions = Vec::new();
+        show_override_rows(
+            ui,
+            "local sg overrides",
+            owner,
+            session.details.shader_rows.revision,
+            &sm.sg_params,
+            |v| {
+                if matches!(v, SgParamValue::Texture(_)) {
+                    3
+                } else {
+                    1
+                }
+            },
+            |ui, name, old_value| {
+                let mut value = old_value.clone();
+                let param = graph_params.iter().find(|p| &p.name == name);
+                let keyworded = param.is_some_and(|p| {
+                    p.is_static
+                        && working.keywords.contains(&p.name)
+                        && matches!(p.default, SgParamValue::Bool(_))
+                });
+                let mut edit: Option<SgParamValue> = None;
+                let mut reset = false;
+                let mut to_asset = false;
+                ui.horizontal(|ui| {
                 ui.monospace(egui::RichText::new("•").small());
-                let name_resp = ui.label(&name);
+                let name_resp = ui.label(name);
                 if let Some(d) = param.and_then(|p| p.desc.as_deref()) {
                     name_resp.on_hover_text(d);
                 }
@@ -1749,21 +1887,27 @@ fn sg_params_asset_rows_ui(
                     to_asset = true;
                 }
             });
-            // Трансформ UV текстурного оверрайда — строками под полем.
-            if let SgParamValue::Texture(t) = &mut value {
-                ui.horizontal(|ui| {
-                    ui.add_space(20.0);
-                    ui.vertical(|ui| {
-                        if crate::sg_blackboard::texture_transform_ui(
-                            ui,
-                            egui::Id::new("sg_param_local_tr").with(&name),
-                            t,
-                        ) {
-                            edit = Some(SgParamValue::Texture(t.clone()));
-                        }
+                // Трансформ UV текстурного оверрайда — строками под полем.
+                if let SgParamValue::Texture(t) = &mut value {
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        ui.vertical(|ui| {
+                            if crate::sg_blackboard::texture_transform_ui(
+                                ui,
+                                egui::Id::new("sg_param_local_tr").with(&name),
+                                t,
+                            ) {
+                                edit = Some(SgParamValue::Texture(t.clone()));
+                            }
+                        });
                     });
-                });
-            }
+                }
+                if edit.is_some() || reset || to_asset {
+                    actions.push((name.clone(), edit, reset, to_asset));
+                }
+            },
+        );
+        for (name, edit, reset, to_asset) in actions {
             if let Some(v) = edit {
                 sm.sg_params.insert(name.clone(), v);
                 *dirty_surface = true;
@@ -1774,15 +1918,15 @@ fn sg_params_asset_rows_ui(
             }
             if to_asset {
                 if let Some(v) = sm.sg_params.remove(&name) {
-                    working.sg_params.insert(name, v);
-                    dirty = true;
+                    working.to_mut().sg_params.insert(name, v);
                     *dirty_surface = true;
                 }
             }
         }
     }
-    if dirty {
-        save_material_asset(world, session, &rel, working);
+    if let std::borrow::Cow::Owned(changed) = working {
+        let rel = rel.clone();
+        save_material_asset(world, session, &rel, changed);
     }
 }
 
@@ -1793,7 +1937,7 @@ pub(crate) fn script_behaviors_section(
     world: &mut World,
     session: &mut EditorSession,
     idx: usize,
-    edits: &mut ObjectEdits,
+    edits: &mut ObjectInspectorDraft,
 ) {
     let section_top = ui.cursor().min;
     ui.horizontal(|ui| {
@@ -2062,7 +2206,7 @@ pub(crate) fn physics_rows_ui(
 /// Физика (этап 22): вид тела, коллайдер, размер, масса; добавление/снятие —
 /// те же undo-команды, что у прочих полей (push_entity_edit).
 /// Заголовок-секция рисует вызывающий.
-pub(crate) fn physics_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits) {
+pub(crate) fn physics_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectInspectorDraft) {
     let mut physics = edits.physics;
     if physics_rows_ui(ui, world, &mut physics, edits.scale) {
         edits.dirty_physics = true;
@@ -2305,3 +2449,7 @@ pub(crate) fn joints_section(ui: &mut egui::Ui, world: &mut World, idx: usize) {
         }
     });
 }
+
+#[cfg(test)]
+#[path = "virtual_material_tests.rs"]
+mod virtual_material_tests;

@@ -58,6 +58,8 @@ pub struct FrameSample {
     /// Длительность `EditorUi::build` этого кадра, мс.
     pub ui_ms: f32,
     layout: Option<ui_layout::LayoutStats>,
+    inspector_build_id: Option<u64>,
+    inspector: Option<crate::inspector_cpu::Timings>,
     /// Кодирование кадра рендер-потоком (`Renderer::render`), мс.
     pub encode_ms: f32,
     /// Acquire свопчейна, мс.
@@ -113,6 +115,8 @@ impl FrameSample {
             extract_ms: report.extract_ms,
             ui_ms,
             layout: None,
+            inspector_build_id: report.editor_build_id,
+            inspector: None,
             encode_ms: report.encode_ms,
             acquire_ms: report.acquire_ms,
             acquire_profile: report.acquire_profile,
@@ -275,7 +279,7 @@ impl ProfilerHistory {
     }
 
     /// Итерация от самого старого к новейшему (двунаправленная).
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &FrameSample> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &FrameSample> + Clone {
         let cap = self.samples.len().max(1);
         let (old, new) = if self.len < self.samples.len() {
             (0, self.len)
@@ -379,6 +383,8 @@ pub struct PanelState {
     /// панели «Конвейер» (render_graph_panel).
     pub last_report: Option<FrameReport>,
     pub(crate) layout_history: ui_layout::LayoutHistory,
+    pub(crate) inspector_sources: crate::inspector_cpu::Sources,
+    inspector_percentiles: Option<crate::inspector_cpu::Percentiles>,
 }
 
 impl Default for PanelState {
@@ -404,6 +410,8 @@ impl Default for PanelState {
             history: ProfilerHistory::new(HISTORY_WINDOWS[1]),
             last_report: None,
             layout_history: Default::default(),
+            inspector_sources: Default::default(),
+            inspector_percentiles: None,
         }
     }
 }
@@ -452,6 +460,7 @@ impl PanelState {
         let mut sample = FrameSample::from_report(report, frame_dt_ms, ui_ms);
         sample.simulation_dt_ms = simulation_dt_ms;
         sample.layout = layout;
+        sample.inspector = report.editor_build_id.and_then(|id| self.inspector_sources.get(id));
         self.history.push(sample);
         self.history.attach_report_readbacks(report);
     }
@@ -724,6 +733,8 @@ fn profiler_charts_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
         .on_hover_text("Sample phase timings of one substep on the slowest cloth object from the previous frame; requires in-pass timestamp support.");
     cloth_profile_ui(ui, panel);
     stage_bars_ui(ui, panel);
+    // Keep the frame timing summary and stage details above additional diagnostics.
+    inspector_cpu_ui(ui, panel);
 }
 
 fn cloth_profile_ui(ui: &mut egui::Ui, panel: &PanelState) {
@@ -1715,6 +1726,28 @@ const VULKAN_ACQUIRE_COLUMNS: [&str; 3] = [
     "acquire_win32_fence_wait_ms",
 ];
 
+fn inspector_cpu_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
+    egui::CollapsingHeader::new("Инспектор объекта · CPU")
+        .id_salt("object_inspector_cpu")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.small("CPU всех проходов egui. Итого включает секции; время секций не пересекается.");
+            let sample = panel.viewed_sample().and_then(|(s, _)| s.inspector);
+            if ui.button("Снимок p95/p99").on_hover_text(
+                "Текущее окно истории. В процентили входят только кадры, где секция измерялась."
+            ).clicked() {
+                panel.inspector_percentiles = panel.history.latest().map(|last| {
+                    let stream = last.profiler_stream_id;
+                    crate::inspector_cpu::Percentiles::calculate(
+                        (stream, last.frame_index),
+                        panel.history.iter().filter(move |s| s.profiler_stream_id == stream).filter_map(|s| s.inspector),
+                    )
+                });
+            }
+            crate::inspector_cpu::show(ui, sample, panel.inspector_percentiles.as_ref());
+        });
+}
+
 const PLANAR_COLUMNS: [&str; 12] = [
     "planar_scheduled", "planar_resident", "planar_reused_clean", "planar_dirty_deferred",
     "planar_invalid_no_published", "planar_capture_budget", "planar_capture_bytes",
@@ -1769,7 +1802,7 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
     {
         out.push_str(&format!(";encoder_range_{i}_finish_ms"));
     }
-    for &column in VULKAN_ACQUIRE_COLUMNS.iter().chain(ui_layout::COLUMNS).chain(&PLANAR_COLUMNS) {
+    for &column in VULKAN_ACQUIRE_COLUMNS.iter().chain(ui_layout::COLUMNS).chain(&PLANAR_COLUMNS).chain(crate::inspector_cpu::COLUMNS) {
         out.push(';');
         out.push_str(column);
     }
@@ -2057,6 +2090,7 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
         }
         ui_layout::csv(&mut out, s.layout);
         append_planar_csv(&mut out, s.planar);
+        crate::inspector_cpu::csv(&mut out, s.inspector_build_id, s.inspector);
         out.push('\n');
     }
     out
@@ -2157,6 +2191,29 @@ pub fn overlay_ui(ctx: &egui::Context, session: &EditorSession) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspector_ids_join_submitted_ui_not_report_delivery_time() {
+        let mut panel = PanelState::default();
+        crate::inspector_cpu::begin_frame(true);
+        {
+            let _guard = crate::inspector_cpu::panel();
+            crate::inspector_cpu::mark_object();
+        }
+        let active = crate::inspector_cpu::take_frame().unwrap();
+        let old_id = panel.inspector_sources.record(Some(active));
+        let hidden_id = panel.inspector_sources.record(None);
+        let mut report = report_with_stages(20, &[]);
+        report.editor_build_id = Some(old_id);
+        panel.push_frame(&report, 10.0, 0.1);
+        assert_eq!(panel.history.latest().unwrap().inspector, Some(active));
+        report.frame_index += 1;
+        report.editor_build_id = Some(hidden_id);
+        panel.push_frame(&report, 10.0, 0.1);
+        assert!(panel.history.latest().unwrap().inspector.is_none());
+        panel.push_frame(&report, 10.0, 0.1);
+        assert_eq!(panel.history.len(), 2);
+    }
 
     fn report_with_stages(frame: u64, stage_ms: &[f32]) -> FrameReport {
         let mut report = FrameReport::new(frame, 1.0, stage_ms.len());
@@ -2470,6 +2527,71 @@ mod tests {
     }
 
     #[test]
+    fn inspector_cpu_preserves_floating_summary_and_is_reachable() {
+        let mut session = crate::editor::test_session();
+        session.profiler_open = true;
+        session.profiler_docked = false;
+        feed_history(&mut session);
+        // Produce an actual nonempty inspector measurement in the viewed frame.
+        crate::inspector_cpu::begin_frame(true);
+        {
+            let _guard = crate::inspector_cpu::panel();
+            crate::inspector_cpu::mark_object();
+            let _timing = crate::inspector_cpu::scope(crate::inspector_cpu::Section::Transform);
+        }
+        let measured = crate::inspector_cpu::take_frame().unwrap();
+        let panel = &mut session.profiler_panel;
+        let mut report = report_with_stages(8, &[1.0, 1.1, 0.2]);
+        report.editor_build_id = Some(panel.inspector_sources.record(Some(measured)));
+        panel.push_frame(&report, 22.0, 1.5);
+        let ctx = egui::Context::default();
+        run_panel(&ctx, &mut session, true);
+        let texts = run_panel(&ctx, &mut session, true);
+        for needle in ["dt 22.00", "gpu_cull", "readback", "submit/present"] {
+            assert!(texts.iter().any(|t| t.contains(needle)), "missing {needle}: {texts:?}");
+        }
+
+        // Probe the same chart body in a narrow, tall host, then expand the actual
+        // new header using a pointer event. Both the old summary and the new
+        // timing rows must remain present, within their actual clip bounds.
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut panel = session.profiler_panel;
+        let mut run = |events| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO, egui::vec2(320.0, 1400.0)
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |root| {
+                egui::CentralPanel::default().show(root, |ui| panel_body(ui, &mut panel));
+            });
+            out.textures_delta.clear();
+            out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(txt) => {
+                    let rect = txt.visual_bounding_rect();
+                    s.clip_rect.contains_rect(rect).then(|| (txt.galley.job.text.clone(), rect))
+                }
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let rows = run(Vec::new());
+        let center = rows.iter().find(|(t, _)| t.contains("Инспектор объекта · CPU"))
+            .expect("inspector group reachable below stage details").1.center();
+        run(vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::default() },
+            egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::default() },
+        ]);
+        let rows = run(Vec::new());
+        for needle in ["dt 22.00", "Инспектор целиком", "Transform", "Снимок p95/p99"] {
+            assert!(rows.iter().any(|(t, _)| t.contains(needle)), "missing or clipped {needle}: {rows:?}");
+        }
+    }
+
+    #[test]
     fn present_pacing_does_not_bridge_invalid_frames_or_streams() {
         let mut history = ProfilerHistory::new(16);
         assert!(present_pacing_stats(&history, 16).is_none());
@@ -2764,7 +2886,7 @@ mod tests {
                     .encoder_range_finish_ms
                     .len()
                 + VULKAN_ACQUIRE_COLUMNS.len()
-                + ui_layout::COLUMNS.len() + PLANAR_COLUMNS.len(),
+                + ui_layout::COLUMNS.len() + PLANAR_COLUMNS.len() + crate::inspector_cpu::COLUMNS.len(),
             "колонки CPU и GPU на каждую стадию"
         );
         for (i, pass) in topo.passes.iter().enumerate() {
@@ -2797,7 +2919,8 @@ mod tests {
             &header[encode_start..encode_start + ENCODER_DETAIL_COLUMNS.len()],
             &ENCODER_DETAIL_COLUMNS
         );
-        let planar_start = header.len() - PLANAR_COLUMNS.len();
+        let inspector_start = header.len() - crate::inspector_cpu::COLUMNS.len();
+        let planar_start = inspector_start - PLANAR_COLUMNS.len();
         let layout_start = planar_start - ui_layout::COLUMNS.len();
         let acquire_start = layout_start - VULKAN_ACQUIRE_COLUMNS.len();
         assert_eq!(header[acquire_start - 1], "encoder_range_7_finish_ms");
@@ -2806,7 +2929,8 @@ mod tests {
             &VULKAN_ACQUIRE_COLUMNS
         );
         assert_eq!(&header[layout_start..planar_start], ui_layout::COLUMNS);
-        assert_eq!(&header[planar_start..], &PLANAR_COLUMNS);
+        assert_eq!(&header[planar_start..inspector_start], &PLANAR_COLUMNS);
+        assert_eq!(&header[inspector_start..], crate::inspector_cpu::COLUMNS);
         assert!(first[layout_start..].iter().all(|cell| cell.is_empty()));
         let field = |name| first[header.iter().position(|&n| n == name).unwrap()];
         assert_eq!(field("encode_ranges"), "2");

@@ -1,5 +1,5 @@
 //! Патчи префабов: diff_* (шаблон → «отличия»), upsert_set_patches,
-//! drop_patches_for.
+//! drop_set_patches_for.
 //!
 //! (этап R5: механический вынос из scene.rs без изменения логики)
 
@@ -62,6 +62,9 @@ impl GameplayOverrides {
 /// Diff объекта с шаблонным: список отличий (prop, текущее значение).
 pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Value)> {
     let mut d = Vec::new();
+    if t.tags != c.tags {
+        d.push(("tags".into(), Value::Sequence(c.tags.iter().map(|tag| v_string(tag)).collect())));
+    }
     if t.name != c.name {
         d.push(("name".to_string(), v_string(&c.name)));
     }
@@ -211,6 +214,9 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Valu
 /// Diff пустышки с шаблонной (этап 20).
 pub(crate) fn diff_group(t: &SceneGroup, c: &SceneGroup) -> Vec<(String, Value)> {
     let mut d = Vec::new();
+    if t.tags != c.tags {
+        d.push(("tags".into(), Value::Sequence(c.tags.iter().map(|tag| v_string(tag)).collect())));
+    }
     if t.name != c.name {
         d.push(("name".to_string(), v_string(&c.name)));
     }
@@ -247,6 +253,9 @@ pub(crate) fn diff_group(t: &SceneGroup, c: &SceneGroup) -> Vec<(String, Value)>
 /// Diff света с шаблонным.
 pub(crate) fn diff_light(t: &SceneLight, c: &SceneLight) -> Vec<(String, Value)> {
     let mut d = Vec::new();
+    if t.tags != c.tags {
+        d.push(("tags".into(), Value::Sequence(c.tags.iter().map(|tag| v_string(tag)).collect())));
+    }
     if t.name != c.name {
         d.push(("name".to_string(), v_string(&c.name)));
     }
@@ -279,6 +288,9 @@ pub(crate) fn diff_light(t: &SceneLight, c: &SceneLight) -> Vec<(String, Value)>
 /// Diff декали с шаблонной.
 pub(crate) fn diff_decal(t: &SceneDecal, c: &SceneDecal) -> Vec<(String, Value)> {
     let mut d = Vec::new();
+    if t.tags != c.tags {
+        d.push(("tags".into(), Value::Sequence(c.tags.iter().map(|tag| v_string(tag)).collect())));
+    }
     if t.center != c.center {
         d.push(("transform.pos".to_string(), v_f3(c.center)));
     }
@@ -300,6 +312,9 @@ pub(crate) fn diff_decal(t: &SceneDecal, c: &SceneDecal) -> Vec<(String, Value)>
 /// Diff эмиттера с шаблонным.
 pub(crate) fn diff_audio(t: &SceneAudioEmitter, c: &SceneAudioEmitter) -> Vec<(String, Value)> {
     let mut d = Vec::new();
+    if t.tags != c.tags {
+        d.push(("tags".into(), Value::Sequence(c.tags.iter().map(|tag| v_string(tag)).collect())));
+    }
     if t.name != c.name {
         d.push(("name".to_string(), v_string(&c.name)));
     }
@@ -347,6 +362,9 @@ pub(crate) fn diff_audio(t: &SceneAudioEmitter, c: &SceneAudioEmitter) -> Vec<(S
 /// окупается; сетевой формат читается тем же serde).
 pub(crate) fn diff_particles(t: &SceneParticles, c: &SceneParticles) -> Vec<(String, Value)> {
     let mut d = Vec::new();
+    if t.tags != c.tags {
+        d.push(("tags".into(), Value::Sequence(c.tags.iter().map(|tag| v_string(tag)).collect())));
+    }
     if t.name != c.name {
         d.push(("name".to_string(), v_string(&c.name)));
     }
@@ -411,12 +429,9 @@ pub(crate) fn upsert_set_patches(
     }
 }
 
-/// Снять все патчи, адресующие ноду (revert одной сущности).
-pub(crate) fn drop_patches_for(patches: &mut Vec<GesPatch>, template_id: u64) {
-    patches.retain(|p| match p {
-        GesPatch::Set { node, .. } | GesPatch::Remove { node } => *node != template_id,
-        GesPatch::Add { node, .. } => *node != template_id,
-    });
+/// Revert an existing node's values without removing a child added under it.
+pub(crate) fn drop_set_patches_for(patches: &mut Vec<GesPatch>, template_id: u64) {
+    patches.retain(|p| !matches!(p, GesPatch::Set { node, .. } if *node == template_id));
 }
 
 // ─── Конверсии в мир и обратно ───────────────────────────────────────────

@@ -1,12 +1,11 @@
 //! Инспектор объекта: ObjectEdits, inspect_object*, трансформы/LOD/кастом-параметры/поверхности/текстурные слоты (этап R10: механический вынос без изменения логики).
 use super::*;
 
-/// Правки объекта за кадр: секции инспектора пишут в поля, [`Self::apply`]
-/// применяет всё одним &mut-заёмом мира (иначе borrow-конфликт с touch())
-/// и уходит в историю undo (этап 5, со слиянием цепочек ползунков).
-pub(crate) struct ObjectEdits {
-    /// Снимок «до» — данные для полей и заготовка undo-команды.
-    pub(crate) before: WorldObject,
+/// Reusable controls for immediate-mode widgets, not an undo snapshot. A section
+/// synchronizes its variable-size inputs only when opened. No WorldObject is stored here.
+#[derive(Default)]
+pub(crate) struct ObjectInspectorDraft {
+    source: Option<(u64, u64)>, // scene serial + stable object ID, not its index
     pub(crate) name_edit: String,
     pub(crate) dirty_name: bool,
     /// Трансформ в авторских единицах: позиция, поворот в градусах
@@ -21,6 +20,9 @@ pub(crate) struct ObjectEdits {
     /// поверхностей (не бывает, защита).
     pub(crate) surface: Option<(u32, crate::world::SurfaceMat)>,
     pub(crate) dirty_surface: bool,
+    // At most the selected .gmat, synchronized against the current registry (including hot reload).
+    pub(crate) material_working_key: Option<(u64, u64)>, // (material UID, registry revision)
+    pub(crate) material_working: Option<(String, crate::graphon_material::GraphonMaterial)>,
     /// Кастомные параметры выделенной поверхности (42c): индекс + рабочая
     /// копия оверрайдов значений (пустая карта = сброс на дефолты).
     pub(crate) surface_params: Option<(u32, BTreeMap<String, f32>)>,
@@ -73,77 +75,109 @@ pub(crate) struct ObjectEdits {
     pub(crate) dirty_gameplay: bool,
 }
 
-impl ObjectEdits {
-    /// Снимок объекта в набор правок кадра (секции пишут в поля).
-    pub(crate) fn snapshot(obj: &WorldObject, surface: Option<u32>) -> Self {
+#[cfg(test)]
+std::thread_local!(static UNDO_SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+fn capture_object(object: &WorldObject) -> WorldObject {
+    #[cfg(test)]
+    UNDO_SNAPSHOTS.with(|n| n.set(n.get() + 1));
+    object.clone()
+}
+
+/// A real edit transaction exists only after a widget changes an authored field.
+struct ObjectEdits {
+    before: WorldObject,
+    draft: ObjectInspectorDraft,
+}
+
+fn sync_value<T: PartialEq + Clone>(dst: &mut T, src: &T) {
+    if dst != src {
+        dst.clone_from(src);
+    }
+}
+
+impl ObjectInspectorDraft {
+    fn begin(&mut self, serial: u64, obj: &WorldObject) {
+        let source = Some((serial, obj.id));
+        if self.source != source {
+            *self = Self { source, ..Self::default() };
+        }
+        // Physics uses just this Copy field. Other tabs prepare only their own inputs.
+        self.physics = obj.physics;
+    }
+
+    fn sync_node(&mut self, obj: &WorldObject) {
         let (pos, rot, scale) = decompose_trs(obj.instance.transform);
-        Self {
-            before: obj.clone(),
-            name_edit: obj.name.clone(),
-            dirty_name: false,
-            pos,
-            rot_deg: vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees()),
-            scale,
-            dirty_transform: false,
-            // Поверхность без оверрайда — рабочая копия из материала объекта:
-            // рендер секции совпадает байт-в-байт, правка материализует
-            // оверрайд (surface_mats[si]) одним apply.
-            surface: surface.map(|i| {
-                let sm = obj
-                    .instance
-                    .surface_mats
-                    .get(&i)
-                    .cloned()
-                    .unwrap_or_else(|| crate::world::SurfaceMat {
-                        material: obj.instance.material,
-                        sg_params: obj.instance.sg_params.clone(),
-                        material_asset: obj.instance.material_asset,
-                        material_params: obj.instance.material_params.clone(),
-                        transparent: obj.instance.transparent,
-                    });
-                (i, sm)
-            }),
-            dirty_surface: false,
-            surface_params: surface
-                .and_then(|i| obj.instance.surface_params.get(&i).cloned().map(|m| (i, m))),
-            dirty_surface_params: false,
-            physics: obj.physics,
-            dirty_physics: false,
-            nav_source: obj.nav_source,
-            dirty_nav_source: false,
-            script_params: obj.script_params.clone(),
-            dirty_script_params: false,
-            tags: obj.tags.clone(),
-            dirty_tags: false,
-            lod_override: obj.instance.lod_override,
-            dirty_lod: false,
-            refl_probes: obj.instance.reflection_probes,
-            refl_probe_anchor: obj.instance.reflection_probe_anchor,
-            dirty_refl_probes: false,
-            layer: obj.layer,
-            dirty_layer: false,
-            ragdoll: obj.ragdoll,
-            dirty_ragdoll: false,
-            canvas: obj.canvas.clone(),
-            dirty_canvas: false,
-            sound_default: obj.sound_surfaces.default.clone(),
-            sound_by_name: obj.sound_surfaces.by_name.clone(),
-            sound_by_index: obj.sound_surfaces.by_index.clone(),
-            sound_vertex_paint: obj.sound_surfaces.vertex_paint,
-            dirty_sound_surfaces: false,
-            footsteps: obj.footsteps.clone(),
-            dirty_footsteps: false,
-            interactable: obj.interactable.clone(),
-            dirty_interactable: false,
-            gameplay: obj.gameplay.clone(),
-            dirty_gameplay: false,
+        self.pos = pos;
+        self.rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
+        self.scale = scale;
+        sync_value(&mut self.name_edit, &obj.name);
+        self.nav_source = obj.nav_source;
+        self.lod_override = obj.instance.lod_override;
+        self.refl_probes = obj.instance.reflection_probes;
+        self.refl_probe_anchor = obj.instance.reflection_probe_anchor;
+        self.layer = obj.layer;
+        self.ragdoll = obj.ragdoll;
+    }
+
+    fn sync_surface(&mut self, obj: &WorldObject, surface: Option<u32>) {
+        let Some(si) = surface else {
+            self.surface = None;
+            self.surface_params = None;
+            return;
+        };
+        let mesh = &obj.instance;
+        let (material, params, asset, material_params, transparent) = match mesh.surface_mats.get(&si) {
+            Some(m) => (m.material, &m.sg_params, m.material_asset, &m.material_params, m.transparent),
+            None => (mesh.material, &mesh.sg_params, mesh.material_asset, &mesh.material_params, mesh.transparent),
+        };
+        let (index, draft) = self.surface.get_or_insert_with(|| (si, crate::world::SurfaceMat {
+            material, sg_params: Default::default(), material_asset: asset,
+            material_params: Default::default(), transparent,
+        }));
+        *index = si;
+        draft.material = material;
+        draft.material_asset = asset;
+        draft.transparent = transparent;
+        sync_value(&mut draft.sg_params, params);
+        sync_value(&mut draft.material_params, material_params);
+        if let Some(params) = mesh.surface_params.get(&si) {
+            let (index, draft) = self.surface_params.get_or_insert_with(|| (si, BTreeMap::new()));
+            *index = si;
+            sync_value(draft, params);
+        } else {
+            self.surface_params = None;
         }
     }
 
-    /// Применение: один &mut-заём, transform пересобирается целиком;
-    /// итог уходит в историю (непрерывные ползунки сливаются в один шаг).
-    pub(crate) fn apply(self, world: &mut World, idx: usize, session: &mut EditorSession) {
-        if !(self.dirty_name
+    fn sync_sound(&mut self, obj: &WorldObject) {
+        sync_value(&mut self.sound_default, &obj.sound_surfaces.default);
+        sync_value(&mut self.sound_by_name, &obj.sound_surfaces.by_name);
+        sync_value(&mut self.sound_by_index, &obj.sound_surfaces.by_index);
+        self.sound_vertex_paint = obj.sound_surfaces.vertex_paint;
+        sync_value(&mut self.footsteps, &obj.footsteps);
+    }
+
+    pub(crate) fn sync_script(&mut self, obj: &WorldObject) {
+        if !self.dirty_script_params {
+            sync_value(&mut self.script_params, &obj.script_params);
+        }
+    }
+
+    pub(crate) fn sync_gameplay(&mut self, obj: &WorldObject) {
+        sync_value(&mut self.gameplay, &obj.gameplay);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn testing_draft(serial: u64, obj: &WorldObject) -> Self {
+        let mut draft = Self::default();
+        draft.begin(serial, obj);
+        draft.sync_node(obj);
+        draft
+    }
+
+    fn has_edits(&self) -> bool {
+        self.dirty_name
             || self.dirty_transform
             || self.dirty_physics
             || self.dirty_nav_source
@@ -152,102 +186,143 @@ impl ObjectEdits {
             || self.dirty_surface
             || self.dirty_surface_params
             || self.dirty_lod
+            || self.dirty_refl_probes
             || self.dirty_layer
             || self.dirty_ragdoll
             || self.dirty_canvas
             || self.dirty_sound_surfaces
             || self.dirty_footsteps
             || self.dirty_interactable
-            || self.dirty_gameplay)
-        {
-            return;
+            || self.dirty_gameplay
+    }
+
+    /// May be called every frame: idle drawing neither allocates a transaction nor
+    /// snapshots the entity. Validate identity in case a direct action replaced it.
+    pub(crate) fn apply(mut self, world: &mut World, idx: usize, session: &mut EditorSession) {
+        if !self.has_edits() { return; }
+        let Some(obj) = world.instances.get(idx) else { return };
+        if self.source != Some((world.scene_serial, obj.id)) { return; }
+        // Empty names are rejected and controls can signal a change to the same value.
+        // Such input is not an edit: no undo, dirty scene, expensive capture or rebuild.
+        self.dirty_name &= !self.name_edit.trim().is_empty() && self.name_edit != obj.name;
+        if self.dirty_transform {
+            let (pos, rot, scale) = decompose_trs(obj.instance.transform);
+            let rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
+            self.dirty_transform = (self.pos, self.rot_deg, self.scale) != (pos, rot_deg, scale);
         }
+        if self.dirty_physics { self.dirty_physics = self.physics != obj.physics; }
+        if self.dirty_refl_probes {
+            self.dirty_refl_probes = (self.refl_probes, self.refl_probe_anchor)
+                != (obj.instance.reflection_probes, obj.instance.reflection_probe_anchor);
+        }
+        if !self.has_edits() { return; }
+        let transaction = {
+            let _timing = crate::inspector_cpu::scope(crate::inspector_cpu::Section::Draft);
+            ObjectEdits { before: capture_object(obj), draft: self }
+        };
+        transaction.commit(world, idx, session);
+    }
+
+    fn finish(self: Box<Self>, world: &mut World, idx: usize, session: &mut EditorSession) {
+        if self.has_edits() {
+            (*self).apply(world, idx, session);
+            // Returning a dirty buffer to the cache would replay an input next frame.
+        } else {
+            session.details.object_draft = Some(self);
+        }
+    }
+}
+
+impl ObjectEdits {
+    fn commit(self, world: &mut World, idx: usize, session: &mut EditorSession) {
+        let _timing = crate::inspector_cpu::scope(crate::inspector_cpu::Section::Apply);
+        let draft = self.draft;
         // Переименование больше ничего не ребиндит: дети ссылаются на
         // родителя по стабильному id (этап 14a).
-        if self.dirty_name && !self.name_edit.trim().is_empty() {
-            world.instances[idx].name = self.name_edit.clone();
+        if draft.dirty_name && !draft.name_edit.trim().is_empty() {
+            world.instances[idx].name = draft.name_edit;
         }
-        if self.dirty_script_params && world.instances[idx].script_params != self.script_params {
-            world.instances[idx].script_params = self.script_params.clone();
+        if draft.dirty_script_params && world.instances[idx].script_params != draft.script_params {
+            world.instances[idx].script_params = draft.script_params;
         }
-        if self.dirty_tags && world.instances[idx].tags != self.tags {
-            world.instances[idx].tags = self.tags.clone();
+        if draft.dirty_tags && world.instances[idx].tags != draft.tags {
+            world.instances[idx].tags = draft.tags;
             // Теговый слой изменён вручную — кэш find_by_tag протух.
             world.tag_version += 1;
         }
-        if self.dirty_layer && world.instances[idx].layer != self.layer {
-            world.instances[idx].layer = self.layer;
+        if draft.dirty_layer && world.instances[idx].layer != draft.layer {
+            world.instances[idx].layer = draft.layer;
         }
-        if self.dirty_nav_source && world.instances[idx].nav_source != self.nav_source {
-            world.instances[idx].nav_source = self.nav_source;
+        if draft.dirty_nav_source && world.instances[idx].nav_source != draft.nav_source {
+            world.instances[idx].nav_source = draft.nav_source;
         }
-        if self.dirty_ragdoll && world.instances[idx].ragdoll != self.ragdoll {
-            world.instances[idx].ragdoll = self.ragdoll;
+        if draft.dirty_ragdoll && world.instances[idx].ragdoll != draft.ragdoll {
+            world.instances[idx].ragdoll = draft.ragdoll;
         }
         {
             let obj = &mut world.instances[idx];
-            if self.dirty_surface {
-                if let Some((si, sm)) = &self.surface {
-                    obj.instance.surface_mats.insert(*si, sm.clone());
+            if draft.dirty_surface {
+                if let Some((si, sm)) = draft.surface {
+                    obj.instance.surface_mats.insert(si, sm);
                 }
             }
-            if self.dirty_surface_params {
-                if let Some((si, map)) = &self.surface_params {
+            if draft.dirty_surface_params {
+                if let Some((si, map)) = draft.surface_params {
                     // Пустая карта — сброс оверрайдов значений (дефолты).
                     if map.is_empty() {
-                        obj.instance.surface_params.remove(si);
+                        obj.instance.surface_params.remove(&si);
                     } else {
-                        obj.instance.surface_params.insert(*si, map.clone());
+                        obj.instance.surface_params.insert(si, map);
                     }
                 }
             }
-            if self.dirty_lod {
-                obj.instance.lod_override = self.lod_override;
+            if draft.dirty_lod {
+                obj.instance.lod_override = draft.lod_override;
             }
-            if self.dirty_refl_probes {
-                obj.instance.reflection_probes = self.refl_probes;
-                obj.instance.reflection_probe_anchor = self.refl_probe_anchor;
+            if draft.dirty_refl_probes {
+                obj.instance.reflection_probes = draft.refl_probes;
+                obj.instance.reflection_probe_anchor = draft.refl_probe_anchor;
             }
-            if self.dirty_physics {
-                obj.physics = self.physics;
+            if draft.dirty_physics {
+                obj.physics = draft.physics;
             }
-            if self.dirty_canvas {
-                obj.canvas = self.canvas.clone();
+            if draft.dirty_canvas {
+                obj.canvas = draft.canvas;
             }
-            if self.dirty_sound_surfaces {
-                obj.sound_surfaces.default = self.sound_default.clone();
-                obj.sound_surfaces.by_name = self.sound_by_name.clone();
-                obj.sound_surfaces.by_index = self.sound_by_index.clone();
-                obj.sound_surfaces.vertex_paint = self.sound_vertex_paint;
+            if draft.dirty_sound_surfaces {
+                obj.sound_surfaces.default = draft.sound_default;
+                obj.sound_surfaces.by_name = draft.sound_by_name;
+                obj.sound_surfaces.by_index = draft.sound_by_index;
+                obj.sound_surfaces.vertex_paint = draft.sound_vertex_paint;
             }
-            if self.dirty_footsteps {
-                obj.footsteps = self.footsteps.clone();
+            if draft.dirty_footsteps {
+                obj.footsteps = draft.footsteps;
             }
-            if self.dirty_interactable {
-                obj.interactable = self.interactable.clone();
+            if draft.dirty_interactable {
+                obj.interactable = draft.interactable;
             }
-            if self.dirty_gameplay {
-                obj.gameplay = self.gameplay.clone();
+            if draft.dirty_gameplay {
+                obj.gameplay = draft.gameplay;
             }
         }
-        if self.dirty_canvas {
+        if draft.dirty_canvas {
             // Состав канвасов сцены изменился — единый рантайм UI
             // пересобирается целиком (world/ui.rs rebuild_ui: глобальный
             // + канвасы сущностей).
             world.rebuild_ui();
         }
-        if self.dirty_transform {
+        if draft.dirty_transform {
             // Через мировой трансформ: у объекта с родителем он конвертируется
             // в локальную систему, дети перекопозируются.
             let rot_rad = vec3(
-                self.rot_deg.x.to_radians(),
-                self.rot_deg.y.to_radians(),
-                self.rot_deg.z.to_radians(),
+                draft.rot_deg.x.to_radians(),
+                draft.rot_deg.y.to_radians(),
+                draft.rot_deg.z.to_radians(),
             );
-            let transform = trs(self.pos, rot_rad, self.scale);
+            let transform = trs(draft.pos, rot_rad, draft.scale);
             world.set_world_transform(idx, transform);
         }
-        let after = world.instances[idx].clone();
+        let after = capture_object(&world.instances[idx]);
         session.push_entity_edit(
             world,
             EntitySlot::Object(idx),
@@ -478,19 +553,29 @@ pub(crate) fn canvas_section_ui(
     });
 }
 
-/// Инспектор объекта: правки собираются на локальных копиях секциями,
-/// применяются одним &mut-заёмом мира ([`ObjectEdits::apply`]).
+/// Legacy all-sections view used by direct inspector callers.
+#[allow(dead_code)]
 pub(crate) fn inspect_object(
     ui: &mut egui::Ui,
     world: &mut World,
     idx: usize,
     session: &mut EditorSession,
 ) {
-    let Some(obj) = world.instances.get(idx) else {
-        return;
-    };
-    // Выделенная поверхность (41d): выбор не пуст — вне диапазона меша или
-    // None нормализуются в первую поверхность («Материал» правит только её).
+    inspect_object_category(ui, world, idx, session, crate::details::InspectorCategory::All);
+}
+
+pub(crate) fn inspect_object_category(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    idx: usize,
+    session: &mut EditorSession,
+    category: crate::details::InspectorCategory,
+) {
+    use crate::details::InspectorCategory as Cat;
+    let Some(obj) = world.instances.get(idx) else { return };
+    let skinned = world.meshes.skin_of(obj.instance.mesh).is_some();
+    // Viewport DnD also uses the selected surface, even while the Material
+    // category is hidden. Retain the cheap index normalization for every filter.
     let surface_count = world.meshes.asset(obj.instance.mesh).surface_count();
     if session
         .selected_surface
@@ -498,46 +583,71 @@ pub(crate) fn inspect_object(
     {
         session.selected_surface = Some(0);
     }
-    let mut edits = ObjectEdits::snapshot(obj, session.selected_surface);
-    // Предупреждение об объекте с поведением: в Play transform ему пишет
-    // скрипт (как прыгуну демо-сцены через behaviors/hopper.geb).
-    let animated = world.playing && !obj.behavior_graph.is_empty();
-    // Mesh id для гейтов ниже (заём obj отпускается — дальше &mut world).
-    let obj_mesh = obj.instance.mesh;
-    let obj_id = obj.id;
-
     if !prefab_section(ui, world, session, idx) {
         return;
     }
     // Общая секция ноды (как у Unigine): имя + видимость, тип, id.
-    common_object_section(ui, world, session, idx, &mut edits);
+    let mut edits = {
+        let _timing = crate::inspector_cpu::scope(crate::inspector_cpu::Section::Selection);
+        let mut edits = session.details.object_draft.take().unwrap_or_default();
+        edits.begin(world.scene_serial, &world.instances[idx]);
+        edits.sync_node(&world.instances[idx]);
+        edits
+    };
+    object_identity_ui(ui, world, session, idx, &mut edits);
 
-    // Ragdoll (В2-15): только у скин-нод (кукла строится из скелета
-    // скина меша). Чекбокс — полноценная undo-правка (ObjectEdits).
-    // Место — сразу под общей секцией: флаг корневой, в окне виден без
-    // прокрутки (на опорной позиции для стража видимости).
-    if world.meshes.skin_of(obj_mesh).is_some() {
-        ui.horizontal(|ui| {
-            if ui.checkbox(&mut edits.ragdoll, "Ragdoll в Play").changed() {
-                edits.dirty_ragdoll = true;
+    // A single dispatch path: “All” presents the very same controls and IDs.
+    for group in Cat::groups().filter(|group| category == Cat::All || *group == category) {
+        if group == Cat::Animation && !skinned {
+            if category != Cat::All {
+                ui.weak("Анимация доступна для меша со скелетом.");
             }
-            ui.small("физическая кукла из костей скелета");
-        });
-        // NLA-композиция (этап 53/57): назначение держит аниматор мира
-        // (play_nla/stop_nla) — author_object пишет .ges из плейбека, так
-        // что правка здесь сразу живая и переживает Ctrl+S. В ObjectEdits
-        // не заводим: undo-снимки объектов плейбек не несут (как пульс
-        // огней — рантайм-состояние), назначение/снятие не undoable.
-        section_ui(ui, "obj_anim_nla", "Анимация", |ui| {
-            anim_nla_row(ui, world, idx);
-            anim_machine_row(ui, world, idx);
-            anim_skeleton_row(ui, world, idx);
+            continue;
+        }
+        if category == Cat::All {
+            ui.separator();
+            ui.strong(group.label());
+        }
+        ui.push_id(group.key(), |ui| match group {
+            Cat::General => general_object_ui(ui, world, idx, session, &mut edits),
+            Cat::Geometry => geometry_object_ui(ui, world, idx, session, &mut edits),
+            Cat::Material => material_object_ui(ui, world, idx, session, &mut edits),
+            Cat::Animation => animation_object_ui(ui, world, idx, &mut edits),
+            Cat::Behavior => behavior_object_ui(ui, world, idx, session, &mut edits),
+            Cat::Audio => footsteps_section_ui(ui, world, idx, &mut edits),
+            Cat::All => unreachable!("only concrete categories have inspector sections"),
         });
     }
+    edits.finish(world, idx, session);
+}
+
+fn general_object_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    idx: usize,
+    session: &mut EditorSession,
+    edits: &mut ObjectInspectorDraft,
+) {
+    // Слой (ПР2): индекс в слоях проекта — в Play переводится в
+    // collision_layer тела. Имена — из project.gproj, пустое — «Слой N».
+    ui.horizontal(|ui| {
+        ui.label("Слой");
+        let before = edits.layer;
+        egui::ComboBox::from_id_salt("obj_layer")
+            .selected_text(world.project.layer_label(edits.layer as usize))
+            .show_ui(ui, |ui| {
+                for i in 0..crate::project::LAYER_COUNT {
+                    ui.selectable_value(&mut edits.layer, i as u8, world.project.layer_label(i));
+                }
+            });
+        if edits.layer != before {
+            edits.dirty_layer = true;
+        }
+    });
     let mut paste = false;
     section_ui(ui, "obj_transform", "Трансформ", |ui| {
         paste |= transform_clip_menu_ui(ui, session, edits.pos, edits.rot_deg, Some(edits.scale));
-        transform_rows(ui, &mut edits);
+        transform_rows(ui, edits);
     });
     if paste {
         if let Some(cb) = session.transform_clipboard {
@@ -545,26 +655,183 @@ pub(crate) fn inspect_object(
             edits.dirty_transform = true;
         }
     }
+    section_ui(ui, "obj_tags", "Теги", |ui| {
+        sync_value(&mut edits.tags, &world.instances[idx].tags);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("теги");
+            let mut remove_i: Option<usize> = None;
+            for (i, t) in edits.tags.iter().enumerate() {
+                let known = world.project.tags.iter().any(|r| r == t);
+                let label = if known {
+                    format!("{t} ✕")
+                } else {
+                    format!("{t}? ✕")
+                };
+                let text = if known {
+                    egui::RichText::new(label)
+                } else {
+                    egui::RichText::new(label).color(egui::Color32::GOLD)
+                };
+                let resp = ui
+                    .add(egui::Button::new(text).small())
+                    .on_hover_text(if known {
+                        "Снять тег"
+                    } else {
+                        "Тега нет в словаре проекта — сцена предупредит при загрузке"
+                    });
+                if resp.clicked() {
+                    remove_i = Some(i);
+                }
+            }
+            if let Some(i) = remove_i {
+                edits.tags.remove(i);
+                edits.dirty_tags = true;
+            }
+        });
+        // Добавление — отдельной строкой: в хвосте обёрнутого ряда чипов
+        // комбобоксу не хватает ширины и его подпись срезается клипом.
+        ui.horizontal(|ui| {
+            ui.label("добавить");
+            let mut add = String::new();
+            egui::ComboBox::from_id_salt("obj_tag_add")
+                .selected_text("из словаря…")
+                .show_ui(ui, |ui| {
+                    for t in &world.project.tags {
+                        if !edits.tags.contains(t) {
+                            ui.selectable_value(&mut add, t.clone(), t.as_str());
+                        }
+                    }
+                });
+            if !add.is_empty() {
+                edits.tags.push(add);
+                edits.dirty_tags = true;
+            }
+        });
+    });
+    if world.playing && !world.instances[idx].behavior_graph.is_empty() {
+        ui.separator();
+        ui.small("⚠ объект анимируется — transform перезаписывается каждый кадр");
+    }
+}
+
+fn geometry_object_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    idx: usize,
+    session: &mut EditorSession,
+    edits: &mut ObjectInspectorDraft,
+) {
+    let mesh = world.meshes.name_of(world.instances[idx].instance.mesh);
+    if let Some(path) = mesh.strip_prefix("file:") {
+        ui.horizontal(|ui| {
+            ui.label("Меш");
+            crate::content_browser::reveal_button(ui, mesh);
+            ui.add(egui::Label::new(path).truncate())
+                .on_hover_text(path);
+        });
+    }
+    // Тени (38a): та же undo-механика, что у «Видимость».
+    ui.horizontal_wrapped(|ui| {
+        let mut shadows = world.instances[idx].instance.cast_shadows;
+        if ui.checkbox(&mut shadows, "Отбрасывает тени").changed() {
+            let slot = EntitySlot::Object(idx);
+            let before_v = world.get_entity(slot);
+            world.instances[idx].instance.cast_shadows = shadows;
+            world.touch();
+            if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+                session.push_entity_edit(world, slot, b, a);
+            }
+        }
+        if ui
+            .checkbox(&mut edits.nav_source, "Навмеш (_walk)")
+            .on_hover_text("Только геометрия для запекания: без рендера, GI и физики")
+            .changed()
+        {
+            edits.dirty_nav_source = true;
+        }
+    });
     // LOD (49c): принудительный уровень детализации (Авто/0..3).
     section_ui(ui, "obj_lod", "LOD", |ui| {
-        lod_rows_ui(ui, world, idx, &mut edits);
+        lod_rows_ui(ui, world, idx, edits);
     });
+    deformable_section_ui(ui, world, session, world.instances[idx].id);
+}
+
+fn material_object_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    idx: usize,
+    session: &mut EditorSession,
+    edits: &mut ObjectInspectorDraft,
+) {
+    let obj = &world.instances[idx];
+    let obj_mesh = obj.instance.mesh;
+    let obj_id = obj.id;
     // Поверхности (41d): слоты меша — выбор всегда активен, «Материал»
     // ниже правит выбранную поверхность.
-    let surface_rows =
-        session
-            .details
-            .surface_rows
-            .resolve(world.scene_serial, obj_id, obj_mesh, &world.meshes);
+    let surface_rows = {
+        let _timing = crate::inspector_cpu::scope(crate::inspector_cpu::Section::Surfaces);
+        session.details.surface_rows.resolve(world.scene_serial, obj_id, obj_mesh, &world.meshes)
+    };
     surfaces_section(ui, world, session, idx, &surface_rows);
-    // Звук шагов (footsteps): привязки submesh к project-поверхностям и
-    // риг шагов — авторские поля объекта, общий ObjectEdits/undo.
-    footsteps_section_ui(ui, world, idx, &mut edits);
+    let surface_title = session
+        .selected_surface
+        .and_then(|i| surface_rows.get(i as usize))
+        .map_or("Материал", |r| r.material_title.as_str());
+    section_ui(ui, "obj_material", surface_title, |ui| {
+        edits.sync_surface(&world.instances[idx], session.selected_surface);
+        material_section(ui, world, session, idx, edits);
+    });
+    // Reflection-пробы (этап Г плана «отражения объектами сцены»): режим
+    // использования проб объектом (Unity ReflectionProbeUsage у
+    // MeshRenderer) + якорная проба для Simple.
+    section_ui(
+        ui,
+        "obj_refl_probes",
+        "Пробы отражений",
+        |ui| {
+            refl_probes_rows_ui(ui, world, edits);
+        },
+    );
+}
+
+fn animation_object_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    idx: usize,
+    edits: &mut ObjectInspectorDraft,
+) {
+    ui.horizontal_wrapped(|ui| {
+        if ui.checkbox(&mut edits.ragdoll, "Ragdoll в Play").changed() {
+            edits.dirty_ragdoll = true;
+        }
+        ui.small("физическая кукла из костей скелета");
+    });
+    // NLA-композиция (этап 53/57): назначение держит аниматор мира
+    // (play_nla/stop_nla) — author_object пишет .ges из плейбека, так
+    // что правка здесь сразу живая и переживает Ctrl+S. В ObjectEdits
+    // не заводим: undo-снимки объектов плейбек не несут (как пульс
+    // огней — рантайм-состояние), назначение/снятие не undoable.
+    section_ui(ui, "obj_anim_nla", "Контроллер анимации", |ui| {
+        anim_nla_row(ui, world, idx);
+        anim_machine_row(ui, world, idx);
+        anim_skeleton_row(ui, world, idx);
+    });
+}
+
+fn behavior_object_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    idx: usize,
+    session: &mut EditorSession,
+    edits: &mut ObjectInspectorDraft,
+) {
     section_ui(
         ui,
         "obj_interactable",
         "Взаимодействие",
         |ui| {
+            sync_value(&mut edits.interactable, &world.instances[idx].interactable);
             let mut present = edits.interactable.is_some();
             if ui
                 .checkbox(&mut present, "Компонент взаимодействия")
@@ -655,112 +922,28 @@ pub(crate) fn inspect_object(
             }
         },
     );
-    gameplay_components_section_ui(ui, world, &mut edits, &mut session.gameplay_schemas);
-    let surface_title = session
-        .selected_surface
-        .and_then(|i| surface_rows.get(i as usize))
-        .map_or("Материал", |r| r.material_title.as_str());
-    section_ui(ui, "obj_material", surface_title, |ui| {
-        material_section(ui, world, session, idx, &mut edits);
-    });
-    // Свойства шейдера живут внутри секции «Материал» — сразу под строкой
-    // «Шейдер:» (как в окне материала), отдельной секции нет.
+    gameplay_components_section_ui(ui, world, idx, edits, &mut session.gameplay_schemas);
     section_ui(
         ui,
         "obj_script",
         "Скрипт и поведения",
         |ui| {
-            script_behaviors_section(ui, world, session, idx, &mut edits);
+            edits.sync_script(&world.instances[idx]);
+            script_behaviors_section(ui, world, session, idx, edits);
         },
     );
-    // VehicleConfig editing is authored here, with per-entity scene override.
-    vehicle_section_ui(ui, world, &world.instances[idx], &mut edits);
-
     // Игровой UI (канвас .gui): секция видна только когда канвас есть
     // («＋Canvas»-объект или DnD .gui из браузера); правки идут в общий
     // apply с rebuild_ui.
-    if edits.before.canvas.is_some() {
+    if world.instances[idx].canvas.is_some() {
+        sync_value(&mut edits.canvas, &world.instances[idx].canvas);
         canvas_section_ui(ui, world, &mut edits.canvas, &mut edits.dirty_canvas);
     }
-    // Боевой слой (этап 45): теги скриптов/AI. Здоровье здесь не живёт —
-    // после перевода боя на переменные графа это переменная «hp» в .geb
-    // (секция «Скрипт и поведения» → параметры). Теги — чипы из словаря
-    // проекта (GameplayTags-модель): свободного ввода нет, новые теги
-    // заводятся в окне «Проект»; теги вне словаря (чужая/старая сцена)
-    // рисуются с «?» и предупреждаются при загрузке.
-    // Reflection-пробы (этап Г плана «отражения объектами сцены»): режим
-    // использования проб объектом (Unity ReflectionProbeUsage у
-    // MeshRenderer) + якорная проба для Simple.
-    section_ui(
-        ui,
-        "obj_refl_probes",
-        "Пробы отражений",
-        |ui| {
-            refl_probes_rows_ui(ui, world, &mut edits);
-        },
-    );
-    section_ui(ui, "obj_tags", "Теги", |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("теги");
-            let mut remove_i: Option<usize> = None;
-            for (i, t) in edits.tags.iter().enumerate() {
-                let known = world.project.tags.iter().any(|r| r == t);
-                let label = if known {
-                    format!("{t} ✕")
-                } else {
-                    format!("{t}? ✕")
-                };
-                let text = if known {
-                    egui::RichText::new(label)
-                } else {
-                    egui::RichText::new(label).color(egui::Color32::GOLD)
-                };
-                let resp = ui
-                    .add(egui::Button::new(text).small())
-                    .on_hover_text(if known {
-                        "Снять тег"
-                    } else {
-                        "Тега нет в словаре проекта — сцена предупредит при загрузке"
-                    });
-                if resp.clicked() {
-                    remove_i = Some(i);
-                }
-            }
-            if let Some(i) = remove_i {
-                edits.tags.remove(i);
-                edits.dirty_tags = true;
-            }
-        });
-        // Добавление — отдельной строкой: в хвосте обёрнутого ряда чипов
-        // комбобоксу не хватает ширины и его подпись срезается клипом.
-        ui.horizontal(|ui| {
-            ui.label("добавить");
-            let mut add = String::new();
-            egui::ComboBox::from_id_salt("obj_tag_add")
-                .selected_text("из словаря…")
-                .show_ui(ui, |ui| {
-                    for t in &world.project.tags {
-                        if !edits.tags.contains(t) {
-                            ui.selectable_value(&mut add, t.clone(), t.as_str());
-                        }
-                    }
-                });
-            if !add.is_empty() {
-                edits.tags.push(add);
-                edits.dirty_tags = true;
-            }
-        });
-    });
-    // Физика с PM3 живёт на отдельной вкладке «Физика»
-    // (inspect_object_physics) — как вкладка Physics у Unigine.
-
-    if animated {
-        ui.separator();
-        ui.small("⚠ объект анимируется — transform перезаписывается каждый кадр");
+    if vehicle_config_ref(world, &world.instances[idx]).is_some()
+        && ui.link("Транспорт → Физика").clicked()
+    {
+        session.details.tab = crate::details::PanelTab::Physics;
     }
-    // Keep established Inspector sections above optional deformable authoring.
-    deformable_section_ui(ui, world, session, obj_id);
-    edits.apply(world, idx, session);
 }
 
 /// Вкладка «Физика» (PM3): тело/коллайдер/масса выделенного меша — те же
@@ -875,19 +1058,21 @@ pub(crate) fn inspect_object_physics(
     idx: usize,
     session: &mut EditorSession,
 ) {
-    let Some(obj) = world.instances.get(idx) else {
-        return;
-    };
-    let mut edits = ObjectEdits::snapshot(obj, None);
-    if !prefab_section(ui, world, session, idx) {
+    if world.instances.get(idx).is_none() || !prefab_section(ui, world, session, idx) {
         return;
     }
+    let mut edits = {
+        let _timing = crate::inspector_cpu::scope(crate::inspector_cpu::Section::Selection);
+        let mut edits = session.details.object_draft.take().unwrap_or_default();
+        edits.begin(world.scene_serial, &world.instances[idx]);
+        edits
+    };
     section_ui(ui, "obj_physics", "Физика", |ui| {
         physics_section(ui, world, &mut edits);
     });
     joints_section(ui, world, idx);
     vehicle_section_ui(ui, world, &world.instances[idx], &mut edits);
-    edits.apply(world, idx, session);
+    edits.finish(world, idx, session);
 }
 
 /// Бейдж префаб-инстанса (14b) с кнопкой возврата ноды. false — нода
@@ -915,6 +1100,7 @@ pub(crate) fn prefab_section(
         ui.small(crate::sg_blackboard::clip_middle(&source, 24))
             .on_hover_text(&source);
     });
+    crate::editor::prefab_overrides::button(ui,world,link.instance_id);
     if ui.button("Вернуть ноду из префаба").clicked() {
         session.revert_entity(world, EntitySlot::Object(idx));
         return false;
@@ -926,14 +1112,14 @@ pub(crate) fn prefab_section(
 /// Общая секция ноды у объекта: имя (переименование прыгуна не страшно:
 /// анимация живёт по индексу), видимость (этап 24c: дубль глаза из
 /// «Иерархии», та же undo), тип и id.
-pub(crate) fn common_object_section(
+fn object_identity_ui(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
     idx: usize,
-    edits: &mut ObjectEdits,
+    edits: &mut ObjectInspectorDraft,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Имя");
         edits.dirty_name |= ui
             .add(egui::TextEdit::singleline(&mut edits.name_edit).desired_width(150.0))
@@ -949,62 +1135,17 @@ pub(crate) fn common_object_section(
             }
         }
     });
-    // Тени (38a): та же undo-механика, что у «Видимость».
-    ui.horizontal(|ui| {
-        let mut shadows = world.instances[idx].instance.cast_shadows;
-        if ui.checkbox(&mut shadows, "Отбрасывает тени").changed() {
-            let slot = EntitySlot::Object(idx);
-            let before_v = world.get_entity(slot);
-            world.instances[idx].instance.cast_shadows = shadows;
-            world.touch();
-            if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
-                session.push_entity_edit(world, slot, b, a);
-            }
-        }
-        if ui
-            .checkbox(&mut edits.nav_source, "Навмеш (_walk)")
-            .on_hover_text("Только геометрия для запекания: без рендера, GI и физики")
-            .changed()
-        {
-            edits.dirty_nav_source = true;
-        }
-    });
-    // Слой (ПР2): индекс в слоях проекта — в Play переводится в
-    // collision_layer тела. Имена — из project.gproj, пустое — «Слой N».
-    ui.horizontal(|ui| {
-        ui.label("Слой");
-        let before = edits.layer;
-        egui::ComboBox::from_id_salt("obj_layer")
-            .selected_text(world.project.layer_label(edits.layer as usize))
-            .show_ui(ui, |ui| {
-                for i in 0..crate::project::LAYER_COUNT {
-                    ui.selectable_value(&mut edits.layer, i as u8, world.project.layer_label(i));
-                }
-            });
-        if edits.layer != before {
-            edits.dirty_layer = true;
-        }
-    });
     type_id_rows_ui(
         ui,
         type_label_of(EntitySlot::Object(idx)),
         world.instances[idx].id,
     );
-    let mesh = world.meshes.name_of(world.instances[idx].instance.mesh);
-    if let Some(path) = mesh.strip_prefix("file:") {
-        ui.horizontal(|ui| {
-            ui.label("Меш");
-            crate::content_browser::reveal_button(ui, mesh);
-            ui.add(egui::Label::new(path).truncate())
-                .on_hover_text(path);
-        });
-    }
     ui.add_space(4.0);
 }
 
 /// Трансформ: позиция, поворот X/Y/Z (в градусах — авторская единица
 /// сцены), масштаб — со сбросами ⟳. Заголовок-секция рисует вызывающий.
-pub(crate) fn transform_rows(ui: &mut egui::Ui, edits: &mut ObjectEdits) {
+pub(crate) fn transform_rows(ui: &mut egui::Ui, edits: &mut ObjectInspectorDraft) {
     edits.dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut edits.pos, 0.05, Vec3::ZERO);
     edits.dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut edits.rot_deg, 1.0, Vec3::ZERO);
     edits.dirty_transform |= drag_vec3_reset(ui, "Масштаб", &mut edits.scale, 0.05, Vec3::ONE);
@@ -1013,7 +1154,7 @@ pub(crate) fn transform_rows(ui: &mut egui::Ui, edits: &mut ObjectEdits) {
 /// LOD-уровень (49c): «Авто» — выбор по экранному размеру; фиксация — для
 /// проверки переходов и «вечных» объектов. Пин ссылки `#base_LODk` ставит
 /// то же поле при спавне/загрузке; комбо его показывает.
-pub(crate) fn lod_rows_ui(ui: &mut egui::Ui, world: &World, idx: usize, edits: &mut ObjectEdits) {
+pub(crate) fn lod_rows_ui(ui: &mut egui::Ui, world: &World, idx: usize, edits: &mut ObjectInspectorDraft) {
     let count = world
         .meshes
         .asset(world.instances[idx].instance.mesh)
@@ -1047,7 +1188,7 @@ pub(crate) fn lod_rows_ui(ui: &mut egui::Ui, world: &World, idx: usize, edits: &
 /// Режим reflection-проб объекта (этап Г): Blend (авто, пробы по весу
 /// объёма) / Off (выключены — остаётся SSR/небо) / Simple (только якорная
 /// проба, пикер по нодам мира).
-pub(crate) fn refl_probes_rows_ui(ui: &mut egui::Ui, world: &World, edits: &mut ObjectEdits) {
+pub(crate) fn refl_probes_rows_ui(ui: &mut egui::Ui, world: &World, edits: &mut ObjectInspectorDraft) {
     ui.horizontal(|ui| {
         ui.label("Режим");
         let current = edits.refl_probes;
@@ -1141,28 +1282,51 @@ pub(crate) fn custom_value_widget_ui(
 /// (вызывающий пишет dirty/undo).
 pub(crate) fn custom_value_rows_ui(
     ui: &mut egui::Ui,
+    slot: &'static str,
+    owner: egui::Id,
     params: &[crate::world::CustomParam],
     values: &mut BTreeMap<String, f32>,
     fallback: &BTreeMap<String, f32>,
 ) -> bool {
     let mut dirty = false;
-    for p in params {
-        let mut value = values
-            .get(&p.name)
-            .copied()
-            .or_else(|| fallback.get(&p.name).copied())
-            .unwrap_or(p.default);
-        let changed = ui
-            .horizontal(|ui| {
-                ui.label(&p.name);
-                custom_value_widget_ui(ui, p.kind, &mut value)
-            })
-            .inner;
-        if changed {
-            values.insert(p.name.clone(), value);
-            dirty = true;
+    // These world layouts can be edited in place without a revision counter.
+    let revision = if params.len() > super::virtual_rows::VIRTUALIZE_ABOVE {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for p in params {
+            (&p.name, p.kind as u8).hash(&mut h);
         }
-    }
+        h.finish()
+    } else {
+        0
+    };
+    super::virtual_rows::show(
+        ui,
+        slot,
+        owner,
+        revision,
+        params.len(),
+        |_| 1,
+        |i| egui::Id::new(&params[i].name),
+        |ui, i| {
+            let p = &params[i];
+            let mut value = values
+                .get(&p.name)
+                .copied()
+                .or_else(|| fallback.get(&p.name).copied())
+                .unwrap_or(p.default);
+            let changed = ui
+                .horizontal(|ui| {
+                    ui.label(&p.name);
+                    custom_value_widget_ui(ui, p.kind, &mut value)
+                })
+                .inner;
+            if changed {
+                values.insert(p.name.clone(), value);
+                dirty = true;
+            }
+        },
+    );
     dirty
 }
 
@@ -1695,33 +1859,47 @@ pub(crate) fn surface_catalog_combo_ui(
     names: &[String],
     width: f32,
 ) -> bool {
+    surface_catalog_names_ui(ui, id, value, names.iter().map(String::as_str), width)
+}
+
+pub(crate) fn surface_catalog_names_ui<'a>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &mut String,
+    names: impl Iterator<Item = &'a str>,
+    width: f32,
+) -> bool {
     let selected = if value.is_empty() {
         "(нет)".to_string()
     } else {
         crate::sg_blackboard::clip_middle(value, 14)
     };
-    let mut picked = value.clone();
+    let mut picked = None;
     let combo = egui::ComboBox::from_id_salt(id)
         .selected_text(selected)
         .width(width)
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut picked, String::new(), "(нет)");
-            for name in names {
-                ui.selectable_value(&mut picked, name.clone(), name.as_str());
+            if ui.selectable_label(value.is_empty(), "(нет)").clicked() {
+                picked = Some("");
             }
-            if !value.is_empty() && !names.iter().any(|n| n == value) {
-                ui.selectable_value(
-                    &mut picked,
-                    value.clone(),
-                    format!("{value} (нет в каталоге)"),
-                );
+            let mut found = value.is_empty();
+            for name in names {
+                let current = name == value.as_str();
+                found |= current;
+                if ui.selectable_label(current, name).clicked() {
+                    picked = Some(name);
+                }
+            }
+            if !found {
+                let _ = ui.selectable_label(true, format!("{value} (нет в каталоге)"));
             }
         });
     if !value.is_empty() {
         combo.response.on_hover_text(value.as_str());
     }
-    if picked != *value {
-        *value = picked;
+    if let Some(new_value) = picked.filter(|name| *name != value.as_str()) {
+        value.clear();
+        value.push_str(new_value);
         true
     } else {
         false
@@ -1735,32 +1913,28 @@ pub(crate) fn footsteps_section_ui(
     ui: &mut egui::Ui,
     world: &World,
     idx: usize,
-    edits: &mut ObjectEdits,
+    edits: &mut ObjectInspectorDraft,
 ) {
-    let catalog: Vec<String> = world
-        .project
-        .surfaces
-        .iter()
-        .map(|s| s.name.clone())
-        .collect();
-    let mesh = world.instances[idx].instance.mesh;
-    let asset = world.meshes.asset(mesh);
-    let bone_names = world
-        .meshes
-        .skin_of(mesh)
-        .map_or(&[][..], |s| s.skeleton.names.as_slice());
-
     section_ui(ui, "obj_footsteps", "Звук шагов", |ui| {
+        edits.sync_sound(&world.instances[idx]);
+        let catalog = &world.project.surfaces;
+        let mesh = world.instances[idx].instance.mesh;
+        let asset = world.meshes.asset(mesh);
+        let bone_names = world
+            .meshes
+            .skin_of(mesh)
+            .map_or(&[][..], |s| s.skeleton.names.as_slice());
+
         if catalog.is_empty() {
             ui.small("сначала добавьте поверхности: «Проект» → «Поверхности»");
         }
         ui.horizontal(|ui| {
             ui.label("Поверхность объекта");
-            if surface_catalog_combo_ui(
+            if surface_catalog_names_ui(
                 ui,
                 egui::Id::new("obj_sound_default"),
                 &mut edits.sound_default,
-                &catalog,
+                catalog.iter().map(|surface| surface.name.as_str()),
                 120.0,
             ) {
                 edits.dirty_sound_surfaces = true;
@@ -1806,11 +1980,11 @@ pub(crate) fn footsteps_section_ui(
                                 .on_hover_text(name);
                                 let mut by_name =
                                     edits.sound_by_name.get(name).cloned().unwrap_or_default();
-                                if surface_catalog_combo_ui(
+                                if surface_catalog_names_ui(
                                     ui,
                                     egui::Id::new(("obj_sound_by_name", si)),
                                     &mut by_name,
-                                    &catalog,
+                                    catalog.iter().map(|surface| surface.name.as_str()),
                                     76.0,
                                 ) {
                                     if by_name.is_empty() {
@@ -1822,11 +1996,11 @@ pub(crate) fn footsteps_section_ui(
                                 }
                                 let mut by_index =
                                     edits.sound_by_index.get(&si).cloned().unwrap_or_default();
-                                if surface_catalog_combo_ui(
+                                if surface_catalog_names_ui(
                                     ui,
                                     egui::Id::new(("obj_sound_by_index", si)),
                                     &mut by_index,
-                                    &catalog,
+                                    catalog.iter().map(|surface| surface.name.as_str()),
                                     76.0,
                                 ) {
                                     if by_index.is_empty() {
@@ -1974,58 +2148,71 @@ fn surfaces_section(
     rows: &[super::surface_rows_cache::SurfaceLabels],
 ) {
     section_ui(ui, "obj_surfaces", "Поверхности", |ui| {
-        for (si, row) in rows.iter().enumerate() {
-            let obj = &world.instances[idx].instance;
-            let surface = obj.surface_mats.get(&(si as u32));
-            let overridden = surface.is_some();
-            let desc = match surface {
-                Some(sm) if sm.material.shader != 0 => world
-                    .assets
-                    .path_of(sm.material.shader)
-                    .map(|p| std::borrow::Cow::Owned(format!("инстанс/граф {p}")))
-                    .unwrap_or(std::borrow::Cow::Borrowed("граф")),
-                Some(_) => std::borrow::Cow::Borrowed("PBR-оверрайд"),
-                None => std::borrow::Cow::Borrowed("материал объекта"),
-            };
-            let desc = if obj.surface_params.contains_key(&(si as u32)) {
-                std::borrow::Cow::Owned(format!("{desc} · параметры"))
-            } else {
-                desc
-            };
-            let selected = session.selected_surface == Some(si as u32);
-            ui.horizontal(|ui| {
-                // Клик по строке — выбор поверхности (правки ниже идут ей);
-                // выбор не снимается — «Материал» правит только поверхность.
-                let label = if selected {
-                    egui::RichText::new(&row.selected).strong()
-                } else {
-                    egui::RichText::new(&row.plain)
+        let slot = &world.instances[idx];
+        let mesh = world.meshes.asset(slot.instance.mesh);
+        let owner = egui::Id::new((world.scene_serial, slot.id, slot.instance.mesh));
+        super::virtual_rows::show(
+            ui,
+            "mesh surface list",
+            owner,
+            mesh.generation,
+            rows.len(),
+            |_| 1,
+            egui::Id::new,
+            |ui, si| {
+                let row = &rows[si];
+                let obj = &world.instances[idx].instance;
+                let surface = obj.surface_mats.get(&(si as u32));
+                let overridden = surface.is_some();
+                let desc = match surface {
+                    Some(sm) if sm.material.shader != 0 => world
+                        .assets
+                        .path_of(sm.material.shader)
+                        .map(|p| std::borrow::Cow::Owned(format!("инстанс/граф {p}")))
+                        .unwrap_or(std::borrow::Cow::Borrowed("граф")),
+                    Some(_) => std::borrow::Cow::Borrowed("PBR-оверрайд"),
+                    None => std::borrow::Cow::Borrowed("материал объекта"),
                 };
-                if ui.selectable_label(selected, label).clicked() {
-                    session.selected_surface = Some(si as u32);
-                    // Вспышка полигонов поверхности во вьюпорте: 5 с,
-                    // гаснет последние 2 с (кривая — в снапшот-инъекции).
-                    let obj = &world.instances[idx];
-                    let asset = world.meshes.asset(obj.instance.mesh);
-                    if let Some(verts) = super::session::surface_flash_verts(asset, si as u32) {
-                        session.surface_flash = Some(super::session::SurfaceFlash {
-                            object: obj.id,
-                            verts,
-                            started: std::time::Instant::now(),
-                        });
+                let desc = if obj.surface_params.contains_key(&(si as u32)) {
+                    std::borrow::Cow::Owned(format!("{desc} · параметры"))
+                } else {
+                    desc
+                };
+                let selected = session.selected_surface == Some(si as u32);
+                ui.horizontal(|ui| {
+                    // Клик по строке — выбор поверхности (правки ниже идут ей);
+                    // выбор не снимается — «Материал» правит только поверхность.
+                    let label = if selected {
+                        egui::RichText::new(&row.selected).strong()
+                    } else {
+                        egui::RichText::new(&row.plain)
+                    };
+                    if ui.selectable_label(selected, label).clicked() {
+                        session.selected_surface = Some(si as u32);
+                        // Вспышка полигонов поверхности во вьюпорте: 5 с,
+                        // гаснет последние 2 с (кривая — в снапшот-инъекции).
+                        let obj = &world.instances[idx];
+                        let asset = world.meshes.asset(obj.instance.mesh);
+                        if let Some(verts) = super::session::surface_flash_verts(asset, si as u32) {
+                            session.surface_flash = Some(super::session::SurfaceFlash {
+                                object: obj.id,
+                                verts,
+                                started: std::time::Instant::now(),
+                            });
+                        }
                     }
-                }
-                ui.small(desc.as_ref());
-                if overridden
-                    && ui
-                        .small_button("Снять")
-                        .on_hover_text("Вернуть материал объекта")
-                        .clicked()
-                {
-                    session.assign_surface_shader(world, idx, si as u32, 0);
-                }
-            });
-        }
+                    ui.small(desc.as_ref());
+                    if overridden
+                        && ui
+                            .small_button("Снять")
+                            .on_hover_text("Вернуть материал объекта")
+                            .clicked()
+                    {
+                        session.assign_surface_shader(world, idx, si as u32, 0);
+                    }
+                });
+            },
+        );
         ui.small("DnD .gsm/.gsg на вьюпорт — назначить выбранной поверхности");
     });
 }
@@ -2051,6 +2238,106 @@ mod texture_slot_guard {
             let pos = egui::Rect::from_min_size(text.pos, text.galley.size()).center();
             (text.galley.job.text == value && clipped.clip_rect.contains(pos)).then_some(pos)
         })
+    }
+
+    #[test]
+    fn category_filter_covers_the_node_sections_without_drawing_other_categories() {
+        use crate::details::InspectorCategory as Cat;
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = crate::editor::test_session();
+        session.gameplay_schemas = Some(Ok(Default::default()));
+        let anchors = [
+            (Cat::General, "Трансформ"),
+            (Cat::General, "Теги"),
+            (Cat::Geometry, "Навмеш (_walk)"),
+            (Cat::Geometry, "LOD"),
+            (Cat::Material, "Пробы отражений"),
+            (Cat::Behavior, "Скрипт и поведения"),
+            (Cat::Behavior, "Игровые компоненты"),
+            (Cat::Audio, "Звук шагов"),
+        ];
+        let ctx = egui::Context::default();
+        for category in [Cat::All, Cat::General, Cat::Geometry, Cat::Animation,
+            Cat::Material, Cat::Behavior, Cat::Audio] {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(450., 8000.))),
+                ..Default::default()
+            };
+            let mut full = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    inspect_object_category(ui, &mut world, 0, &mut session, category);
+                });
+            });
+            full.textures_delta.clear();
+            assert!(visible_text(&full, "Имя").is_some(), "{category:?} lost identity");
+            for (owner, label) in anchors {
+                assert_eq!(visible_text(&full, label).is_some(), category == Cat::All || category == owner,
+                    "{label} in {category:?}");
+            }
+            if category == Cat::Animation {
+                assert!(visible_text(&full, "Анимация доступна для меша со скелетом.").is_some());
+            }
+        }
+        assert!(session.undo.is_empty());
+    }
+
+    #[test]
+    fn hidden_material_category_still_normalizes_viewport_surface_target() {
+        use crate::details::InspectorCategory as Cat;
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = crate::editor::test_session();
+        let ctx = egui::Context::default();
+        for category in [Cat::General, Cat::Audio] {
+            for stale in [None, Some(255)] {
+                session.selected_surface = stale;
+                let mut full = ctx.run_ui(Default::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        inspect_object_category(ui, &mut world, 0, &mut session, category);
+                    });
+                });
+                full.textures_delta.clear();
+                assert_eq!(session.selected_surface, Some(0), "{category:?}");
+            }
+        }
+        assert!(session.undo.is_empty());
+    }
+
+    #[test]
+    fn geometry_category_edits_the_object_once_and_hidden_categories_do_not() {
+        use crate::details::InspectorCategory as Cat;
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let initial = world.instances[0].nav_source;
+        let mut session = crate::editor::test_session();
+        let ctx = egui::Context::default();
+        let mut frame = |category, events| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260., 960.))),
+                events,
+                ..Default::default()
+            };
+            let mut full = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    inspect_object_category(ui, &mut world, 0, &mut session, category);
+                });
+            });
+            full.textures_delta.clear();
+            full
+        };
+        assert!(visible_text(&frame(Cat::Audio, vec![]), "Навмеш (_walk)").is_none());
+        frame(Cat::Geometry, vec![]);
+        let pos = visible_text(&frame(Cat::Geometry, vec![]), "Навмеш (_walk)")
+            .expect("geometry's NavMesh control is visible at narrow width");
+        for pressed in [true, false] {
+            frame(Cat::Geometry, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        frame(Cat::General, vec![]);
+        assert_ne!(world.instances[0].nav_source, initial);
+        assert_eq!(session.undo.len(), 1);
+        let cmd = session.undo.pop().unwrap();
+        crate::editor::undo::apply_command(&mut world, &cmd, true).unwrap();
+        assert_eq!(world.instances[0].nav_source, initial);
     }
 
     #[test]
@@ -2279,6 +2566,7 @@ mod tess_ui_guard {
 
 #[cfg(test)]
 mod footsteps_ui_guard {
+    use super::UNDO_SNAPSHOTS;
     use super::super::*;
 
     /// Страж секции «Звук шагов» (footsteps, egui-layout-guard): поверхность
@@ -2327,62 +2615,176 @@ mod footsteps_ui_guard {
                     })
                     .collect()
             };
-        let needles = [
-            "Навмеш (_walk)",
-            "Звук шагов",
-            "Поверхность объекта",
-            "По vertex paint",
-            "Привязки поверхностей",
-            "Шаги (риг)",
-            "Левая стопа",
-            "Правая стопа",
-            "Пороги, м/с",
-            "Длина шага, м",
-            "риг работает в Play",
-            "Компонент взаимодействия",
-            "Подсказка игроку",
-            "Одноразовое",
-            "Игровые компоненты",
-            "Добавить компонент",
+        use crate::details::InspectorCategory as Cat;
+        // Test the user-facing filters in both actual panel hosts; the All
+        // inventory is tested separately without relying on fixed scroll offsets.
+        let groups: &[(Cat, &[&str])] = &[
+            (Cat::Geometry, &["Навмеш (_walk)"]),
+            (Cat::Audio, &[
+                "Звук шагов", "Поверхность объекта", "По vertex paint",
+                "Привязки поверхностей", "Шаги (риг)", "Левая стопа", "Правая стопа",
+                "Пороги, м/с", "Длина шага, м", "риг работает в Play",
+            ]),
+            (Cat::Behavior, &[
+                "Компонент взаимодействия", "Подсказка игроку", "Одноразовое",
+                "Игровые компоненты", "Добавить компонент",
+            ]),
         ];
-        // Док-панель: секция идёт до огромной секции «Материал» — высокий
-        // экран, чтобы проверять полный хвост без клипа ScrollArea.
-        session.details.docked = true;
-        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 2400.0));
-        for needle in needles {
-            assert!(
-                texts.iter().any(|t| t.contains(needle)),
-                "док: «{needle}» пропал: {texts:?}"
-            );
-        }
-        // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
-        // со второго; окну — высокий rect (ловушка №7).
-        session.details.docked = false;
         session.float_rects.insert(
             crate::editor::WIN_DETAILS.to_string(),
-            [8.0, 8.0, 700.0, 4000.0],
+            [8.0, 8.0, 350.0, 2200.0],
         );
-        let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
-        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
-        for needle in [
-            "Навмеш (_walk)",
-            "Звук шагов",
-            "Поверхность объекта",
-            "По vertex paint",
-            "Шаги (риг)",
-            "Пороги, м/с",
-            "Длина шага, м",
-            "Компонент взаимодействия",
-            "Подсказка игроку",
-            "Одноразовое",
-            "Игровые компоненты",
-            "Добавить компонент",
-        ] {
-            assert!(
-                texts.iter().any(|t| t.contains(needle)),
-                "плавающее окно: «{needle}» пропал: {texts:?}"
-            );
+        for docked in [true, false] {
+            session.details.docked = docked;
+            for &(category, labels) in groups {
+                session.details.category = category;
+                let screen = egui::vec2(1280.0, 2500.0);
+                let _ = run(&mut world, &mut session, screen);
+                let texts = run(&mut world, &mut session, screen);
+                for label in labels {
+                    assert!(texts.iter().any(|t| t.contains(label)),
+                        "docked={docked} {category:?}: «{label}» пропал: {texts:?}");
+                }
+            }
         }
+    }
+
+    #[test]
+    fn idle_object_and_physics_frames_take_no_undo_snapshots() {
+        let mut session = crate::editor::test_session();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        UNDO_SNAPSHOTS.with(|n| n.set(0));
+        let ctx = egui::Context::default();
+        let mut allocation = None;
+        for physics in [false, true].into_iter().cycle().take(32) {
+            let mut full = ctx.run_ui(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if physics { inspect_object_physics(ui, &mut world, 0, &mut session); }
+                    else { inspect_object(ui, &mut world, 0, &mut session); }
+                });
+            });
+            full.textures_delta.clear();
+            let ptr = session.details.object_draft.as_deref().expect("cached idle controls") as *const ObjectInspectorDraft;
+            assert_eq!(*allocation.get_or_insert(ptr), ptr, "idle rebuild replaced draft allocation");
+        }
+        assert_eq!(UNDO_SNAPSHOTS.with(|n| n.get()), 0);
+        assert!(session.undo.is_empty());
+    }
+
+    #[test]
+    fn idle_draft_reuses_payload_buffers_and_observes_external_changes() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let obj = &mut world.instances[0];
+        let serial = world.scene_serial;
+        obj.script_params.insert("huge".into(), crate::behavior_graph::BgValue::Str("x".repeat(8192)));
+        let mut draft = ObjectInspectorDraft::default();
+        draft.begin(serial, obj);
+        assert!(draft.script_params.is_empty(), "physics/closed section must not prepare script maps");
+        draft.sync_script(obj);
+        let ptr = |draft: &ObjectInspectorDraft| match &draft.script_params["huge"] {
+            crate::behavior_graph::BgValue::Str(s) => s.as_ptr(),
+            _ => unreachable!(),
+        };
+        let first = ptr(&draft);
+        for _ in 0..32 {
+            draft.begin(serial, obj);
+            draft.sync_script(obj);
+            assert_eq!(ptr(&draft), first, "steady visible section recopied an unchanged map");
+        }
+        // External changes can arrive without a changed selection or touch()/revision.
+        obj.script_params.clear();
+        obj.script_params.insert("new".into(), crate::behavior_graph::BgValue::Bool(true));
+        draft.sync_script(obj);
+        assert_eq!(draft.script_params, obj.script_params);
+        draft.begin(serial.wrapping_add(1), obj);
+        assert!(draft.script_params.is_empty(), "new scene retained old draft with same object ID");
+    }
+
+    #[test]
+    fn rejected_name_and_stale_identity_do_not_capture_or_write() {
+        let mut session = crate::editor::test_session();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        UNDO_SNAPSHOTS.with(|n| n.set(0));
+        let original = world.instances[0].name.clone();
+        let mut invalid = ObjectInspectorDraft::testing_draft(world.scene_serial, &world.instances[0]);
+        invalid.name_edit = " ".into();
+        invalid.dirty_name = true;
+        invalid.apply(&mut world, 0, &mut session);
+        let mut stale = ObjectInspectorDraft::testing_draft(world.scene_serial, &world.instances[0]);
+        stale.name_edit = "stale".into();
+        stale.dirty_name = true;
+        world.scene_serial = world.scene_serial.wrapping_add(1);
+        stale.apply(&mut world, 0, &mut session);
+        assert!(session.undo.is_empty());
+        assert_eq!(world.instances[0].name, original);
+        assert_eq!(UNDO_SNAPSHOTS.with(|n| n.get()), 0);
+    }
+
+    #[test]
+    fn unchanged_transform_reset_and_paste_are_not_edits() {
+        let mut session = crate::editor::test_session();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        // Identity covers a reset click, a nontrivial transform covers a same-paste
+        // where a roundtrip through Euler angles might otherwise modify the matrix.
+        for transform in [Mat4::IDENTITY, trs(vec3(2.0, -3.0, 0.125), vec3(0.37, 1.17, 0.21), vec3(-2.0, 1.25, 0.75))] {
+            world.set_world_transform(0, transform);
+            let original = world.instances[0].instance.transform;
+            let version = world.scene_version;
+            UNDO_SNAPSHOTS.with(|n| n.set(0));
+            let mut draft = ObjectInspectorDraft::testing_draft(world.scene_serial, &world.instances[0]);
+            if transform == Mat4::IDENTITY {
+                draft.pos = Vec3::ZERO;
+                draft.rot_deg = Vec3::ZERO;
+                draft.scale = Vec3::ONE;
+            } else {
+                let clip = crate::editor::TransformClipboard {
+                    pos: draft.pos,
+                    rot_deg: draft.rot_deg,
+                    scale: Some(draft.scale),
+                };
+                clip.paste_into(&mut draft.pos, &mut draft.rot_deg, Some(&mut draft.scale));
+            }
+            draft.dirty_transform = true;
+            draft.apply(&mut world, 0, &mut session);
+            assert_eq!(UNDO_SNAPSHOTS.with(|n| n.get()), 0);
+            assert!(session.undo.is_empty());
+            assert_eq!(world.scene_version, version);
+            assert_eq!(world.instances[0].instance.transform, original);
+        }
+        // A very small genuine position change is not lost to a tolerance.
+        let mut draft = ObjectInspectorDraft::testing_draft(world.scene_serial, &world.instances[0]);
+        let pos = draft.pos;
+        draft.pos.x += 0.00001;
+        draft.dirty_transform = true;
+        draft.apply(&mut world, 0, &mut session);
+        assert_eq!(UNDO_SNAPSHOTS.with(|n| n.get()), 2);
+        assert_ne!(world.instances[0].instance.transform.w_axis.truncate(), pos);
+        let cmd = session.undo.pop().unwrap();
+        crate::editor::undo::apply_command(&mut world, &cmd, true).unwrap();
+        assert_eq!(world.instances[0].instance.transform.w_axis.truncate(), pos);
+    }
+
+    #[test]
+    fn reflection_probe_only_edits_capture_immediate_before_state() {
+        let mut session = crate::editor::test_session();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let anchor = world.instances[0].instance.reflection_probe_anchor;
+        let mut edits = ObjectInspectorDraft::testing_draft(world.scene_serial, &world.instances[0]);
+        // An independent inspector action (e.g. visibility/prefab) occurred after drawing.
+        world.instances[0].enabled = !world.instances[0].enabled;
+        let enabled = world.instances[0].enabled;
+        edits.refl_probe_anchor = anchor.wrapping_add(1);
+        edits.dirty_refl_probes = true;
+        UNDO_SNAPSHOTS.with(|n| n.set(0));
+        edits.apply(&mut world, 0, &mut session);
+        assert_eq!(world.instances[0].instance.reflection_probe_anchor, anchor.wrapping_add(1));
+        assert_eq!(UNDO_SNAPSHOTS.with(|n| n.get()), 2);
+        let cmd = session.undo.pop().expect("reflection probe edit");
+        crate::editor::undo::apply_command(&mut world, &cmd, true).unwrap();
+        assert_eq!(world.instances[0].instance.reflection_probe_anchor, anchor);
+        assert_eq!(world.instances[0].enabled, enabled);
+        crate::editor::undo::apply_command(&mut world, &cmd, false).unwrap();
+        assert_eq!(world.instances[0].instance.reflection_probe_anchor, anchor.wrapping_add(1));
     }
 
     /// ObjectEdits/undo: правка звуковых привязок и рига едет в снимок
@@ -2393,7 +2795,7 @@ mod footsteps_ui_guard {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let idx = 0;
         let obj = world.instances[idx].clone();
-        let mut edits = ObjectEdits::snapshot(&obj, None);
+        let mut edits = ObjectInspectorDraft::testing_draft(world.scene_serial, &obj);
         edits.sound_default = "rock".into();
         edits.sound_vertex_paint = true;
         edits.sound_by_index.insert(0, "rock".into());
@@ -2426,7 +2828,7 @@ mod footsteps_ui_guard {
             .join("../../assets/gameplay_components");
         let schemas = crate::scene::GameplaySchemaRegistry::load_dir(&schema_dir).unwrap();
         let idx = 0;
-        let mut edits = ObjectEdits::snapshot(&world.instances[idx], None);
+        let mut edits = ObjectInspectorDraft::testing_draft(world.scene_serial, &world.instances[idx]);
         let mut item = schemas.instantiate("InventoryItem").unwrap();
         item.insert(
             "display_name".into(),
@@ -2454,7 +2856,7 @@ mod footsteps_ui_guard {
         let mut session = crate::editor::test_session();
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let idx = 0;
-        let mut edits = ObjectEdits::snapshot(&world.instances[idx], None);
+        let mut edits = ObjectInspectorDraft::testing_draft(world.scene_serial, &world.instances[idx]);
         edits.nav_source = true;
         edits.dirty_nav_source = true;
         edits.apply(&mut world, idx, &mut session);
@@ -3750,3 +4152,7 @@ nodes:
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "virtual_surface_tests.rs"]
+mod virtual_surface_tests;

@@ -19,6 +19,7 @@ mod deformable_modifier;
 pub mod hybrid_trace;
 pub use deformable_modifier::{PostModifierBinding, PostModifierResource};
 pub mod draw_list;
+pub mod draw_witness;
 pub mod foliage;
 pub mod gem;
 pub mod gpu_timer;

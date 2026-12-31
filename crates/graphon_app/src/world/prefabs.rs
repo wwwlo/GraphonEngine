@@ -5,6 +5,22 @@
 
 use super::*;
 
+pub(crate) mod graph;
+#[cfg(test)]
+mod graph_tests;
+mod materialize;
+mod create;
+mod packed;
+pub(super) use packed::PackedSlots;
+#[cfg(test)]
+mod packed_tests;
+pub(crate) mod propagate;
+#[cfg(test)]
+mod propagate_tests;
+
+#[cfg(test)]
+mod revert_tests;
+
 /// Ось конуса прожектора шаблона в пространстве инстанса: направление
 /// поворачивается линейной частью TRS (масштаб уходит нормализацией),
 /// углы/мягкость переносятся как есть (этап 36).
@@ -24,6 +40,29 @@ fn compose_template_spot(
     params.angle_deg = s.angle;
     params.softness = s.soft;
     Some(params)
+}
+
+fn retain_unloaded_scripts(live: &mut Vec<String>, authored: &[String], world: &World) {
+    for (index,path) in authored.iter().enumerate() {
+        if !world.behavior_graph_paths.values().any(|p| p==path) && !live.contains(path) {
+            live.insert(index.min(live.len()), path.clone());
+        }
+    }
+}
+
+fn retain_missing_material_refs(world: &World, live: &mut crate::scene::SceneMaterial, old: &crate::scene::SceneMaterial) {
+    macro_rules! keep_missing { ($field:ident,$loaded:expr) => {
+        if live.$field.is_none() && old.$field.as_deref().is_some_and(|p| !($loaded)(p)) {
+            live.$field.clone_from(&old.$field);
+        }
+    }; }
+    keep_missing!(material, |p:&str| world.material_paths.values().any(|v| v==p));
+    keep_missing!(shader, |p:&str| world.assets.uid_of(p).is_some() && crate::asset_mounts::resolve_rel(p).is_some_and(|path| path.is_file()));
+    keep_missing!(texture, |p:&str| world.textures.id_of(p).is_some());
+    keep_missing!(texture_emissive, |p:&str| world.textures.id_of(p).is_some());
+    keep_missing!(texture_normal, |p:&str| world.textures_data.id_of(p).is_some());
+    keep_missing!(texture_mr, |p:&str| world.textures_data.id_of(p).is_some());
+    keep_missing!(texture_height, |p:&str| world.textures_data.id_of(p).is_some());
 }
 
 impl World {
@@ -86,16 +125,27 @@ impl World {
         instance_trs: Mat4,
         patches: &[GesPatch],
     ) -> Result<u64, String> {
+        self.spawn_prefab_ref_reserved(instance_id, source, name, instance_trs, patches, None)
+    }
+
+    pub(super) fn spawn_prefab_ref_reserved(
+        &mut self,
+        instance_id: u64,
+        source: &GesRef,
+        name: &str,
+        instance_trs: Mat4,
+        patches: &[GesPatch],
+        reserved_holders: Option<&std::collections::HashSet<u64>>,
+    ) -> Result<u64, String> {
         let rel = crate::scene::resolve_ref(&self.assets, source);
-        let disk = crate::asset_mounts::resolve_rel(&rel)
-            .unwrap_or_else(|| std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&rel));
-        let template = SceneData::load(disk.to_str().unwrap_or(&rel), &self.assets)?;
+        let resolved = graph::resolve(&self.assets, source)?;
+        let template = resolved.template;
         let uid = if source.uid != 0 {
             source.uid
         } else {
             self.assets.uid_of(&rel).unwrap_or(0)
         };
-        Ok(self.spawn_prefab_from_template(
+        let id = self.try_spawn_prefab_from_template_reserved(
             if instance_id == 0 {
                 new_scene_id()
             } else {
@@ -107,7 +157,13 @@ impl World {
             &template,
             patches,
             instance_trs,
-        ))
+            reserved_holders,
+        )?;
+        let index = self.instance_index(id).expect("successful prefab spawn installs its record");
+        self.prefab_instances[index].source_bytes = Some(resolved.source_bytes);
+        self.prefab_instances[index].source_dependencies = resolved.dependencies;
+        self.prefab_reload.invalidate_index();
+        Ok(id)
     }
 
     /// Игровой спавн актёра. Возвращает id корневого меша, не id инстанса.
@@ -132,10 +188,8 @@ impl World {
             path: rel.to_string(),
         };
         let rel = crate::scene::resolve_ref(&self.assets, &source);
-        let disk = crate::asset_mounts::resolve_rel(&rel)
-            .unwrap_or_else(|| std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&rel));
-        let template = SceneData::load(disk.to_str().unwrap_or(&rel), &self.assets)?;
-        self.spawn_gameplay_template(&rel, &template, position)
+        let resolved = graph::resolve(&self.assets, &source)?;
+        self.spawn_gameplay_template(&rel, &resolved.template, position)
     }
 
     pub(crate) fn spawn_gameplay_template(
@@ -161,7 +215,7 @@ impl World {
         }
         let first = self.instances.len();
         let uid = self.assets.uid_of(rel).unwrap_or(0);
-        let instance_id = self.spawn_prefab_from_template(
+        let instance_id = self.try_spawn_prefab_from_template(
             new_scene_id(),
             rel,
             uid,
@@ -169,7 +223,7 @@ impl World {
             template,
             &[],
             Mat4::from_translation(position),
-        );
+        )?;
         let instance = self
             .prefab_instances
             .iter()
@@ -238,6 +292,7 @@ impl World {
     /// шаблона остаётся чистым), id сущностей деривируются из
     /// (instance_id, template_id), трансформ инстанса композируется с
     /// корнем и мировыми позициями света/декалей/эмиттеров без хозяина.
+    #[cfg(test)]
     pub(crate) fn spawn_prefab_from_template(
         &mut self,
         instance_id: u64,
@@ -248,30 +303,52 @@ impl World {
         patches: &[GesPatch],
         instance_trs: Mat4,
     ) -> u64 {
-        // Файловые ассеты шаблона — в библиотеки мира (если их ещё нет).
-        self.ensure_template_assets(template);
+        self.try_spawn_prefab_from_template(instance_id, name, source_uid, source_path, template, patches, instance_trs)
+            .expect("valid prefab test fixture")
+    }
 
+    pub(crate) fn try_spawn_prefab_from_template(
+        &mut self,
+        instance_id: u64,
+        name: &str,
+        source_uid: u64,
+        source_path: String,
+        template: &SceneData,
+        patches: &[GesPatch],
+        instance_trs: Mat4,
+    ) -> Result<u64, String> {
+        self.try_spawn_prefab_from_template_reserved(
+            instance_id, name, source_uid, source_path, template, patches, instance_trs, None,
+        )
+    }
+
+    fn try_spawn_prefab_from_template_reserved(
+        &mut self,
+        instance_id: u64,
+        name: &str,
+        source_uid: u64,
+        source_path: String,
+        template: &SceneData,
+        patches: &[GesPatch],
+        instance_trs: Mat4,
+        reserved_holders: Option<&std::collections::HashSet<u64>>,
+    ) -> Result<u64, String> {
         let mut content = template.clone();
-        content.apply_patches(patches, &self.assets);
+        content.apply_spawn_patches(patches, &self.assets)?;
 
-        // Деривация id: (instance_id, template_id) → scene-id; карта нужна
-        // и для ремапа parent/attach.
-        let mut id_map: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
-        let mut derived: Vec<(u64, u64)> = Vec::new(); // (scene_id, template_id)
-        for e in content
-            .objects
-            .iter()
-            .map(|o| o.id)
-            .chain(content.groups.iter().map(|g| g.id))
-            .chain(content.lights.iter().map(|l| l.id))
-            .chain(content.decals.iter().map(|d| d.id))
-            .chain(content.audio.iter().map(|a| a.id))
-            .chain(content.particles.iter().map(|p| p.id))
-        {
-            let sid = crate::scene::derived_id(instance_id, e);
-            id_map.insert(e, sid);
-            derived.push((sid, e));
+        // Validate every ID before loading assets or mutating any live pool.
+        let derived: Vec<_> = content.prefab_template_ids()
+            .map(|tid| (crate::scene::derived_id(instance_id, tid), tid))
+            .collect();
+        if let Some(reserved) = reserved_holders {
+            if let Some(&(id, tid)) = derived.iter().find(|(id, _)| reserved.contains(id)) {
+                return Err(format!("префаб: ID {id} ноды {tid} экземпляра {instance_id} зарезервирован для экземпляра сцены"));
+            }
         }
+        self.validate_prefab_spawn_ids(instance_id, &derived)?;
+        let id_map: std::collections::HashMap<_, _> =
+            derived.iter().map(|&(sid, tid)| (tid, sid)).collect();
+        self.ensure_template_assets(&content);
 
         // Камеры шаблона (этап 21) спавном пока не поднимаются — warn,
         // чтобы автор видел, что камера осталась в файле.
@@ -293,299 +370,9 @@ impl World {
         // (instance_trs — ПОВЕРХ корневой ноды шаблона: масштаб/пивот корня
         // — часть контента шаблона), остальные — шаблонно-локальные
         // (композицию иерархии сделает recompute_hierarchy).
-        let mut root_entity = None;
-        for o in content.objects.iter() {
-            let id = id_map[&o.id];
-            let local = trs(
-                vec3(o.pos[0], o.pos[1], o.pos[2]),
-                vec3(o.rot_x, o.rot_y, o.rot_z),
-                vec3(o.scale[0], o.scale[1], o.scale[2]),
-            );
-            let world_local = if o.parent.is_none() {
-                if root_entity.is_none() {
-                    root_entity = Some(id);
-                }
-                instance_trs * local
-            } else {
-                local
-            };
-            // Шейдер материала (SG5): прогрузка до push (заём self на
-            // мутацию). SG16: .wgsl — рукописный шейдер, SG17: .gsm —
-            // материал-инстанс (каждый своим загрузчиком; uid — тот же
-            // механизм .meta).
-            let mut material = o.material.to_material(&self.textures, &self.textures_data);
-            if let Some(path) = &o.material.shader {
-                match self.load_shader_any(path) {
-                    Ok(uid) => material.shader = uid,
-                    Err(e) => {
-                        log::warn!("шейдер «{path}»: {e}");
-                        // Файл потерян: сентинел — розовый дефолт в кадре.
-                        material.shader = crate::world::MISSING_SHADER_UID;
-                    }
-                }
-            }
-            // Материал-ассет (43): прогрузка до push — как шейдер выше.
-            let material_asset = match &o.material.material {
-                Some(path) => match self.load_material_asset(path) {
-                    Ok(uid) => uid,
-                    Err(e) => {
-                        log::warn!("материал «{path}»: {e}");
-                        // Файл потерян: сентинел — маджента в кадре.
-                        crate::world::MISSING_MATERIAL_UID
-                    }
-                },
-                None => 0,
-            };
-            // Поверхности (41b): PBR-снимки + резолв шейдеров — шаблон
-            // несёт полный слот каждой поверхности.
-            let mut surface_mats = std::collections::BTreeMap::new();
-            for s in &o.surfaces {
-                let mut sm_material = s.material.to_material(&self.textures, &self.textures_data);
-                if let Some(path) = &s.material.shader {
-                    match self.load_shader_any(path) {
-                        Ok(uid) => sm_material.shader = uid,
-                        Err(e) => {
-                            log::warn!("поверхность {} «{}»: {e}", s.index, o.name);
-                            // Файл потерян: сентинел — розовый дефолт секции.
-                            sm_material.shader = crate::world::MISSING_SHADER_UID;
-                        }
-                    }
-                }
-                let sm_asset = match &s.material.material {
-                    Some(path) => self.load_material_asset(path).unwrap_or_else(|e| {
-                        log::warn!("поверхность {} «{}»: {e}", s.index, o.name);
-                        // Файл потерян: сентинел — секция рисуется маджентой.
-                        crate::world::MISSING_MATERIAL_UID
-                    }),
-                    None => 0,
-                };
-                surface_mats.insert(
-                    s.index,
-                    crate::world::SurfaceMat {
-                        material: sm_material,
-                        sg_params: s.material.sg_params.clone(),
-                        material_asset: sm_asset,
-                        material_params: s.material.params.clone(),
-                        transparent: false,
-                    },
-                );
-            }
-            // Визуальные скрипты (23b): прогрузка до push, список uid'ов.
-            let mut behavior_graph = Vec::new();
-            for path in &o.behavior_graph {
-                match self.load_behavior_graph(path) {
-                    Ok(uid) => behavior_graph.push(uid),
-                    Err(e) => log::warn!("{e}"),
-                }
-            }
-            let new_index = self.instances.len();
-            self.instances.push(WorldObject {
-                gameplay: crate::scene::remap_gameplay_entities(&o.gameplay, &id_map),
-                grass: None,
-                scatter: None,
-                sound_surfaces: o.sound_surfaces.clone(),
-                footsteps: o.footsteps.clone(),
-                interactable: o.interactable.clone(),
-                id,
-                name: o.name.clone(),
-                parent: o.parent.map(|p| id_map[&p]),
-                ragdoll: o.ragdoll,
-                local: world_local,
-                layer: o.layer,
-                instance: MeshInstance {
-                    lod_override: None,
-                    sg_params: o.material.sg_params.clone(),
-                    material_params: o.material.params.clone(),
-                    material_asset,
-                    mesh: crate::scene::resolve_mesh(&self.meshes, &o.mesh),
-                    transform: world_local,
-                    prev_transform: world_local,
-                    material,
-                    transparent: o.transparent,
-                    cast_shadows: o.cast_shadows,
-                    surface_mats,
-                    surface_params: o
-                        .surfaces
-                        .iter()
-                        .filter(|s| !s.params.is_empty())
-                        .map(|s| (s.index, s.params.clone()))
-                        .collect(),
-                    morph_weights: Vec::new(),
-                    reflection_probes: Default::default(),
-                    reflection_probe_anchor: 0,
-                },
-                physics: o.physics.map(crate::scene::physics_to_body),
-                nav_source: o.nav_source,
-                behavior_graph,
-                script_params: o.script_params.clone(),
-                enabled: o.enabled,
-                tags: o.tags.clone(),
-                canvas: o.canvas.clone(),
-            });
-            self.note_instance_inserted(new_index);
-        }
-        // Пустышки шаблона (этап 20): безродительские получают instance_trs
-        // (как корни-объекты), остальные — шаблонно-локальные.
-        for g in content.groups.iter() {
-            let id = id_map[&g.id];
-            let local = trs(
-                vec3(g.pos[0], g.pos[1], g.pos[2]),
-                vec3(g.rot_x, g.rot_y, g.rot_z),
-                vec3(g.scale[0], g.scale[1], g.scale[2]),
-            );
-            let world_local = if g.parent.is_none() {
-                instance_trs * local
-            } else {
-                local
-            };
-            // Скрипты шаблона: uid'ы по rel-путям (шаблоны хранят пути).
-            let uids: Vec<u64> = g
-                .behavior_graph
-                .iter()
-                .filter_map(|p| self.load_behavior_graph(p).ok())
-                .collect();
-            self.groups.push(GroupNode {
-                id,
-                name: g.name.clone(),
-                tags: g.tags.clone(),
-                parent: g.parent.map(|p| id_map[&p]),
-                local: world_local,
-                transform: world_local,
-                prev_transform: world_local,
-                behavior_graph: uids,
-                script_params: g.script_params.clone(),
-                canvas: g.canvas.clone(),
-                spline: g.spline.clone(),
-                reflection_plane: g.reflection_plane.clone(),
-            });
-        }
-        // A standalone mirror is a valid prefab even when it contains no mesh at all.
-        let root_entity = root_entity.or_else(|| content.groups.iter()
-            .find(|g| g.parent.is_none()).map(|g| id_map[&g.id]));
-        let root_entity = match root_entity {
-            Some(r) => r,
-            None => {
-                log::warn!(
-                    "префаб «{source_path}»: меш-нод нет — инстанс пуст (остались свет/декали/эмиттеры)"
-                );
-                0
-            }
-        };
-        // Свет: позиция композируется с инстансом (шаблонная — уже с
-        // предками шаблона, см. from_ges); ось конуса прожектора
-        // поворачивается линейной частью инстанса (этап 36). 39: инстанс
-        // запекается в local (свет-лист вне иерархии шаблона).
-        for l in &content.lights {
-            let local = Mat4::from_translation(
-                instance_trs.transform_point3(vec3(l.pos[0], l.pos[1], l.pos[2])),
-            );
-            // Скрипты шаблона: uid'ы по rel-путям (шаблоны хранят пути).
-            let uids: Vec<u64> = l
-                .behavior_graph
-                .iter()
-                .filter_map(|p| self.load_behavior_graph(p).ok())
-                .collect();
-            self.lights.push(PointLight {
-                id: id_map[&l.id],
-                name: l.name.clone(),
-                tags: l.tags.clone(),
-                parent: None,
-                local,
-                transform: local,
-                color: vec3(l.color[0], l.color[1], l.color[2]),
-                intensity: l.intensity,
-                radius: l.radius,
-                pulse: 1.0,
-                spot: compose_template_spot(l.spot, instance_trs),
-                cast_shadows: l.cast_shadows,
-                behavior_graph: uids,
-                script_params: l.script_params.clone(),
-            });
-        }
-        for d in &content.decals {
-            let c = instance_trs.transform_point3(vec3(d.center[0], d.center[1], d.center[2]));
-            let snapshot = stain(
-                c,
-                d.diameter,
-                vec3(d.color[0], d.color[1], d.color[2]),
-                d.alpha,
-                d.roughness,
-            );
-            self.decals.push(crate::world::DecalNode {
-                id: id_map[&d.id],
-                tags: d.tags.clone(),
-                parent: None,
-                local: snapshot.model,
-                snapshot,
-                material: d.material.clone(),
-            });
-        }
-        for a in &content.audio {
-            // Attach-эмиттер хранит ЛОКАЛЬНЫЙ offset — не композируется;
-            // бездомный — мировая позиция с трансформом инстанса.
-            let pos = if a.parent.is_some() {
-                vec3(a.pos[0], a.pos[1], a.pos[2])
-            } else {
-                instance_trs.transform_point3(vec3(a.pos[0], a.pos[1], a.pos[2]))
-            };
-            let local = Mat4::from_translation(pos);
-            self.emitters.push(AudioEmitter {
-                id: id_map[&a.id],
-                name: a.name.clone(),
-                tags: a.tags.clone(),
-                buffer: a.buffer.clone(),
-                bus: a.bus.clone(),
-                parent: a.parent.map(|p| id_map[&p]),
-                local,
-                transform: local,
-                gain: a.gain,
-                pitch: a.pitch,
-                looping: a.looping,
-                reference_distance: a.reference_distance,
-                max_distance: a.max_distance,
-                send_reverb: a.send_reverb,
-                send_echo: a.send_echo,
-                occlusion: a.occlusion,
-            });
-        }
-        // Частицы (этап 17): та же семантика attach, что у эмиттеров.
-        for pn in &content.particles {
-            if let Some(path) = pn.params.material.as_ref().filter(|p| !p.is_empty()) {
-                if let Err(e) = self.load_material_asset(path) {
-                    log::warn!("материал частиц префаба «{}»: {e}", pn.name);
-                }
-            }
-            let pos = if pn.parent.is_some() {
-                vec3(pn.pos[0], pn.pos[1], pn.pos[2])
-            } else {
-                instance_trs.transform_point3(vec3(pn.pos[0], pn.pos[1], pn.pos[2]))
-            };
-            let local = Mat4::from_translation(pos);
-            self.particles.push(ParticlesNode {
-                id: id_map[&pn.id],
-                name: pn.name.clone(),
-                tags: pn.tags.clone(),
-                parent: pn.parent.map(|p| id_map[&p]),
-                local,
-                transform: local,
-                params: pn.params.clone(),
-            });
-        }
-        // Stage 21: instantiate authored components with the same derived
-        // IDs as scene objects/groups. Attachment targets within the prefab
-        // must resolve to this instance, never another copy of the template.
-        for (&template_id, components) in &content.deformables {
-            if let Some(&id) = id_map.get(&template_id) {
-                let mut components = components.clone();
-                for attachment in &mut components.attachments {
-                    if let Some(&new_target) = id_map.get(&attachment.target_entity) {
-                        attachment.target_entity = new_target;
-                    }
-                }
-                self.deformable_scene.insert(id, components);
-            }
-        }
-        // Связи + запись инстанса.
+        self.materialize_prefab_subset(&content, instance_trs, &id_map, false);
+        let root_entity = content.objects.iter().find(|n| n.parent.is_none()).map(|n| id_map[&n.id])
+            .or_else(|| content.groups.iter().find(|n| n.parent.is_none()).map(|n| id_map[&n.id])).unwrap_or(0);
         let entity_ids: Vec<u64> = derived.iter().map(|(s, _)| *s).collect();
         for (sid, tid) in &derived {
             self.prefab_links.insert(
@@ -596,12 +383,16 @@ impl World {
                 },
             );
         }
+        self.prefab_reload.invalidate_index();
         self.prefab_instances.push(PrefabInstance {
             instance_id,
             name: name.to_string(),
             source_uid,
             source_path,
             patches: patches.to_vec(),
+            source_bytes: None,
+            source_dependencies: Default::default(),
+            spawn_transform: instance_trs,
             template: template.clone(),
             root_entity,
             entity_ids,
@@ -620,7 +411,40 @@ impl World {
             content.audio.len(),
             content.particles.len()
         );
-        instance_id
+        Ok(instance_id)
+    }
+
+    fn validate_prefab_spawn_ids(&self, instance_id: u64, derived: &[(u64, u64)]) -> Result<(), String> {
+        let mut incoming = std::collections::HashSet::with_capacity(derived.len() + 1);
+        if instance_id == 0 {
+            return Err("префаб: нулевой ID экземпляра".into());
+        }
+        incoming.insert(instance_id);
+        for &(id, template_id) in derived {
+            if template_id == 0 {
+                return Err(format!("префаб: нулевой ID ноды шаблона экземпляра {instance_id}"));
+            }
+            if id == 0 || !incoming.insert(id) {
+                return Err(format!("префаб: конфликт ID {id} внутри экземпляра {instance_id}"));
+            }
+        }
+        let occupied = self.instances.iter().map(|n| n.id)
+            .chain(self.groups.iter().map(|n| n.id))
+            .chain(self.cameras.iter().map(|n| n.id))
+            .chain(self.lights.iter().map(|n| n.id))
+            .chain(self.emitters.iter().map(|n| n.id))
+            .chain(self.particles.iter().map(|n| n.id))
+            .chain(self.decals.iter().map(|n| n.id))
+            .chain(self.post_volumes.iter().map(|n| n.id))
+            .chain(self.fog_volume_nodes.iter().map(|n| n.id))
+            .chain(self.reflection_probe_nodes.iter().map(|n| n.id))
+            .chain(self.scene_scatter.iter().map(|field| field.owner.id))
+            .chain(self.prefab_instances.iter().map(|n| n.instance_id))
+            .chain(self.unresolved_prefab_ids());
+        if let Some(id) = occupied.into_iter().find(|id| incoming.contains(id)) {
+            return Err(format!("префаб: ID {id} экземпляра {instance_id} уже занят в сцене"));
+        }
+        Ok(())
     }
 
     /// Дозагрузка файловых ассетов шаблона в библиотеки мира (то, чего
@@ -790,6 +614,7 @@ impl World {
     /// Пересобрать карту связей из списка инстансов (после структурного
     /// undo/redo — связи деривируются, снапшотить их не нужно).
     pub fn rebuild_prefab_links(&mut self) {
+        self.prefab_reload.invalidate_index();
         self.prefab_links.clear();
         let mut derived: Vec<(u64, u64)> = Vec::new();
         for inst in &self.prefab_instances {
@@ -847,17 +672,25 @@ impl World {
         let root_world = self.instances.iter().find(|o| o.id == inst.root_entity)
             .map(|o| o.instance.transform)
             .or_else(|| self.groups.iter().find(|g| g.id == inst.root_entity).map(|g| g.transform));
-        let Some(root_world) = root_world else { return Mat4::IDENTITY; };
+        let Some(root_world) = root_world else { return inst.spawn_transform; };
         let template_id = self.prefab_links.get(&inst.root_entity).map(|link| link.template_id);
         let is_root = |id| template_id.map_or_else(
             || crate::scene::derived_id(instance_id, id) == inst.root_entity,
             |template| template == id,
         );
-        let root_trs = inst.template.objects.iter().find(|n| is_root(n.id))
+        // An explicit root-transform patch belongs to the source, not the placement.
+        let mut effective;
+        let src = if inst.patches.iter().any(|p| matches!(p, GesPatch::Set { node, prop, .. } if is_root(*node) && prop.starts_with("transform."))) {
+            effective = inst.template.clone();
+            effective.apply_patches(&inst.patches, &self.assets);
+            &effective
+        } else { &inst.template };
+        let root_trs = src.objects.iter().find(|n| is_root(n.id))
             .map(|n| (n.pos, [n.rot_x,n.rot_y,n.rot_z], n.scale))
-            .or_else(|| inst.template.groups.iter().find(|n| is_root(n.id))
+            .or_else(|| src.groups.iter().find(|n| is_root(n.id))
                 .map(|n| (n.pos, [n.rot_x,n.rot_y,n.rot_z], n.scale)));
         let local = root_trs.map_or(Mat4::IDENTITY, |(p,r,s)| trs(p.into(),r.into(),s.into()));
+        if local.determinant().abs() < 1e-12 { return inst.spawn_transform; }
         root_world * local.inverse()
     }
 
@@ -927,6 +760,10 @@ impl World {
                     a.rot_z = t.rot_z;
                     a.scale = t.scale;
                 }
+                let ids = self.prefab_template_ids(inst);
+                a.gameplay = crate::scene::remap_gameplay_entities(&a.gameplay, &ids);
+                crate::scene::remap_script_params(&mut a.script_params, &ids);
+                a.refl_probe_anchor = a.refl_probe_anchor.map(|id| ids.get(&id).copied().unwrap_or(id));
                 crate::scene::diff_object(t, &a)
             }
             EntityValue::Group(g) => {
@@ -955,6 +792,7 @@ impl World {
                     a.rot_z = t.rot_z;
                     a.scale = t.scale;
                 }
+                crate::scene::remap_script_params(&mut a.script_params, &self.prefab_template_ids(inst));
                 crate::scene::diff_group(t, &a)
             }
             EntityValue::Light(l) => {
@@ -966,16 +804,7 @@ impl World {
                 else {
                     return Vec::new();
                 };
-                let mut a = crate::scene::author_light(self, l);
-                let p = self
-                    .instance_trs(link.instance_id)
-                    .inverse()
-                    .transform_point3(l.position());
-                a.pos = [
-                    crate::scene::trim_zero(p.x),
-                    crate::scene::trim_zero(p.y),
-                    crate::scene::trim_zero(p.z),
-                ];
+                let a = self.prefab_author_light(l, self.instance_trs(link.instance_id).inverse(), &self.prefab_template_ids(inst));
                 crate::scene::diff_light(t, &a)
             }
             // Декаль: центр/диаметр восстанавливаются из мировой матрицы
@@ -989,26 +818,7 @@ impl World {
                 else {
                     return Vec::new();
                 };
-                let c = self
-                    .instance_trs(link.instance_id)
-                    .inverse()
-                    .transform_point3(d.snapshot.model.w_axis.truncate());
-                let a = crate::scene::SceneDecal {
-                    id: d.id,
-                    tags: d.tags.clone(),
-                    parent: d.parent,
-                    center: [
-                        crate::scene::trim_zero(c.x),
-                        crate::scene::trim_zero(c.y),
-                        crate::scene::trim_zero(c.z),
-                    ],
-                    rot: crate::scene::decompose_trs(d.local).1.to_array(),
-                    diameter: d.snapshot.model.x_axis.length(),
-                    color: [d.snapshot.color.x, d.snapshot.color.y, d.snapshot.color.z],
-                    alpha: d.snapshot.alpha,
-                    roughness: d.snapshot.roughness,
-                    material: d.material.clone(),
-                };
+                let a = self.prefab_author_decal(d, self.instance_trs(link.instance_id).inverse(), &self.prefab_template_ids(inst));
                 crate::scene::diff_decal(t, &a)
             }
             EntityValue::Emitter(e) => {
@@ -1071,91 +881,36 @@ impl World {
 
     /// Значение сущности из ЧИСТОГО шаблона (без патчей) — мишень revert.
     /// Зеркало спавна: те же композиции и деривация id.
-    pub(crate) fn template_entity_value(&self, link: PrefabLink) -> Option<EntityValue> {
+    pub(crate) fn template_entity_value(&mut self, link: PrefabLink) -> Option<EntityValue> {
+        self.prefab_entity_from_revision(link, None)
+    }
+
+    /// Materialize a single node from the base or an effective override revision.
+    pub(crate) fn prefab_entity_from_revision(&mut self, link: PrefabLink, revision: Option<&SceneData>) -> Option<EntityValue> {
         let inst = self
             .prefab_instances
             .iter()
             .find(|i| i.instance_id == link.instance_id)?;
+        let tmpl = revision.unwrap_or(&inst.template);
         let itr = self.instance_trs(link.instance_id);
         let sid = crate::scene::derived_id(inst.instance_id, link.template_id);
-        if let Some(t) = inst
-            .template
+        if let Some(t) = tmpl
             .objects
             .iter()
             .find(|o| o.id == link.template_id)
         {
-            let local = trs(
-                vec3(t.pos[0], t.pos[1], t.pos[2]),
-                vec3(t.rot_x, t.rot_y, t.rot_z),
-                vec3(t.scale[0], t.scale[1], t.scale[2]),
-            );
-            let world_local = if t.parent.is_none() {
-                itr * local
-            } else {
-                local
-            };
-            let id_map: std::collections::HashMap<u64, u64> = inst
-                .template
-                .objects
-                .iter()
-                .map(|object| object.id)
-                .chain(inst.template.groups.iter().map(|group| group.id))
-                .map(|id| (id, crate::scene::derived_id(inst.instance_id, id)))
-                .collect();
-            return Some(EntityValue::Object(WorldObject {
-                gameplay: crate::scene::remap_gameplay_entities(&t.gameplay, &id_map),
-                id: sid,
-                name: t.name.clone(),
-                ragdoll: t.ragdoll,
-                parent: t
-                    .parent
-                    .map(|p| crate::scene::derived_id(inst.instance_id, p)),
-                tags: Vec::new(),
-                layer: 0,
-                local: world_local,
-                scatter: None,
-                instance: MeshInstance {
-                    lod_override: None,
-                    sg_params: t.material.sg_params.clone(),
-                    material_params: t.material.params.clone(),
-                    // 43: без прогрузки — только uid-lookup по пути шаблона.
-                    material_asset: t
-                        .material
-                        .material
-                        .as_ref()
-                        .and_then(|p| self.material_asset_uid_of(p))
-                        .unwrap_or(0),
-                    mesh: crate::scene::resolve_mesh(&self.meshes, &t.mesh),
-                    transform: world_local,
-                    prev_transform: world_local,
-                    material: t.material.to_material(&self.textures, &self.textures_data),
-                    transparent: t.transparent,
-                    cast_shadows: t.cast_shadows,
-                    surface_mats: std::collections::BTreeMap::new(),
-                    surface_params: std::collections::BTreeMap::new(),
-                    morph_weights: Vec::new(),
-                    reflection_probes: Default::default(),
-                    reflection_probe_anchor: 0,
-                },
-                physics: t.physics.map(crate::scene::physics_to_body),
-                nav_source: t.nav_source,
-                behavior_graph: t
-                    .behavior_graph
-                    .iter()
-                    .filter_map(|p| self.behavior_uid_of(p))
-                    .collect(),
-                script_params: t.script_params.clone(),
-                enabled: t.enabled,
-                grass: t.grass.clone(),
-                sound_surfaces: t.sound_surfaces.clone(),
-                footsteps: t.footsteps.clone(),
-                interactable: t.interactable.clone(),
-
-                canvas: t.canvas.clone(),
-            }));
+            let object = t.clone();
+            let id_map = inst.template_id_map();
+            let mut value = self.materialize_prefab_object(&object, itr, &id_map);
+            // Morph weights come from the live animation, not SceneObject/.gesp.
+            if let Some(current) = self.index_of_id(sid).map(|i| &self.instances[i]) {
+                if current.instance.mesh == value.instance.mesh {
+                    value.instance.morph_weights.clone_from(&current.instance.morph_weights);
+                }
+            }
+            return Some(EntityValue::Object(value));
         }
-        if let Some(t) = inst
-            .template
+        if let Some(t) = tmpl
             .groups
             .iter()
             .find(|g| g.id == link.template_id)
@@ -1185,66 +940,48 @@ impl World {
                     .iter()
                     .filter_map(|p| self.behavior_uid_of(p))
                     .collect(),
-                script_params: t.script_params.clone(),
+                script_params: materialize::instance_script_params(&t.script_params, &inst.template_id_map()),
                 canvas: t.canvas.clone(),
                 spline: t.spline.clone(),
                 reflection_plane: t.reflection_plane.clone(),
             }));
         }
-        if let Some(t) = inst
-            .template
+        if let Some(t) = tmpl
             .lights
             .iter()
             .find(|l| l.id == link.template_id)
         {
-            let local =
-                Mat4::from_translation(itr.transform_point3(vec3(t.pos[0], t.pos[1], t.pos[2])));
+            let (local, spot) = materialize::prefab_light_local(t, itr);
             return Some(EntityValue::Light(PointLight {
                 id: sid,
                 name: t.name.clone(),
                 tags: t.tags.clone(),
-                parent: None,
+                parent: t.parent.map(|id| crate::scene::derived_id(inst.instance_id, id)),
                 local,
                 transform: local,
                 color: vec3(t.color[0], t.color[1], t.color[2]),
                 intensity: t.intensity,
                 radius: t.radius,
                 pulse: 1.0,
-                spot: compose_template_spot(t.spot, itr),
+                spot,
                 cast_shadows: t.cast_shadows,
                 behavior_graph: t
                     .behavior_graph
                     .iter()
                     .filter_map(|p| self.behavior_uid_of(p))
                     .collect(),
-                script_params: t.script_params.clone(),
+                script_params: materialize::instance_script_params(&t.script_params, &inst.template_id_map()),
             }));
         }
-        if let Some(t) = inst
-            .template
+        if let Some(t) = tmpl
             .decals
             .iter()
             .find(|d| d.id == link.template_id)
         {
-            let c = itr.transform_point3(vec3(t.center[0], t.center[1], t.center[2]));
-            let snapshot = stain(
-                c,
-                t.diameter,
-                vec3(t.color[0], t.color[1], t.color[2]),
-                t.alpha,
-                t.roughness,
-            );
-            return Some(EntityValue::Decal(crate::world::DecalNode {
-                id: sid,
-                tags: t.tags.clone(),
-                parent: None,
-                local: snapshot.model,
-                snapshot,
-                material: t.material.clone(),
-            }));
+            let parent = t.parent.map(|id| crate::scene::derived_id(inst.instance_id, id));
+            return Some(EntityValue::Decal(materialize::prefab_decal(t, itr, sid, parent)));
         }
-        if let Some(t) = inst
-            .template
+        if let Some(t) = tmpl
             .audio
             .iter()
             .find(|a| a.id == link.template_id)
@@ -1276,8 +1013,7 @@ impl World {
                 occlusion: t.occlusion,
             }));
         }
-        if let Some(t) = inst
-            .template
+        if let Some(t) = tmpl
             .particles
             .iter()
             .find(|p| p.id == link.template_id)
@@ -1307,22 +1043,42 @@ impl World {
     /// сущности авторуются, id/parent/attach ремапятся в пространство
     /// шаблона, свет/декали/бездомные эмиттеры переводятся в локаль
     /// шаблона. Чистая функция над миром — тестируется без записи диска.
+    fn prefab_template_ids(&self, inst: &PrefabInstance) -> std::collections::HashMap<u64, u64> {
+        inst.entity_ids.iter().filter_map(|&id| {
+            let link = self.prefab_links.get(&id)?;
+            (link.instance_id == inst.instance_id).then_some((id, link.template_id))
+        }).collect()
+    }
+
+    fn prefab_author_light(&self, light: &PointLight, inv: Mat4, ids: &HashMap<u64,u64>) -> crate::scene::SceneLight {
+        let mut a = crate::scene::author_light(self, light);
+        if light.parent.is_none() {
+            a.pos = inv.transform_point3(light.local.w_axis.truncate()).to_array().map(crate::scene::trim_zero);
+            a.spot = a.spot.and_then(|spot| compose_template_spot(Some(spot), inv))
+                .map(|s| crate::scene::SceneSpot { yaw:s.yaw,pitch:s.pitch,angle:s.angle_deg,soft:s.softness });
+        }
+        a.parent = light.parent.and_then(|p| ids.get(&p).copied());
+        crate::scene::remap_script_params(&mut a.script_params, ids);
+        a
+    }
+
+    fn prefab_author_decal(&self, d:&DecalNode, inv:Mat4, ids:&HashMap<u64,u64>) -> crate::scene::SceneDecal {
+        let local = if d.parent.is_none() {inv*d.local} else {d.local};
+        let (p,r,s) = crate::scene::decompose_trs(local);
+        crate::scene::SceneDecal { id:d.id,tags:d.tags.clone(),parent:d.parent.and_then(|p| ids.get(&p).copied()),
+            center:p.to_array().map(crate::scene::trim_zero),rot:r.to_array().map(crate::scene::trim_zero),
+            diameter:crate::scene::trim_zero(s.x),color:d.snapshot.color.to_array(),alpha:d.snapshot.alpha,
+            roughness:d.snapshot.roughness,material:d.material.clone() }
+    }
+
     pub(crate) fn instance_content_scene(&self, inst: &PrefabInstance) -> SceneData {
         let itr_inv = self.instance_trs(inst.instance_id).inverse();
-        let id2tid = |sid: u64| -> u64 {
-            self.prefab_links
-                .get(&sid)
-                .filter(|l| l.instance_id == inst.instance_id)
-                .map(|l| l.template_id)
-                .unwrap_or(sid)
+        let map = self.prefab_template_ids(inst);
+        let remap_parents = |p: Option<u64>, ids: &std::collections::HashMap<u64, u64>| {
+            p.and_then(|x| ids.get(&x).copied())
         };
-        let remap_parents = |p: Option<u64>, map: &std::collections::HashMap<u64, u64>| {
-            p.and_then(|x| map.get(&x).copied())
-        };
-        let mut map: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
-        for sid in &inst.entity_ids {
-            map.insert(*sid, id2tid(*sid));
-        }
+        let mut content = inst.template.clone();
+        content.apply_patches(&inst.patches, &self.assets);
         let mut objects = Vec::new();
         let mut groups = Vec::new();
         let mut lights = Vec::new();
@@ -1334,11 +1090,48 @@ impl World {
             if let Some(idx) = self.instances.iter().position(|o| o.id == *sid) {
                 if let Some(mut o) = crate::scene::author_object(self, idx) {
                     o.id = map[&o.id];
+                    o.gameplay = crate::scene::remap_gameplay_entities(&o.gameplay, &map);
+                    crate::scene::remap_script_params(&mut o.script_params, &map);
+                    if let Some(anchor) = o.refl_probe_anchor.as_mut() {
+                        if let Some(tid) = map.get(anchor) { *anchor = *tid; }
+                    }
+                    // If the runtime cannot instantiate an authored resource, do not erase it on Apply.
+                    if let Some(t) = content.objects.iter().find(|t| t.id == o.id) {
+                        retain_unloaded_scripts(&mut o.behavior_graph, &t.behavior_graph, self);
+                        // Preserve original asset refs when the dependency is missing in this session.
+                        if self.meshes.id_of(&t.mesh).is_none() { o.mesh.clone_from(&t.mesh); }
+                        retain_missing_material_refs(self, &mut o.material, &t.material);
+                        for authored in &t.surfaces {
+                            match o.surfaces.iter_mut().find(|s| s.index == authored.index) {
+                                Some(live) => retain_missing_material_refs(self, &mut live.material,&authored.material),
+                                None => o.surfaces.push(authored.clone()),
+                            }
+                        }
+                        o.grass = o.grass.or_else(|| t.grass.clone());
+                        o.scatter = o.scatter.or_else(|| t.scatter.clone());
+                        if self.animators.iter().all(|a| a.instance != idx) {
+                            o.animation.clone_from(&t.animation);
+                        }
+                        // A skinned mesh can have a valid Animator even when just one
+                        // authored dependency failed to load; preserve each failure independently.
+                        macro_rules! keep_failed_ref {
+                            ($field:ident, $paths:ident, $assets:ident) => {
+                                if o.$field.is_none() && t.$field.as_ref().is_some_and(|r|
+                                    !self.$assets.contains_key(&r.uid)
+                                    && !self.$paths.iter().any(|(id,p)| p == &r.path && self.$assets.contains_key(id))) {
+                                    o.$field.clone_from(&t.$field);
+                                }
+                            };
+                        }
+                        keep_failed_ref!(animation_nla,nla_paths,nla_assets);
+                        keep_failed_ref!(animation_machine,machine_paths,machines);
+                        keep_failed_ref!(skeleton,skeleton_paths,skeleton_assets);
+                    }
                     o.parent = remap_parents(o.parent, &map);
                     // Корень: в шаблон идёт его ШАБЛОННАЯ локаль (itr⁻¹ ∘
                     // root.world), не мировой трансформ — пивот/масштаб
                     // корня не размазываются по инстансам при apply.
-                    if *sid == inst.root_entity {
+                    if o.parent.is_none() {
                         let root_world = self.instances[idx].instance.transform;
                         let (p, rot, s) = crate::scene::decompose_trs(itr_inv * root_world);
                         o.pos = [
@@ -1374,35 +1167,29 @@ impl World {
                         a.rot_z = crate::scene::trim_zero(rot.z);
                         a.scale = [sc.x, sc.y, sc.z];
                     }
+                    if let Some(t) = content.groups.iter().find(|g| g.id == a.id) {
+                        retain_unloaded_scripts(&mut a.behavior_graph, &t.behavior_graph, self);
+                    }
+                    crate::scene::remap_script_params(&mut a.script_params, &map);
                     groups.push(a);
                 }
                 continue;
             }
             // Свет: позиция — обратно в локаль шаблона.
             if let Some(l) = self.lights.iter().find(|l| l.id == *sid) {
-                let mut a = crate::scene::author_light(self, l);
-                let p = itr_inv.transform_point3(l.position());
-                a.pos = [
-                    crate::scene::trim_zero(p.x),
-                    crate::scene::trim_zero(p.y),
-                    crate::scene::trim_zero(p.z),
-                ];
-                a.id = map[&a.id];
+                let mut a = self.prefab_author_light(l, itr_inv, &map);
+                a.id = map[sid];
+                if let Some(t) = content.lights.iter().find(|t| t.id == a.id) {
+                    retain_unloaded_scripts(&mut a.behavior_graph, &t.behavior_graph, self);
+                }
                 lights.push(a);
                 continue;
             }
             // Декали.
-            if let Some(di) = self.decals.iter().position(|d| d.id == *sid) {
-                if let Some(mut d) = crate::scene::author_decal(self, di) {
-                    let p = itr_inv.transform_point3(vec3(d.center[0], d.center[1], d.center[2]));
-                    d.center = [
-                        crate::scene::trim_zero(p.x),
-                        crate::scene::trim_zero(p.y),
-                        crate::scene::trim_zero(p.z),
-                    ];
-                    d.id = map[&d.id];
-                    decals.push(d);
-                }
+            if let Some(d) = self.decals.iter().find(|d| d.id == *sid) {
+                let mut authored = self.prefab_author_decal(d, itr_inv, &map);
+                authored.id = map[sid];
+                decals.push(authored);
                 continue;
             }
             // Эмиттеры: attach хранит локальный offset — не вычитается.
@@ -1437,21 +1224,34 @@ impl World {
                 particles.push(a);
             }
         }
-        crate::scene::content_scene(
-            inst.name.clone(),
-            objects,
-            lights,
-            decals,
-            audio,
-            particles,
-            groups,
-            // Камеры в шаблоны префабов не попадают (спавн их не поднимает).
-            Vec::new(),
-        )
+        // Keep scene-level data and unsupported node types from the authored template.
+        // Overwrite only the collections materialized by spawn.
+        content.objects = objects;
+        content.groups = groups;
+        content.lights = lights;
+        content.decals = decals;
+        content.audio = audio;
+        content.particles = particles;
+        for (&sid, &tid) in &map {
+            match self.deformable_scene.get(&sid) {
+                Some(component) => {
+                    let mut authored = component.clone();
+                    for attachment in &mut authored.attachments {
+                        if let Some(&target) = map.get(&attachment.target_entity) {
+                            attachment.target_entity = target;
+                        }
+                    }
+                    content.deformables.insert(tid, authored);
+                }
+                None => { content.deformables.remove(&tid); }
+            }
+        }
+        content
     }
 
     /// Применить инстанс к префабу без записи файла: патчи снимаются,
     /// кэш шаблона := живой контент. Тестируемое ядро apply.
+    #[cfg(test)]
     pub fn prepare_instance_apply(
         &mut self,
         i: usize,
@@ -1475,32 +1275,6 @@ impl World {
         Ok((before, after))
     }
 
-    /// Применить инстанс к префабу («Apply all», Flax): живой контент
-    /// вписывается в шаблон (id нод — шаблонные, патчи впечатываются),
-    /// файл .gesp перезаписывается, патчи инстанса снимаются — он теперь
-    /// совпадает с файлом. Правка списка инстансов возвращается для
-    /// undo-команды; запись файла в историю не попадает (как Ctrl+S).
-    pub fn apply_instance_to_prefab(
-        &mut self,
-        i: usize,
-    ) -> Result<(Vec<PrefabInstance>, Vec<PrefabInstance>), String> {
-        let source_path = self
-            .prefab_instances
-            .get(i)
-            .ok_or("инстанс не найден")?
-            .source_path
-            .clone();
-        let (before, after) = self.prepare_instance_apply(i)?;
-        // Шаблон перезаписывается живым контентом (патчи уже впечатаны).
-        let template = &after.get(i).ok_or("инстанс не найден")?.template;
-        let disk = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&source_path);
-        template
-            .save_ges(disk.to_str().unwrap_or(&source_path), Some(&self.assets))
-            .map_err(|e| format!("запись «{source_path}»: {e}"))?;
-        log::info!("инстанс применён к префабу «{source_path}»");
-        Ok((before, after))
-    }
-
     /// Создать префаб из поддерева объекта: авторский снимок живых сущностей
     /// (id нод = текущие scene-id), запись assets/prefabs/<имя>.gesp с
     /// meta-uid. Возвращает путь относительно assets/.
@@ -1510,80 +1284,17 @@ impl World {
     }
 
     pub(crate) fn create_node_prefab(&mut self, root_id: u64, name: &str) -> Result<String, String> {
-        // Поддерево: корень + потомки в порядке дерева (родители раньше
-        // детей — файл читается рекурсивно, порядок важен).
-        let mut ids = vec![root_id];
-        loop {
-            let mut grew = false;
-            for o in &self.instances {
-                if !ids.contains(&o.id) && o.parent.is_some_and(|p| ids.contains(&p)) {
-                    ids.push(o.id);
-                    grew = true;
-                }
-            }
-            for g in &self.groups {
-                if !ids.contains(&g.id) && g.parent.is_some_and(|p| ids.contains(&p)) {
-                    ids.push(g.id);
-                    grew = true;
-                }
-            }
-            if !grew {
-                break;
-            }
-        }
-        let objects: Vec<_> = ids
-            .iter()
-            .filter_map(|id| self.index_of_id(*id))
-            .filter_map(|i| crate::scene::author_object(self, i))
-            .collect();
-        let groups: Vec<_> = ids
-            .iter()
-            .filter_map(|id| self.groups.iter().position(|g| g.id == *id))
-            .filter_map(|i| crate::scene::author_group(self, i))
-            .collect();
-        if objects.is_empty() && groups.is_empty() {
-            return Err("поддерево не авторовалось".into());
-        }
-        let scene = crate::scene::content_scene(
-            name.to_string(),
-            objects,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            groups,
-            // Камеры в префаб-шаблоны не попадают (спавн их не поднимает).
-            Vec::new(),
-        );
-        // Имя файла: пробелы и разделители → '_'.
-        let safe: String = name
-            .trim()
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let rel = format!("prefabs/{safe}.gesp");
-        let dir = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join("prefabs");
-        std::fs::create_dir_all(&dir).map_err(|e| format!("prefabs/: {e}"))?;
-        let disk = dir.join(format!("{safe}.gesp"));
-        scene
-            .save_ges(disk.to_str().unwrap_or(&rel), Some(&self.assets))
-            .map_err(|e| format!("запись «{rel}»: {e}"))?;
-        // uid-паспорт нового ассета + рескан реестра.
-        if let Some(kind) = crate::asset_ids::meta_kind_of(&format!("{safe}.gesp")) {
-            crate::asset_ids::ensure_uid(&disk, kind);
-            self.assets
-                .rescan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
-        }
-        log::info!(
-            "префаб «{name}» записан в {rel} ({} нод)",
-            scene.objects.len()
-        );
-        Ok(rel)
+        self.create_hierarchy_prefab_in(&[root_id], name, std::path::Path::new(crate::asset_ids::ASSETS_ROOT))
     }
 }
+
+#[cfg(test)]
+mod apply_tests;
+
+mod apply_transaction;
+mod property;
+mod apply_document;
+pub(crate) use apply_transaction::PrefabApplyTransaction;
+
+#[cfg(test)]
+mod create_tests;
