@@ -503,6 +503,7 @@ fn node_collapse_body_and_preview_independent() {
     };
     let mut previews = Default::default();
     let mut viewer = GraphViewer {
+        reroute_wire_types: Default::default(),
         mip_stages: Default::default(),
         events: &mut Events::default(),
         kind: SgKind::Surface,
@@ -522,7 +523,6 @@ fn node_collapse_body_and_preview_independent() {
         previews: &mut previews,
         previews_on: true,
         pending_pan: egui::Vec2::ZERO,
-        pin_pos: HashMap::new(),
         node_rects: HashMap::new(),
     };
     let (nid3, nid2) = (node(&session, 3), node(&session, 2));
@@ -2326,7 +2326,7 @@ fn mat_preview_requests_with_mesh_choice() {
 /// через новую ноду-рерут, прямой провод исчезает; дистанция до
 /// отрезка — концы/середина/мимо.
 #[test]
-fn reroute_insert_and_segment_distance() {
+fn reroute_insert_replaces_only_the_named_wire() {
     let mut snarl = Snarl::new();
     let n_out = snarl.insert_node(
         egui::pos2(0.0, 0.0),
@@ -2364,13 +2364,7 @@ fn reroute_insert_and_segment_distance() {
         input: 1,
     };
     assert!(insert_reroute_in_wire(&mut snarl, 8, out, fake, egui::pos2(0.0, 0.0)).is_none());
-    // Дистанция до отрезка.
-    let (a, b) = (egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0));
-    assert_eq!(dist_to_segment(egui::pos2(50.0, 0.0), a, b), 0.0);
-    assert_eq!(dist_to_segment(egui::pos2(50.0, 8.0), a, b), 8.0);
-    // Проекция мимо отрезка — до ближнего конца.
-    assert!((dist_to_segment(egui::pos2(-30.0, 4.0), a, b) - 30.265).abs() < 0.01);
-    assert_eq!(dist_to_segment(egui::pos2(130.0, 0.0), a, b), 30.0);
+
 }
 
 /// Рерут Unity-стиля: ЛКМ-драг за точку двигает рерут, соседняя нода
@@ -5974,6 +5968,7 @@ fn assert_texture_canvas_mip_combo_at_zoom(kind: SgNodeKind, initial_port: usize
     let mut previews = Default::default();
     let mut events = Events::default();
     let mut viewer = GraphViewer {
+        reroute_wire_types: Default::default(),
         mip_stages: Default::default(),
         events: &mut events,
         kind: SgKind::Surface,
@@ -5993,7 +5988,6 @@ fn assert_texture_canvas_mip_combo_at_zoom(kind: SgNodeKind, initial_port: usize
         previews: &mut previews,
         previews_on: false,
         pending_pan: egui::Vec2::ZERO,
-        pin_pos: HashMap::new(),
         node_rects: HashMap::new(),
     };
     assert!(

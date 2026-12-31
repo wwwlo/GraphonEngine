@@ -28,6 +28,9 @@ pub struct PinWireInfo {
     /// Desired color of the wire.
     pub color: Color32,
 
+    /// Type-specific multiplier of the graph wire width (1.0 is neutral).
+    pub width_scale: f32,
+
     /// Desired style of the wire.
     /// Zoomed with current scale.
     pub style: WireStyle,
@@ -98,6 +101,9 @@ pub struct PinInfo {
     /// If `None`, the pin's fill color is used.
     pub wire_color: Option<Color32>,
 
+    /// Optional type-specific wire width multiplier; does not change the pin size.
+    pub wire_width_scale: Option<f32>,
+
     /// Style of the wire connected to the pin.
     pub wire_style: Option<WireStyle>,
 
@@ -131,6 +137,13 @@ impl PinInfo {
     #[must_use]
     pub const fn with_wire_style(mut self, wire_style: WireStyle) -> Self {
         self.wire_style = Some(wire_style);
+        self
+    }
+
+    /// Sets the type-specific wire width as a multiplier of the graph wire width.
+    #[must_use]
+    pub const fn with_wire_width_scale(mut self, width_scale: f32) -> Self {
+        self.wire_width_scale = Some(width_scale);
         self
     }
 
@@ -214,6 +227,9 @@ impl PinInfo {
 
         PinWireInfo {
             color: self.wire_color.unwrap_or(fill),
+            width_scale: self.wire_width_scale
+                .filter(|scale| scale.is_finite() && *scale > 0.0)
+                .unwrap_or(1.0),
             style: self
                 .wire_style
                 .unwrap_or_else(|| snarl_style.get_wire_style()),

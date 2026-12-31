@@ -161,9 +161,13 @@ fn fade_is_default(v: &f32) -> bool {
     (v - 1.0).abs() < 1e-6
 }
 
+fn is_zero_component_id(id:&u64)->bool{*id==0}
+
 /// Рантайм одного назначенного графа (сущность × uid .geb).
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
 pub struct BgInstanceSave {
+    #[serde(default,skip_serializing_if="is_zero_component_id")]
+    pub component_id:u64,
     pub entity: u64,
     pub graph_uid: u64,
     pub rt: crate::behavior_graph::BgRuntimeSave,
@@ -583,6 +587,7 @@ impl World {
                 .iter()
                 .filter(|p| ids.contains(&p.entity))
                 .map(|p| BgInstanceSave {
+                    component_id: p.component_id,
                     entity: p.entity,
                     graph_uid: p.graph_uid,
                     rt: crate::behavior_graph::save_runtime(
@@ -628,7 +633,7 @@ impl World {
             || !state.ragdolls.is_empty()
             || state.bg.iter().any(|g| {
                 !ids.contains(&g.entity)
-                    || !graphs.insert((g.entity, g.graph_uid))
+                    || !graphs.insert((g.entity, g.graph_uid, g.component_id))
                     || g.rt.pending.iter().any(|(due, _)| !due.is_finite())
             })
             || state
@@ -681,7 +686,8 @@ impl World {
             .play_bg
             .iter()
             .map(|p| BgInstanceSave {
-                entity: p.entity,
+                component_id: p.component_id,
+                    entity: p.entity,
                 graph_uid: p.graph_uid,
                 rt: crate::behavior_graph::save_runtime(&p.rt, &p.plan.graph, &reg, name),
             })
@@ -1125,7 +1131,7 @@ impl World {
         }
         let mut graphs = BTreeSet::new();
         for state in &runtime.bg {
-            if !graphs.insert((state.entity, state.graph_uid))
+            if !graphs.insert((state.entity, state.graph_uid, state.component_id))
                 || state.rt.pending.iter().any(|(due, _)| !due.is_finite())
             {
                 return Err(format!("invalid Behavior instance {}", state.entity));
@@ -1190,15 +1196,24 @@ impl World {
         let reg = crate::behavior_graph::bg_registry();
         let mut play_bg = std::mem::take(&mut self.play_bg);
         for inst in &save.runtime.bg {
+            if let Some(idx)=self.vehicle_object_index(inst.entity) {
+                let o=&self.instances[idx];
+                if (inst.component_id!=0 || o.behavior_graph.contains(&inst.graph_uid))
+                    && !o.active_graph_slots().iter().any(|slot|slot.uid==inst.graph_uid
+                        && (inst.component_id==0 || slot.id==inst.component_id)) {
+                    continue;
+                }
+            }
             if !play_bg
                 .iter()
-                .any(|p| p.entity == inst.entity && p.graph_uid == inst.graph_uid)
+                .any(|p| p.entity == inst.entity && p.graph_uid == inst.graph_uid && (inst.component_id==0 || p.component_id==inst.component_id))
             {
                 if self.behavior_graphs.contains_key(&inst.graph_uid)
                     && self.entity_exists(inst.entity)
                 {
                     if let Some(plan) = self.bg_plan(inst.graph_uid) {
                         play_bg.push_back(crate::world::PlayBg {
+                            component_id: inst.component_id,
                             entity: inst.entity,
                             graph_uid: inst.graph_uid,
                             rt: crate::behavior_graph::BgRuntime::from_graph(&plan.graph),
@@ -1220,7 +1235,7 @@ impl World {
             }
             let Some(p) = play_bg
                 .iter_mut()
-                .find(|p| p.entity == inst.entity && p.graph_uid == inst.graph_uid)
+                .find(|p| p.entity == inst.entity && p.graph_uid == inst.graph_uid && (inst.component_id==0 || p.component_id==inst.component_id))
             else {
                 continue;
             };

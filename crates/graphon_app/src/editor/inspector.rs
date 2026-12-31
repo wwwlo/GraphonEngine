@@ -260,6 +260,8 @@ mod local_post_assets;
 mod local_post_profile;
 mod material_pass_advanced;
 mod object;
+mod components;
+pub(crate) mod audio_source;
 mod object_material;
 mod script_section;
 mod shader_rows_cache;
@@ -276,7 +278,7 @@ mod vehicle;
 mod widgets;
 
 pub(crate) use deformable::*;
-pub(crate) use gameplay::*;
+
 pub(crate) use inspect_camera::*;
 pub(crate) use inspect_particles::*;
 pub(crate) use inspect_world::*;
@@ -364,12 +366,26 @@ pub(crate) fn inspect_emitter(
     let mut reverb = before.send_reverb;
     let mut echo = before.send_echo;
     let mut occlusion = before.occlusion;
+    let mut source = before.source;
     let mut tags = before.tags.clone();
 
     let mut dirty = name_edit_ui(ui, &mut name_edit);
     type_id_rows_ui(ui, type_label_of(EntitySlot::Emitter(ei)), before.id);
     ui.add_space(4.0);
     section_ui(ui, "emitter_sound", "Звук", |ui| {
+        dirty |= ui.checkbox(&mut source.enabled, "Источник включён").changed();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Режим");
+            let previous = source.spatial;
+            dirty |= ui.selectable_value(&mut source.spatial, false, "2D").changed();
+            dirty |= ui.selectable_value(&mut source.spatial, true, "3D").changed();
+            if !previous && source.spatial { source.spatialize_stereo = true; }
+        });
+        dirty |= ui.checkbox(&mut source.play_on_awake, "Играть при запуске").changed();
+        dirty |= ui.checkbox(&mut source.editor_autoplay, "Автовоспроизведение в редакторе").changed();
+        if source.spatial {
+            dirty |= ui.checkbox(&mut source.spatialize_stereo, "Позиционировать стереоклип в 3D").changed();
+        }
         // Буфер (39): дропдаун по библиотеке звука — окна «Звук» больше
         // нет, смена переехала сюда (до этого буфер правился только .ges).
         let keys: Vec<String> = (0..world.audio_buffers.len())
@@ -399,7 +415,9 @@ pub(crate) fn inspect_emitter(
         });
         if let Some(idx) = world.audio_buffers.id_of(&buffer) {
             let a = world.audio_buffers.asset(idx);
-            let kind = if a.channels >= 2 {
+            let kind = if a.channels >= 2 && source.spatial && source.spatialize_stereo {
+                "стерео → моно для 3D"
+            } else if a.channels >= 2 {
                 "стерео — без 3D-панорамы"
             } else {
                 "моно"
@@ -473,7 +491,9 @@ pub(crate) fn inspect_emitter(
     after.tags = tags;
     after.buffer = buffer;
     after.bus = bus;
-    after.local = Mat4::from_translation(pos);
+    after.source = source;
+    after.local.w_axis = pos.extend(1.0);
+    if !source.enabled { world.audio_source_transport.remove(&before.id); }
     after.gain = gain;
     after.pitch = pitch;
     after.looping = looping;

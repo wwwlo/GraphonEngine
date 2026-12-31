@@ -5,6 +5,7 @@ use super::*;
 /// synchronizes its variable-size inputs only when opened. No WorldObject is stored here.
 #[derive(Default)]
 pub(crate) struct ObjectInspectorDraft {
+    pub(super) component_cache: super::components::RowCache,
     source: Option<(u64, u64)>, // scene serial + stable object ID, not its index
     pub(crate) name_edit: String,
     pub(crate) dirty_name: bool,
@@ -150,12 +151,12 @@ impl ObjectInspectorDraft {
         }
     }
 
-    fn sync_sound(&mut self, obj: &WorldObject) {
+    pub(super) fn sync_sound(&mut self, obj: &WorldObject) {
         sync_value(&mut self.sound_default, &obj.sound_surfaces.default);
         sync_value(&mut self.sound_by_name, &obj.sound_surfaces.by_name);
         sync_value(&mut self.sound_by_index, &obj.sound_surfaces.by_index);
         self.sound_vertex_paint = obj.sound_surfaces.vertex_paint;
-        sync_value(&mut self.footsteps, &obj.footsteps);
+
     }
 
     pub(crate) fn sync_script(&mut self, obj: &WorldObject) {
@@ -321,6 +322,10 @@ impl ObjectEdits {
             );
             let transform = trs(draft.pos, rot_rad, draft.scale);
             world.set_world_transform(idx, transform);
+        }
+        if draft.dirty_interactable || draft.dirty_script_params || draft.dirty_gameplay || draft.dirty_footsteps || draft.dirty_sound_surfaces {
+            let owner = world.instances[idx].id;
+            world.sync_object_components(owner);
         }
         let after = capture_object(&world.instances[idx]);
         session.push_entity_edit(
@@ -596,8 +601,11 @@ pub(crate) fn inspect_object_category(
     };
     object_identity_ui(ui, world, session, idx, &mut edits);
 
+    if matches!(category, Cat::All | Cat::Components | Cat::Behavior | Cat::Audio) {
+        super::components::add_ui(ui, world, session, idx, category);
+    }
     // A single dispatch path: “All” presents the very same controls and IDs.
-    for group in Cat::groups().filter(|group| category == Cat::All || *group == category) {
+    for group in Cat::groups().filter(|group| category == Cat::All || *group == category || (category == Cat::Components && matches!(group, Cat::Behavior | Cat::Audio))) {
         if group == Cat::Animation && !skinned {
             if category != Cat::All {
                 ui.weak("Анимация доступна для меша со скелетом.");
@@ -613,9 +621,10 @@ pub(crate) fn inspect_object_category(
             Cat::Geometry => geometry_object_ui(ui, world, idx, session, &mut edits),
             Cat::Material => material_object_ui(ui, world, idx, session, &mut edits),
             Cat::Animation => animation_object_ui(ui, world, idx, &mut edits),
+            Cat::Behavior if category == Cat::Components => super::components::cards_ui(ui, world, session, idx, Cat::Behavior, &mut edits),
             Cat::Behavior => behavior_object_ui(ui, world, idx, session, &mut edits),
-            Cat::Audio => footsteps_section_ui(ui, world, idx, &mut edits),
-            Cat::All => unreachable!("only concrete categories have inspector sections"),
+            Cat::Audio => super::components::cards_ui(ui, world, session, idx, Cat::Audio, &mut edits),
+            Cat::All | Cat::Components => unreachable!("only concrete categories have inspector sections"),
         });
     }
     edits.finish(world, idx, session);
@@ -826,112 +835,7 @@ fn behavior_object_ui(
     session: &mut EditorSession,
     edits: &mut ObjectInspectorDraft,
 ) {
-    section_ui(
-        ui,
-        "obj_interactable",
-        "Взаимодействие",
-        |ui| {
-            sync_value(&mut edits.interactable, &world.instances[idx].interactable);
-            let mut present = edits.interactable.is_some();
-            if ui
-                .checkbox(&mut present, "Компонент взаимодействия")
-                .changed()
-            {
-                edits.interactable = present.then(crate::scene::Interactable::default);
-                edits.dirty_interactable = true;
-            }
-            if let Some(component) = edits.interactable.as_mut() {
-                edits.dirty_interactable |=
-                    ui.checkbox(&mut component.enabled, "Доступно").changed();
-                edits.dirty_interactable |= ui
-                    .add(
-                        egui::DragValue::new(&mut component.distance)
-                            .speed(0.05)
-                            .range(0.0..=100.0)
-                            .prefix("Дальность, м "),
-                    )
-                    .changed();
-                ui.label("Тип действия");
-                egui::ComboBox::from_id_salt(("interaction_kind", world.instances[idx].id))
-                    .selected_text(component.kind.label())
-                    .show_ui(ui, |ui| {
-                        for kind in [
-                            crate::scene::InteractionKind::Press,
-                            crate::scene::InteractionKind::Pickup,
-                            crate::scene::InteractionKind::Use,
-                            crate::scene::InteractionKind::Inspect,
-                        ] {
-                            edits.dirty_interactable |= ui
-                                .selectable_value(&mut component.kind, kind, kind.label())
-                                .changed();
-                        }
-                    });
-                ui.label("Действие Input Action Map");
-                edits.dirty_interactable |= ui
-                    .add(egui::TextEdit::singleline(&mut component.action).desired_width(140.0))
-                    .changed();
-                if component.action.trim().is_empty() {
-                    ui.colored_label(egui::Color32::YELLOW, "Не назначено действие ввода");
-                }
-                ui.label("Подсказка игроку");
-                edits.dirty_interactable |= ui
-                    .add(egui::TextEdit::singleline(&mut component.prompt).desired_width(140.0))
-                    .changed();
-                edits.dirty_interactable |= ui
-                    .checkbox(&mut component.one_shot, "Одноразовое")
-                    .changed();
-                ui.label("Условие: Bool-переменная Behavior Graph объекта");
-                edits.dirty_interactable |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut component.require_var)
-                            .hint_text("Пусто = без условия")
-                            .desired_width(170.0),
-                    )
-                    .changed();
-                if !component.require_var.trim().is_empty() {
-                    edits.dirty_interactable |= ui
-                        .checkbox(&mut component.invert_requirement, "Требовать false")
-                        .changed();
-                }
-                ui.label("Событие после успеха (необязательно)");
-                edits.dirty_interactable |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut component.success_event)
-                            .desired_width(170.0),
-                    )
-                    .changed();
-                ui.label("Событие после отказа (необязательно)");
-                edits.dirty_interactable |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut component.failure_event)
-                            .desired_width(170.0),
-                    )
-                    .changed();
-                let id = world.instances[idx].id;
-                if let Some((distance, collider)) = world.interaction_trace(id) {
-                    ui.small(format!(
-                        "Play: в фокусе, {distance:.2} м, коллайдер #{collider}"
-                    ));
-                }
-                if let Some(reason) = world.interaction_requirement_error(id, component) {
-                    if world.playing {
-                        ui.colored_label(egui::Color32::YELLOW, reason);
-                    }
-                }
-                ui.small("Нужен физический коллайдер объекта или его дочерней ноды");
-            }
-        },
-    );
-    gameplay_components_section_ui(ui, world, idx, edits, &mut session.gameplay_schemas);
-    section_ui(
-        ui,
-        "obj_script",
-        "Скрипт и поведения",
-        |ui| {
-            edits.sync_script(&world.instances[idx]);
-            script_behaviors_section(ui, world, session, idx, edits);
-        },
-    );
+    super::components::cards_ui(ui, world, session, idx, crate::details::InspectorCategory::Behavior, edits);
     // Игровой UI (канвас .gui): секция видна только когда канвас есть
     // («＋Canvas»-объект или DnD .gui из браузера); правки идут в общий
     // apply с rebuild_ui.
@@ -943,6 +847,87 @@ fn behavior_object_ui(
         && ui.link("Транспорт → Физика").clicked()
     {
         session.details.tab = crate::details::PanelTab::Physics;
+    }
+}
+
+pub(super) fn interactable_fields(
+    ui: &mut egui::Ui,
+    world: &World,
+    idx: usize,
+    edits: &mut ObjectInspectorDraft,
+) {
+    sync_value(&mut edits.interactable, &world.instances[idx].interactable);
+    if let Some(component) = edits.interactable.as_mut() {
+        edits.dirty_interactable |= ui
+            .add(
+                egui::DragValue::new(&mut component.distance)
+                    .speed(0.05)
+                    .range(0.0..=100.0)
+                    .prefix("Дальность, м "),
+            )
+            .changed();
+        ui.label("Тип действия");
+        egui::ComboBox::from_id_salt(("interaction_kind", world.instances[idx].id))
+            .selected_text(component.kind.label())
+            .show_ui(ui, |ui| {
+                for kind in [
+                    crate::scene::InteractionKind::Press,
+                    crate::scene::InteractionKind::Pickup,
+                    crate::scene::InteractionKind::Use,
+                    crate::scene::InteractionKind::Inspect,
+                ] {
+                    edits.dirty_interactable |= ui
+                        .selectable_value(&mut component.kind, kind, kind.label())
+                        .changed();
+                }
+            });
+        ui.label("Действие Input Action Map");
+        edits.dirty_interactable |= ui
+            .add(egui::TextEdit::singleline(&mut component.action).desired_width(140.0))
+            .changed();
+        if component.action.trim().is_empty() {
+            ui.colored_label(egui::Color32::YELLOW, "Не назначено действие ввода");
+        }
+        ui.label("Подсказка игроку");
+        edits.dirty_interactable |= ui
+            .add(egui::TextEdit::singleline(&mut component.prompt).desired_width(140.0))
+            .changed();
+        edits.dirty_interactable |= ui
+            .checkbox(&mut component.one_shot, "Одноразовое")
+            .changed();
+        ui.label("Условие: Bool-переменная Behavior Graph объекта");
+        edits.dirty_interactable |= ui
+            .add(
+                egui::TextEdit::singleline(&mut component.require_var)
+                    .hint_text("Пусто = без условия")
+                    .desired_width(170.0),
+            )
+            .changed();
+        if !component.require_var.trim().is_empty() {
+            edits.dirty_interactable |= ui
+                .checkbox(&mut component.invert_requirement, "Требовать false")
+                .changed();
+        }
+        ui.label("Событие после успеха (необязательно)");
+        edits.dirty_interactable |= ui
+            .add(egui::TextEdit::singleline(&mut component.success_event).desired_width(170.0))
+            .changed();
+        ui.label("Событие после отказа (необязательно)");
+        edits.dirty_interactable |= ui
+            .add(egui::TextEdit::singleline(&mut component.failure_event).desired_width(170.0))
+            .changed();
+        let id = world.instances[idx].id;
+        if let Some((distance, collider)) = world.interaction_trace(id) {
+            ui.small(format!(
+                "Play: в фокусе, {distance:.2} м, коллайдер #{collider}"
+            ));
+        }
+        if let Some(reason) = world.interaction_requirement_error(id, component) {
+            if world.playing {
+                ui.colored_label(egui::Color32::YELLOW, reason);
+            }
+        }
+        ui.small("Нужен физический коллайдер объекта или его дочерней ноды");
     }
 }
 
@@ -1909,191 +1894,191 @@ pub(crate) fn surface_catalog_names_ui<'a>(
 /// Секция «Звук шагов» (footsteps): поверхность объекта по умолчанию,
 /// привязки submesh по имени/индексу, vertex paint и риг шагов. Всё —
 /// авторские поля объекта; правки идут общим ObjectEdits/undo.
-pub(crate) fn footsteps_section_ui(
+pub(super) fn surface_fields(
     ui: &mut egui::Ui,
     world: &World,
     idx: usize,
     edits: &mut ObjectInspectorDraft,
 ) {
-    section_ui(ui, "obj_footsteps", "Звук шагов", |ui| {
-        edits.sync_sound(&world.instances[idx]);
-        let catalog = &world.project.surfaces;
-        let mesh = world.instances[idx].instance.mesh;
-        let asset = world.meshes.asset(mesh);
-        let bone_names = world
-            .meshes
-            .skin_of(mesh)
-            .map_or(&[][..], |s| s.skeleton.names.as_slice());
-
-        if catalog.is_empty() {
-            ui.small("сначала добавьте поверхности: «Проект» → «Поверхности»");
-        }
-        ui.horizontal(|ui| {
-            ui.label("Поверхность объекта");
-            if surface_catalog_names_ui(
-                ui,
-                egui::Id::new("obj_sound_default"),
-                &mut edits.sound_default,
-                catalog.iter().map(|surface| surface.name.as_str()),
-                120.0,
-            ) {
-                edits.dirty_sound_surfaces = true;
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui
-                .checkbox(&mut edits.sound_vertex_paint, "По vertex paint")
-                .changed()
-            {
-                edits.dirty_sound_surfaces = true;
-            }
-            ui.small("каналы R/G/B/A → поверхности проекта");
-        });
-        if asset.surface_count() > 0 {
-            egui::CollapsingHeader::new("Привязки поверхностей")
-                .id_salt("obj_sound_bindings")
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.small("пусто — поверхность объекта по умолчанию");
-                    egui::Grid::new("obj_sound_bind_grid")
-                        .num_columns(3)
-                        .spacing([4.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.small("submesh");
-                            ui.small("по имени");
-                            ui.small("по индексу");
-                            ui.end_row();
-                            for index in 0..asset.surface_count() {
-                                let si = index as u32;
-                                let fallback;
-                                let name = match asset.surfaces.get(index) {
-                                    Some(surface) => &surface.name,
-                                    None => {
-                                        fallback = format!("surface_{index}");
-                                        &fallback
-                                    }
-                                };
-                                ui.small(format!(
-                                    "{si} · {}",
-                                    crate::sg_blackboard::clip_middle(name, 10)
-                                ))
-                                .on_hover_text(name);
-                                let mut by_name =
-                                    edits.sound_by_name.get(name).cloned().unwrap_or_default();
-                                if surface_catalog_names_ui(
-                                    ui,
-                                    egui::Id::new(("obj_sound_by_name", si)),
-                                    &mut by_name,
-                                    catalog.iter().map(|surface| surface.name.as_str()),
-                                    76.0,
-                                ) {
-                                    if by_name.is_empty() {
-                                        edits.sound_by_name.remove(name);
-                                    } else {
-                                        edits.sound_by_name.insert(name.clone(), by_name);
-                                    }
-                                    edits.dirty_sound_surfaces = true;
-                                }
-                                let mut by_index =
-                                    edits.sound_by_index.get(&si).cloned().unwrap_or_default();
-                                if surface_catalog_names_ui(
-                                    ui,
-                                    egui::Id::new(("obj_sound_by_index", si)),
-                                    &mut by_index,
-                                    catalog.iter().map(|surface| surface.name.as_str()),
-                                    76.0,
-                                ) {
-                                    if by_index.is_empty() {
-                                        edits.sound_by_index.remove(&si);
-                                    } else {
-                                        edits.sound_by_index.insert(si, by_index);
-                                    }
-                                    edits.dirty_sound_surfaces = true;
-                                }
-                                ui.end_row();
-                            }
-                        });
-                });
-        }
-        ui.separator();
-        let mut enabled = edits.footsteps.is_some();
-        if ui.checkbox(&mut enabled, "Шаги (риг)").changed() {
-            edits.footsteps = enabled.then(crate::scene::FootstepRig::default);
-            edits.dirty_footsteps = true;
-        }
-        if let Some(rig) = edits.footsteps.as_mut() {
-            let mut dirty_rig = false;
-            ui.horizontal(|ui| {
-                ui.label("Левая стопа");
-                dirty_rig |= bone_pick_ui(
-                    ui,
-                    egui::Id::new("obj_foot_left"),
-                    &mut rig.left_bone,
-                    bone_names,
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.label("Правая стопа");
-                dirty_rig |= bone_pick_ui(
-                    ui,
-                    egui::Id::new("obj_foot_right"),
-                    &mut rig.right_bone,
-                    bone_names,
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.label("Пороги, м/с");
-                dirty_rig |= ui
-                    .add(
-                        egui::DragValue::new(&mut rig.min_step_speed)
-                            .speed(0.01)
-                            .prefix("мин ")
-                            .range(0.0..=20.0),
-                    )
-                    .changed();
-                dirty_rig |= ui
-                    .add(
-                        egui::DragValue::new(&mut rig.walk_max_speed)
-                            .speed(0.05)
-                            .prefix("ходьба ")
-                            .range(0.0..=40.0),
-                    )
-                    .changed();
-                dirty_rig |= ui
-                    .add(
-                        egui::DragValue::new(&mut rig.run_min_speed)
-                            .speed(0.05)
-                            .prefix("бег ")
-                            .range(0.0..=40.0),
-                    )
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Длина шага, м");
-                dirty_rig |= ui
-                    .add(
-                        egui::DragValue::new(&mut rig.stride_length)
-                            .speed(0.01)
-                            .range(0.05..=10.0),
-                    )
-                    .changed();
-                ui.label("В воздухе, с");
-                dirty_rig |= ui
-                    .add(
-                        egui::DragValue::new(&mut rig.min_land_air_time)
-                            .speed(0.005)
-                            .range(0.0..=5.0),
-                    )
-                    .changed();
-            });
-            if dirty_rig {
-                edits.dirty_footsteps = true;
-            }
-            ui.small("риг работает в Play: шаг/бег/приземление по скорости");
-        } else {
-            ui.small("выключено — шагов у объекта нет");
+    edits.sync_sound(&world.instances[idx]);
+    let project = &world.project;
+    let catalog = &project.surfaces;
+    let asset = world.meshes.asset(world.instances[idx].instance.mesh);
+    if catalog.is_empty() {
+        ui.small("сначала добавьте поверхности: «Проект» → «Поверхности»");
+    }
+    ui.horizontal(|ui| {
+        ui.label("Поверхность объекта");
+        if crate::editor::project_window::surface_profile_picker(
+            ui,
+            egui::Id::new("obj_sound_default"),
+            &mut edits.sound_default,
+            catalog,
+            120.0,
+        ) {
+            edits.dirty_sound_surfaces = true;
         }
     });
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(&mut edits.sound_vertex_paint, "По vertex paint")
+            .changed()
+        {
+            edits.dirty_sound_surfaces = true;
+        }
+        ui.small("каналы R/G/B/A → поверхности проекта");
+    });
+    if asset.surface_count() > 0 {
+        egui::CollapsingHeader::new("Привязки поверхностей")
+            .id_salt("obj_sound_bindings")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.small("пусто — поверхность объекта по умолчанию");
+                egui::Grid::new("obj_sound_bind_grid")
+                    .num_columns(3)
+                    .spacing([4.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.small("submesh");
+                        ui.small("по имени");
+                        ui.small("по индексу");
+                        ui.end_row();
+                        for index in 0..asset.surface_count() {
+                            let si = index as u32;
+                            let fallback;
+                            let name = match asset.surfaces.get(index) {
+                                Some(surface) => &surface.name,
+                                None => {
+                                    fallback = format!("surface_{index}");
+                                    &fallback
+                                }
+                            };
+                            ui.small(format!(
+                                "{si} · {}",
+                                crate::sg_blackboard::clip_middle(name, 10)
+                            ))
+                            .on_hover_text(name);
+                            let mut by_name =
+                                edits.sound_by_name.get(name).cloned().unwrap_or_default();
+                            if crate::editor::project_window::surface_profile_picker(
+                                ui,
+                                egui::Id::new(("obj_sound_by_name", si)),
+                                &mut by_name,
+                                catalog,
+                                76.0,
+                            ) {
+                                if by_name.is_empty() {
+                                    edits.sound_by_name.remove(name);
+                                } else {
+                                    edits.sound_by_name.insert(name.clone(), by_name);
+                                }
+                                edits.dirty_sound_surfaces = true;
+                            }
+                            let mut by_index =
+                                edits.sound_by_index.get(&si).cloned().unwrap_or_default();
+                            if crate::editor::project_window::surface_profile_picker(
+                                ui,
+                                egui::Id::new(("obj_sound_by_index", si)),
+                                &mut by_index,
+                                catalog,
+                                76.0,
+                            ) {
+                                if by_index.is_empty() {
+                                    edits.sound_by_index.remove(&si);
+                                } else {
+                                    edits.sound_by_index.insert(si, by_index);
+                                }
+                                edits.dirty_sound_surfaces = true;
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+    }
+}
+
+pub(super) fn footstep_fields(
+    ui: &mut egui::Ui,
+    world: &World,
+    idx: usize,
+    edits: &mut ObjectInspectorDraft,
+) {
+    // Surface bindings and rig may both be open in a frame; do not re-sync the surface draft.
+    sync_value(&mut edits.footsteps, &world.instances[idx].footsteps);
+    let mesh = world.instances[idx].instance.mesh;
+    let bone_names = world
+        .meshes
+        .skin_of(mesh)
+        .map_or(&[][..], |s| s.skeleton.names.as_slice());
+    if let Some(rig) = edits.footsteps.as_mut() {
+        let mut dirty_rig = false;
+        ui.horizontal(|ui| {
+            ui.label("Левая стопа");
+            dirty_rig |= bone_pick_ui(
+                ui,
+                egui::Id::new("obj_foot_left"),
+                &mut rig.left_bone,
+                bone_names,
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label("Правая стопа");
+            dirty_rig |= bone_pick_ui(
+                ui,
+                egui::Id::new("obj_foot_right"),
+                &mut rig.right_bone,
+                bone_names,
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label("Пороги, м/с");
+            dirty_rig |= ui
+                .add(
+                    egui::DragValue::new(&mut rig.min_step_speed)
+                        .speed(0.01)
+                        .prefix("мин ")
+                        .range(0.0..=20.0),
+                )
+                .changed();
+            dirty_rig |= ui
+                .add(
+                    egui::DragValue::new(&mut rig.walk_max_speed)
+                        .speed(0.05)
+                        .prefix("ходьба ")
+                        .range(0.0..=40.0),
+                )
+                .changed();
+            dirty_rig |= ui
+                .add(
+                    egui::DragValue::new(&mut rig.run_min_speed)
+                        .speed(0.05)
+                        .prefix("бег ")
+                        .range(0.0..=40.0),
+                )
+                .changed();
+        });
+        ui.horizontal(|ui| {
+            ui.label("Длина шага, м");
+            dirty_rig |= ui
+                .add(
+                    egui::DragValue::new(&mut rig.stride_length)
+                        .speed(0.01)
+                        .range(0.05..=10.0),
+                )
+                .changed();
+            ui.label("В воздухе, с");
+            dirty_rig |= ui
+                .add(
+                    egui::DragValue::new(&mut rig.min_land_air_time)
+                        .speed(0.005)
+                        .range(0.0..=5.0),
+                )
+                .changed();
+        });
+        if dirty_rig {
+            edits.dirty_footsteps = true;
+        }
+        ui.small("риг работает в Play: шаг/бег/приземление по скорости");
+    }
 }
 
 /// Кость стопы: комбобокс из скелета меша, если скин есть (имена костей),
@@ -2246,15 +2231,20 @@ mod texture_slot_guard {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let mut session = crate::editor::test_session();
         session.gameplay_schemas = Some(Ok(Default::default()));
+        world.instances[0].interactable = None;
+        world.instances[0].behavior_graph.clear();
+        world.instances[0].gameplay.clear();
+        world.instances[0].footsteps = None;
+        world.instances[0].sound_surfaces = Default::default();
+        world.emitters.retain(|e|e.parent != Some(world.instances[0].id));
         let anchors = [
             (Cat::General, "Трансформ"),
             (Cat::General, "Теги"),
             (Cat::Geometry, "Навмеш (_walk)"),
             (Cat::Geometry, "LOD"),
             (Cat::Material, "Пробы отражений"),
-            (Cat::Behavior, "Скрипт и поведения"),
-            (Cat::Behavior, "Игровые компоненты"),
-            (Cat::Audio, "Звук шагов"),
+            (Cat::Behavior, "Компоненты поведения не добавлены"),
+            (Cat::Audio, "Звуковые компоненты не добавлены"),
         ];
         let ctx = egui::Context::default();
         for category in [Cat::All, Cat::General, Cat::Geometry, Cat::Animation,
@@ -2621,13 +2611,13 @@ mod footsteps_ui_guard {
         let groups: &[(Cat, &[&str])] = &[
             (Cat::Geometry, &["Навмеш (_walk)"]),
             (Cat::Audio, &[
-                "Звук шагов", "Поверхность объекта", "По vertex paint",
+                "Привязка поверхности", "Поверхность объекта", "По vertex paint",
                 "Привязки поверхностей", "Шаги (риг)", "Левая стопа", "Правая стопа",
                 "Пороги, м/с", "Длина шага, м", "риг работает в Play",
             ]),
             (Cat::Behavior, &[
-                "Компонент взаимодействия", "Подсказка игроку", "Одноразовое",
-                "Игровые компоненты", "Добавить компонент",
+                "Взаимодействие", "Подсказка игроку", "Одноразовое",
+                "Включён", "Добавить компонент",
             ]),
         ];
         session.float_rects.insert(

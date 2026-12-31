@@ -2,6 +2,8 @@
 //! Set path, never a row index. Revert changes just that field in the live payload.
 use super::*;
 use std::collections::BTreeSet;
+mod audio_sources;
+pub(crate) use audio_sources::PrefabAudioChange;
 
 impl EditorSession {
     pub(crate) fn revert_prefab_property(&mut self, world:&mut World, instance:usize, node:u64, path:&str) -> Result<(),String>{
@@ -53,6 +55,14 @@ fn transfer_field(dst:&mut EntityValue, src:EntityValue,path:&str,explicit:&BTre
                 "cast_shadows" => d.instance.cast_shadows = s.instance.cast_shadows.clone(),
                 "enabled" => d.enabled = s.enabled.clone(),
                 "mesh.lod_override" => d.instance.lod_override = s.instance.lod_override.clone(),
+                p if p.starts_with("component/") => {
+                    use crate::scene::ComponentProperties;
+                    let value = s.component_property(p).ok_or("Исходное значение компонента недоступно")?;
+                    let restore = p.strip_prefix("component/graph_").and_then(|op|op.split_once('/')).map(|(_,slot)|format!("component/graph_restore/{slot}"));
+                    let restore_order = p.starts_with("component/graph_remove/");
+                    d.set_component_property(restore.as_deref().unwrap_or(p), &value).ok_or("Не удалось восстановить поле компонента")?;
+                    if restore_order {crate::scene::restore_prefab_graph_order(d,&s,p);}
+                }
                 "sound_surfaces" => d.sound_surfaces = s.sound_surfaces.clone(),
                 "footsteps" => d.footsteps = s.footsteps.clone(),
                 "interactable" => d.interactable = s.interactable.clone(),
@@ -129,6 +139,12 @@ fn transfer_field(dst:&mut EntityValue, src:EntityValue,path:&str,explicit:&BTre
                 "tags" => d.tags = s.tags,
                 "name" => d.name = s.name.clone(),
                 "audio.buffer" => d.buffer = s.buffer.clone(),
+                "audio.bus" => d.bus = s.bus,
+                "audio.source.enabled" => d.source.enabled = s.source.enabled,
+                "audio.source.play_on_awake" => d.source.play_on_awake = s.source.play_on_awake,
+                "audio.source.spatial" => d.source.spatial = s.source.spatial,
+                "audio.source.editor_autoplay" => d.source.editor_autoplay = s.source.editor_autoplay,
+                "audio.source.spatialize_stereo" => d.source.spatialize_stereo = s.source.spatialize_stereo,
                 "audio.gain" => d.gain = s.gain.clone(),
                 "audio.pitch" => d.pitch = s.pitch.clone(),
                 "audio.looping" => d.looping = s.looping.clone(),

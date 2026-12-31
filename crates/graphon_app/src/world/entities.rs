@@ -236,12 +236,20 @@ impl World {
                 if let Some(s) = self.instances.get_mut(i) {
                     let identity_changed = s.id != v.id;
                     let binding_changed = s.instance.mesh != v.instance.mesh || identity_changed;
+                    let id=v.id;
+                    let old_id=s.id;
+                    let components_changed=self.playing && (identity_changed || s.component_metadata!=v.component_metadata
+                        || s.behavior_graph!=v.behavior_graph || s.interactable!=v.interactable);
                     *s = v;
                     if binding_changed {
                         if identity_changed {
                             self.animators.retain(|a| a.instance != i);
                         }
                         self.ensure_animator(i);
+                    }
+                    if components_changed {
+                        if identity_changed {self.sync_object_components(old_id);}
+                        self.sync_object_components(id);
                     }
                 }
             }
@@ -365,6 +373,7 @@ impl World {
     /// вставку из буфера и обычный spawn. История привязана к id,
     /// поэтому при смене индексов не восстанавливается чужой Animator.
     pub(crate) fn note_instance_inserted(&mut self, idx: usize) {
+        if self.playing {if let Some(o)=self.instances.get(idx){self.sync_object_components(o.id);}}
         for a in &mut self.animators {
             if a.instance >= idx {
                 a.instance += 1;
@@ -405,6 +414,13 @@ impl World {
     /// Вызвать ПОСЛЕ удаления. id берётся из удалённого WorldObject:
     /// по текущему индексу в instances его уже нет.
     pub(crate) fn note_instance_removed(&mut self, idx: usize, removed_id: u64) {
+        if self.playing {
+            self.component_ranges.update(removed_id, 0.);
+            // Legacy ad-hoc (unassigned) runtimes expose their final variables
+            // until the next scheduler pass; its owner check then drops them
+            // without ticking. Authored components detach immediately.
+            self.play_bg.retain(|p| p.entity != removed_id || p.component_id == 0);
+        }
         if let Some(pos) = self.animators.iter().position(|a| a.instance == idx) {
             let removed = self.animators.remove(pos);
             if !self.playing {

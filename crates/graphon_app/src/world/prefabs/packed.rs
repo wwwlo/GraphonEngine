@@ -69,6 +69,8 @@ fn source_is_static(t: &SceneData) -> bool {
                 && o.canvas.is_none()
                 && o.interactable.is_none()
                 && o.footsteps.is_none()
+                && o.sound_surfaces.is_empty()
+                && o.component_metadata.is_empty()
                 && o.grass.is_none()
                 && o.scatter.is_none()
                 && !o.transparent
@@ -122,6 +124,8 @@ fn is_static(world: &World, o: &WorldObject) -> bool {
         && o.gameplay.is_empty()
         && o.interactable.is_none()
         && o.footsteps.is_none()
+        && o.sound_surfaces.is_empty()
+        && o.component_metadata.is_empty()
         && o.scatter.is_none()
         && o.grass.is_none()
         && !world.deformable_scene.contains_key(&o.id)

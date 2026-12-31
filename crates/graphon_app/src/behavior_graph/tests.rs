@@ -1837,6 +1837,7 @@ fn world_with_object() -> (World, u64) {
     let mut world = World::new();
     let id = 4242u64;
     world.instances.push(crate::world::WorldObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -2742,6 +2743,7 @@ fn world_with_floor_and_character() -> (World, u64) {
         glam::vec3(40.0, 1.0, 40.0),
     );
     world.instances.push(crate::world::WorldObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -2782,6 +2784,7 @@ fn world_with_floor_and_character() -> (World, u64) {
     });
     let char_m = crate::world::trs(glam::vec3(0.0, 3.0, 0.0), glam::Vec3::ZERO, glam::Vec3::ONE);
     world.instances.push(crate::world::WorldObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -3539,6 +3542,7 @@ fn behavior_prephysics_graph_applies_force_before_solver_step() {
         .expect("pre-physics graph compiles");
     assert_eq!(plan.schedule, crate::behavior_graph::BgSchedule::FixedPre);
     world.play_bg.push_back(crate::world::PlayBg {
+        component_id: 0,
         entity: vehicle,
         graph_uid: 0,
         plan: std::sync::Arc::new(plan),
@@ -4179,6 +4183,7 @@ fn from_graph_with_overrides_vars() {
 fn collision_destroys_other() {
     let (mut world, id) = world_with_object();
     world.instances.push(crate::world::WorldObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -4574,6 +4579,7 @@ fn combat_nodes_round_trip_and_compile() {
 /// через шину мира при play_bg_tick.
 fn attach_graph(world: &mut World, id: u64, g: &BehaviorGraph) {
     world.play_bg.push_back(crate::world::PlayBg {
+        component_id: 0,
         entity: id,
         graph_uid: 0,
         plan: std::sync::Arc::new(g.compile(&bg_registry()).unwrap()),
@@ -4802,6 +4808,7 @@ elements:
     });
     let other = 8888u64;
     world.instances.push(crate::world::WorldObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -5657,6 +5664,7 @@ fn raycast_node_hits_physics_floor() {
     let floor_trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
     let (mut world, id) = world_with_object();
     world.instances.push(crate::world::WorldObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -6229,6 +6237,7 @@ fn on_machine_marker_fires_by_filters() {
 fn physics_floor(id: u64) -> crate::world::WorldObject {
     let trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
     crate::world::WorldObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -6277,6 +6286,7 @@ fn physics_floor(id: u64) -> crate::world::WorldObject {
 /// Жертва с тегами (хелпер боевых тестов).
 fn victim(id: u64, tags: Vec<String>) -> crate::world::WorldObject {
     crate::world::WorldObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -6484,6 +6494,7 @@ fn weapon_shoots_consumes_ammo_and_respects_rpm() {
     let floor_trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
     let (mut world, id) = world_with_object();
     world.instances.push(crate::world::WorldObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -7583,6 +7594,7 @@ fn mesh_collider_hits_exact_geometry() {
     let (mut world, _) = world_with_object();
     let id = 800u64;
     world.instances.push(crate::world::WorldObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -7654,6 +7666,7 @@ fn move_character_pins_change_capsule() {
     let ceil_trs = glam::Mat4::from_translation(glam::vec3(0.0, 1.4, 0.0))
         * glam::Mat4::from_scale(glam::vec3(4.0, 1.0, 4.0));
     world.instances.push(crate::world::WorldObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -7747,6 +7760,7 @@ fn weapon_leaves_hit_decal() {
     let (mut world, _id) = world_with_object();
     world.instances.push(physics_floor(600));
     world.instances.push(crate::world::WorldObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),
@@ -10404,6 +10418,7 @@ fn behavior_serial_parallel_stress() {
             object.id = entity;
             world.instances.push(object);
             world.play_bg.push_back(crate::world::PlayBg {
+                component_id: 0,
                 entity,
                 graph_uid: 0,
                 plan: std::sync::Arc::clone(&plan),

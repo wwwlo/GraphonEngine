@@ -232,7 +232,18 @@ fn pin_color(t: BgType) -> egui::Color32 {
 }
 
 fn pin_info(t: BgType) -> PinInfo {
-    PinInfo::circle().with_fill(pin_color(t))
+    use crate::theme::typed_wire::WireDataClass as Class;
+    let class = match t {
+        BgType::Exec => Class::Exec,
+        BgType::F32 => Class::Float,
+        BgType::Bool => Class::Bool,
+        BgType::Vec3 => Class::Vec3,
+        BgType::Entity => Class::Entity,
+        BgType::Str => Class::String,
+    };
+    PinInfo::circle()
+        .with_fill(pin_color(t))
+        .with_wire_width_scale(class.width_scale())
 }
 
 /// Единственная особая виджет-каста панели: звуковые ноды с
@@ -781,6 +792,7 @@ fn show_core(
     let saved = float_title
         .as_deref()
         .and_then(|t| session.float_rects.get(t).copied());
+    let routing = session.wire_presentation();
     let panel = &mut session.behavior_panel;
 
     let mut open = session.behavior_editor_open;
@@ -820,6 +832,7 @@ fn show_core(
                 ui,
                 panel,
                 world,
+                routing,
                 debug_uid,
                 &mut changed,
                 &mut arranged,
@@ -851,6 +864,7 @@ fn show_core(
                     ui,
                     panel,
                     world,
+                    routing,
                     debug_uid,
                     &mut changed,
                     &mut arranged,
@@ -931,6 +945,7 @@ fn body_ui(
     ui: &mut egui::Ui,
     panel: &mut PanelState,
     world: &mut World,
+    routing: crate::editor_settings::WirePresentation,
     debug_uid: Option<u64>,
     changed: &mut bool,
     arranged: &mut bool,
@@ -1278,7 +1293,7 @@ fn body_ui(
         *changed = true;
         *arranged = true;
     }
-    let mut style = crate::theme::snarl_style();
+    let mut style = crate::theme::snarl_style(routing);
     // Здесь треугольник — родной snarl-иконкой (свой рисует только
     // шейдер-граф).
     style.collapsible = Some(true);
@@ -1819,6 +1834,19 @@ fn asset_path_lists(world: &World) -> (Vec<String>, Vec<String>, Vec<String>, Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_wire_behavior_ports_keep_pin_colors_and_have_distinct_weights() {
+        let types = [BgType::Exec, BgType::F32, BgType::Bool, BgType::Vec3, BgType::Entity, BgType::Str];
+        let mut widths = std::collections::BTreeSet::new();
+        for ty in types {
+            let pin = pin_info(ty);
+            assert_eq!(pin.fill, Some(pin_color(ty)));
+            assert!(widths.insert(pin.wire_width_scale.expect("known port type").to_bits()));
+            assert!(pin.wire_style.is_none(), "type must not select a router");
+        }
+        assert!(pin_info(BgType::Exec).wire_width_scale > pin_info(BgType::F32).wire_width_scale);
+    }
 
     /// snarl-модель ↔ BehaviorGraph без потерь: загрузка в панель и
     /// пересборка дают канонически равный граф (включая переменные).

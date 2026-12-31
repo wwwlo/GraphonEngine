@@ -1,4 +1,4 @@
-//! UI панели: Events/PendingAction/AlignOp/MinimapFit/draw_*, show/docked_ui/sg_window_ui/show_*/body_ui/snarl_ui, InstanceBody, dist_to_segment (этап R9: механический вынос из shader_graph_panel.rs без изменения логики).
+//! UI панели: Events/PendingAction/AlignOp/MinimapFit/draw_*, show/docked_ui/sg_window_ui/show_*/body_ui/snarl_ui, InstanceBody (этап R9: механический вынос из shader_graph_panel.rs без изменения логики).
 use super::*;
 use crate::editor_hotkeys::{Chord, EditorAction};
 
@@ -676,8 +676,9 @@ pub(crate) fn show_core(
 
     let loaded_before_body = session.shader_panel.loaded.clone();
     let drill_before_body = session.shader_panel.fn_drill.len();
+    let wires = session.wire_presentation();
     let dock_rect = sg_window_ui(ui, session, docked, &title, |ui, session| {
-        body_ui(
+        body_ui_with_routing(
             ui,
             world,
             &mut session.shader_panel,
@@ -685,6 +686,7 @@ pub(crate) fn show_core(
             previews,
             &mut changed,
             &mut save_requested,
+            wires,
         )
     });
     if !docked {
@@ -1136,17 +1138,6 @@ pub(crate) fn insert_reroute_in_wire(
     Some(next_id)
 }
 
-/// Расстояние точки до отрезка (хит-тест провода по хорде).
-pub(crate) fn dist_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
-    let ab = b - a;
-    let len2 = ab.length_sq();
-    if len2 == 0.0 {
-        return (p - a).length();
-    }
-    let t = (((p - a).dot(ab) / len2).clamp(0.0, 1.0)) as f32;
-    (a + ab * t).distance(p)
-}
-
 /// Маленький треугольник-шеврон (кнопки сворачивания превью, стиль шапки).
 pub(crate) fn paint_chevron(ui: &mut egui::Ui, rect: egui::Rect, up: bool, hovered: bool) {
     let c = rect.center();
@@ -1258,6 +1249,7 @@ fn clipboard_buttons(ui: &mut egui::Ui, panel: &PanelState) -> Option<NodeAction
     }
 }
 
+#[cfg(test)]
 pub(crate) fn body_ui(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -1266,6 +1258,19 @@ pub(crate) fn body_ui(
     previews: &crate::content_browser::PreviewStore,
     changed: &mut bool,
     save_requested: &mut bool,
+) {
+    body_ui_with_routing(ui, world, panel, browser, previews, changed, save_requested, Default::default());
+}
+
+fn body_ui_with_routing(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    panel: &mut PanelState,
+    browser: &mut crate::content_browser::Browser,
+    previews: &crate::content_browser::PreviewStore,
+    changed: &mut bool,
+    save_requested: &mut bool,
+    routing: crate::editor_settings::WirePresentation,
 ) {
     // SG10c: вход в подграф — крошка с возвратом (правки кадра пишутся
     // в запись через model()).
@@ -1520,7 +1525,7 @@ pub(crate) fn body_ui(
             if right_w > 0.0 {
                 ui.set_max_width((ui.available_width() - right_w - slack).max(220.0));
             }
-            snarl_ui(ui, world, panel, browser, previews, changed, node_action);
+            snarl_ui(ui, world, panel, browser, previews, changed, node_action, routing);
         });
         if properties_or_interface {
             ui.separator();
@@ -1623,13 +1628,14 @@ fn snarl_ui(
     previews: &crate::content_browser::PreviewStore,
     changed: &mut bool,
     node_action: Option<NodeAction>,
+    routing: crate::editor_settings::WirePresentation,
 ) {
     // Драг ноды не должен выделять текст (как в Blender): выбор текста на
     // холсте выключен; egui сам гасит уже активное выделение, когда флаги
     // выключены. Дети (ноды, шапки, пины) наследуют стиль.
     ui.style_mut().interaction.selectable_labels = false;
     ui.style_mut().interaction.multi_widget_text_select = false;
-    let style = crate::theme::snarl_style();
+    let style = crate::theme::snarl_style(routing);
     let mut events = Events::default();
     let tex_names: Vec<String> = world.texture_names();
     let fn_list = crate::sg_palette::fn_entries(world);
@@ -1697,6 +1703,7 @@ fn snarl_ui(
         .update(ui.ctx(), &preview_graph, &preview_env, panel.previews_on);
     let mip_stages = crate::sg_details::FreeMipStages::for_panel(panel);
     let mut viewer = GraphViewer {
+        reroute_wire_types: Default::default(),
         mip_stages,
         events: &mut events,
         kind: panel.kind,
@@ -1724,7 +1731,6 @@ fn snarl_ui(
         previews: &mut panel.node_previews,
         previews_on: panel.previews_on,
         pending_pan,
-        pin_pos: HashMap::new(),
         node_rects: HashMap::new(),
     };
     panel.snarl.show(&mut viewer, &style, "shader_graph", ui);
@@ -1736,10 +1742,9 @@ fn snarl_ui(
     // Палитра («Ноды») спавнит кликом в центр видимого: трансформ после
     // show валиден (им же пользуется дроп ниже), рект снят до отрисовки.
     panel.canvas_view = Some((viewer.transform, snarl_rect));
-    // Трансформ/пины/rect'ы живёт в копиях: заимствование previews вьюером
+    // Трансформ/rect'ы живут в копиях: заимствование previews вьюером
     // кончается здесь, ниже панель мутабельно читает next_node_id/snarl.
     let viewer_transform = viewer.transform;
-    let pin_pos = std::mem::take(&mut viewer.pin_pos);
     let node_rects = std::mem::take(&mut viewer.node_rects);
     // ── Копипаст/удаление нод (Unity SG) ──
     // Учитываем перекрывающие окна. Если граф свернули, старое наведение
@@ -1838,42 +1843,19 @@ fn snarl_ui(
             }
         }
         // ── Даблклик по проводу: вставить «Перенаправить» в разрыв ──
-        // (как в Unity). Хит — по хорде между пинами (позиции записаны
-        // вьюером); под нодой вставки нет (даблклик по ноде — не вставка).
-        if !read_only
-            && ui.input(|i| {
-                i.pointer
-                    .button_double_clicked(egui::PointerButton::Primary)
-            })
+        // Use the very same wire hit that Snarl highlighted, including rounded
+        // bends, spline obstacle detours, and this frame's zoom/pan.
+        if !read_only && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary))
         {
-            if let Some(p) = ui
-                .input(|i| i.pointer.interact_pos())
-                .filter(|p| snarl_rect.contains(*p) && node_rects.values().all(|r| !r.contains(*p)))
-            {
-                let sg_id = |n: egui_snarl::NodeId| panel.snarl.get_node(n).map(|nd| nd.id);
-                let mut best: Option<(f32, egui_snarl::OutPinId, egui_snarl::InPinId)> = None;
-                for (out, inp) in panel.snarl.wires().collect::<Vec<_>>() {
-                    let (Some(from_sg), Some(to_sg)) = (sg_id(out.node), sg_id(inp.node)) else {
-                        continue;
-                    };
-                    let (Some(&a), Some(&b)) = (
-                        pin_pos.get(&(true, from_sg, out.output as u32)),
-                        pin_pos.get(&(false, to_sg, inp.input as u32)),
-                    ) else {
-                        continue;
-                    };
-                    // shortcut: хит по хорде, дуга сильного изгиба промахивается — заменить на кривую при жалобах
-                    let d = dist_to_segment(p, a, b);
-                    if d <= 10.0 && best.is_none_or(|(bd, ..)| d < bd) {
-                        best = Some((d, out, inp));
-                    }
-                }
-                if let Some((_, out, inp)) = best {
-                    let g = t_view.inverse() * p;
-                    let id = panel.next_node_id();
-                    if insert_reroute_in_wire(&mut panel.snarl, id, out, inp, g).is_some() {
-                        *changed = true;
-                    }
+            let position = ui.input(|i| i.pointer.interact_pos()).filter(|p| {
+                snarl_rect.contains(*p) && node_rects.values().all(|r| !r.contains(*p))
+            });
+            let hovered = egui_snarl::ui::hovered_wire(ui.make_persistent_id("shader_graph"), ui.ctx());
+            if let (Some(p), Some((out, inp))) = (position, hovered) {
+                let g = t_view.inverse() * p;
+                let id = panel.next_node_id();
+                if insert_reroute_in_wire(&mut panel.snarl, id, out, inp, g).is_some() {
+                    *changed = true;
                 }
             }
         }
@@ -2182,3 +2164,7 @@ fn insert_material_texture_drop(
         );
     }
 }
+
+#[cfg(test)]
+#[path = "wire_routing_tests.rs"]
+mod wire_routing_tests;

@@ -267,6 +267,7 @@ impl World {
         let root = std::path::Path::new(crate::asset_ids::ASSETS_ROOT);
         self.assets.rescan(root);
         self.asset_db = crate::asset_db::AssetDatabase::scan(root);
+        self.reload_component_graphs_after_rescan(root);
         self.refresh_asset_consumers_in(root);
     }
 
@@ -303,6 +304,14 @@ impl World {
             if let Some(uid) = self.asset_db.by_rel.get(added).copied() {
                 self.assets.upsert_record(root, added, uid);
             }
+        }
+        for path in &changes.upserted {
+            if path.to_ascii_lowercase().ends_with(".geb") {
+                if let Err(e)=self.reimport_component_graph(root,path){log::warn!("{e}");}
+            }
+        }
+        for path in &changes.removed {
+            if path.to_ascii_lowercase().ends_with(".geb"){self.on_component_graph_removed(path);}
         }
         Ok(changes)
     }
@@ -360,6 +369,7 @@ impl World {
 
     pub fn remove_asset_record_in(&mut self, root: &std::path::Path, rel: &str) {
         self.asset_db.remove_and_persist(root, rel);
+        if rel.to_ascii_lowercase().ends_with(".geb"){self.on_component_graph_removed(rel);}
         self.assets.remove_record(rel);
     }
 
@@ -483,6 +493,11 @@ impl World {
         let path = root.join(rel);
         if !path.is_file() {
             return Err(format!("реимпорт {rel}: файла нет на диске"));
+        }
+        if rel.to_ascii_lowercase().ends_with(".geb"){
+            let result=self.reimport_component_graph(root,rel);
+            self.refresh_asset_record_in(root,rel);
+            return result;
         }
         if rel.ends_with(".gstyle") {
             return super::ui::reload_ui_style_if_active(self, rel);
@@ -1046,6 +1061,7 @@ mod surface_remap_tests {
 
     fn object_with(mesh: MeshId, mats: Vec<(u32, &str)>) -> WorldObject {
         WorldObject {
+            component_metadata: Default::default(),
             gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),

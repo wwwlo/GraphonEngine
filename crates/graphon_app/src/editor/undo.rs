@@ -423,6 +423,7 @@ pub(crate) enum Command {
     },
     /// Exact before/after revisions of one published prefab and its scene instance.
     PrefabApply(crate::world::PrefabApplyTransaction),
+    PrefabAudio(Box<crate::editor::prefab_overrides::PrefabAudioChange>),
     /// Структурное изменение префабов (этап 14b): спавн/создание/удаление
     /// инстанса, add/remove ноды внутри, обновление из префаба, apply.
     /// Вставки/удаления сущностей хранят слоты на момент операции —
@@ -555,6 +556,7 @@ fn spawned_ids(cmd: &Command) -> Vec<u64> {
         Command::LightAdd { light, .. } => vec![light.id],
         Command::DecalAdd { node, .. } => vec![node.id],
         Command::EmitterAdd { emitter, .. } => vec![emitter.id],
+        Command::PrefabAudio(change) => change.spawned_id().into_iter().collect(),
         Command::ParticlesAdd { node, .. } => vec![node.id],
         Command::GroupAdd { node, .. } => vec![node.id],
         Command::CameraAdd { node, .. } => vec![node.id],
@@ -1145,7 +1147,7 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
 fn apply_prefab(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(), String>> {
     let is_prefab = matches!(
         *cmd,
-        Command::PatchEdit { .. } | Command::PrefabStructural { .. } | Command::PrefabApply(_)
+        Command::PatchEdit { .. } | Command::PrefabStructural { .. } | Command::PrefabApply(_) | Command::PrefabAudio(_)
     );
     if !is_prefab {
         return None;
@@ -1202,6 +1204,7 @@ fn apply_prefab(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(
                 world.rebuild_prefab_links();
             }
             Command::PrefabApply(ref change) => change.apply(world, undo)?,
+            Command::PrefabAudio(ref change) => change.apply(world, undo)?,
             _ => unreachable!("is_prefab отсёк чужие варианты"),
         }
         Ok(())
@@ -1233,7 +1236,17 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ref before,
             ref after,
         } => {
+            if world.simulation_behavior_assignment_locked(before.id)
+                && (before.behavior_graph!=after.behavior_graph || before.active_graph_slots()!=after.active_graph_slots()) {
+                return Err("Назначение графа заблокировано переходом A-Life".into());
+            }
             replace_at(&mut world.instances, idx, before, after, "индекс", undo)?;
+            if world.playing && (before.behavior_graph != after.behavior_graph
+                || before.component_metadata != after.component_metadata
+                || before.interactable != after.interactable) {
+                let owner=world.instances[idx].id;
+                world.sync_object_components(owner);
+            }
             // Теговый слой: WorldObject заменён целиком — кэш find_by_tag
             // протух (теги могли измениться в любую сторону).
             world.tag_version += 1;
@@ -3389,7 +3402,15 @@ impl EditorSession {
         let diffs = world.entity_template_diff(link, &after);
         let patches_before = world.prefab_instances[instance].patches.clone();
         let mut patches_after = patches_before.clone();
-        crate::scene::upsert_set_patches(&mut patches_after, link.template_id, diffs);
+        let base=&world.prefab_instances[instance].template;
+        if base.node_kind(link.template_id).is_some() {
+            // Fields not understood by this editor must survive a change to an unrelated component.
+            patches_after.retain(|p| !matches!(p, GesPatch::Set{node,prop,..} if *node==link.template_id
+                && (base.prefab_field(*node,prop).is_some() || diffs.iter().any(|(key,_)|key==prop))));
+            patches_after.extend(diffs.into_iter().map(|(prop,value)|GesPatch::Set{node:link.template_id,prop,value}));
+        } else {
+            crate::scene::upsert_set_patches(&mut patches_after, link.template_id, diffs);
+        }
         // Живые патчи обновляются СРАЗУ (Ctrl+S пишет их), команда — для undo.
         if let Some(inst) = world.prefab_instances.get_mut(instance) {
             inst.patches = patches_after.clone();
@@ -3866,6 +3887,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         Add { .. } => "Спавн объекта".into(),
         Delete { .. } => "Удаление объекта".into(),
         PatchEdit { .. } => "Правка ноды префаба".into(),
+        PrefabAudio(_) => "Источник звука префаба".into(),
         PrefabStructural { .. } => "Структура префабов".into(),
         PrefabApply(_) => "Применить изменения к префабу".into(),
         PaintStroke { .. } => "Мазок кисти".into(),

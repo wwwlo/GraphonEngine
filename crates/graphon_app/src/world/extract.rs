@@ -163,12 +163,10 @@ impl World {
         // Эмиттеры: колонка переноса композита (39: локальный трансформ ×
         // родитель; корень — собственная позиция). Громкость × шина микшера
         // (пустое/неизвестное имя — 1.0, mute — 0).
-        frame.emitters = self
-            .emitters
-            .iter()
-            .filter(|e| self.visible_in_editor(e.id))
-            .map(|e| self.scene_emitter_frame(e))
-            .collect();
+        frame.emitters.extend(self.emitters.iter()
+            .filter(|e| self.audio_source_active(e)
+                && self.audio_buffers.id_of(&e.buffer).is_some())
+            .map(|e| self.scene_emitter_frame(e)));
         // Лупы поведений (37b): позиция живого хозяина каждый кадр; у
         // умершего хозяина emitter-кадра нет — sync_emitters погасит
         // источник сам. Дефолтные сенды — как EmitterFrame::neutral.
@@ -178,6 +176,9 @@ impl World {
             };
             frame.emitters.push(graphon_audio::EmitterFrame {
                 name: s.name.clone(),
+                spatial: true,
+                spatialize_stereo: false,
+                paused: false,
                 buffer: s.buffer.clone(),
                 pos,
                 gain: s.gain * self.project.audio.gain_of(&s.bus),
@@ -3280,6 +3281,7 @@ mod tests {
     fn parallel_scatter_models_match_serial_order_and_values() {
         let mut world = World::new();
         world.instances.push(WorldObject {
+            component_metadata: Default::default(),
             gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),

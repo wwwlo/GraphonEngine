@@ -34,7 +34,7 @@ impl World {
     /// save states are never replaced when entering Play.
     pub(crate) fn initialize_mechanism_states(&mut self) {
         for object in &mut self.instances {
-            let Some(fields) = object.gameplay.get_mut("Mechanism") else {
+            let Some(fields) = object.active_gameplay_mut("Mechanism") else {
                 continue;
             };
             if matches!(fields.get("activated"), Some(GameplayValue::Bool(true))) {
@@ -360,7 +360,7 @@ impl World {
             .iter()
             .find(|o| o.id == entity)
             .ok_or_else(|| format!("mechanism #{entity} not found"))?;
-        let Some(fields) = object.gameplay.get("Mechanism") else {
+        let Some(fields) = object.active_gameplay("Mechanism") else {
             return Ok(None);
         };
         let activated = match fields.get("activated") {
@@ -418,7 +418,7 @@ impl World {
         activation: MechanismActivation,
     ) -> Result<Option<String>, String> {
         if !self.instances.iter().any(|object| {
-            object.id == activation.entity && object.gameplay.contains_key("Mechanism")
+            object.id == activation.entity && object.active_gameplay("Mechanism").is_some()
         }) {
             return Err("Mechanism component disappeared during activation".into());
         }
@@ -469,7 +469,7 @@ impl World {
             .instances
             .iter_mut()
             .find(|o| o.id == activation.entity)
-            .and_then(|o| o.gameplay.get_mut("Mechanism"))
+            .and_then(|o| o.active_gameplay_mut("Mechanism"))
             .ok_or_else(|| "Mechanism component disappeared during activation".to_string())?;
         fields.insert("activated".into(), GameplayValue::Bool(true));
         fields.insert("state".into(), GameplayValue::String(activation.next_state));

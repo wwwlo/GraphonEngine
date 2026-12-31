@@ -32,6 +32,9 @@ use serde::{Deserialize, Serialize};
 use crate::app::PlayerCfg;
 use crate::scene::GesRef;
 
+mod surface_profiles;
+pub use surface_profiles::{SurfaceEvent, SurfacePhysics, SurfaceProfile};
+
 /// Имя файла проекта в корне репозитория (рядом с assets/).
 pub const PROJECT_FILE: &str = "project.gproj";
 /// Слоёв ровно 16 (индекс u8 — в .ges, теле физики и матрице).
@@ -329,6 +332,8 @@ impl SurfaceSoundSet {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct SurfaceDefinition {
     pub name: String,
+    #[serde(default, skip_serializing_if = "SurfaceProfile::is_empty")]
+    pub profile: SurfaceProfile,
     #[serde(default, skip_serializing_if = "SurfaceSoundSet::is_default")]
     pub walk: SurfaceSoundSet,
     #[serde(default, skip_serializing_if = "SurfaceSoundSet::is_default")]
@@ -514,18 +519,13 @@ impl ProjectSettings {
         std::array::from_fn(|i| self.layer_bitmask(i as u8))
     }
 
-    /// Первая запись с именем: дубликаты проигрывают детерминированно.
-    pub fn surface_definition(&self, name: &str) -> Option<&SurfaceDefinition> {
-        self.surfaces.iter().find(|s| s.name == name)
-    }
-
     /// Уникальные ссылки всех наборов поверхностей для preload/build closure.
     pub fn surface_audio_refs(&self) -> Vec<GesRef> {
         let mut out = Vec::new();
         for set in self
             .surfaces
             .iter()
-            .flat_map(|s| [&s.walk, &s.run, &s.land])
+            .flat_map(|s| [&s.walk, &s.run, &s.land, &s.profile.impact])
         {
             for clip in &set.clips {
                 if (clip.source.uid == 0 && clip.source.path.is_empty())
@@ -704,7 +704,7 @@ pub fn validate_refs(p: &ProjectSettings, assets: &crate::asset_ids::AssetRegist
         check(s, "Сцена билда");
     }
     for surface in &p.surfaces {
-        for set in [&surface.walk, &surface.run, &surface.land] {
+        for set in [&surface.walk, &surface.run, &surface.land, &surface.profile.impact] {
             for clip in &set.clips {
                 check(&clip.source, "Звук поверхности");
             }
@@ -1011,6 +1011,7 @@ collision:
         p.vertex_surfaces = ["soil".into(), "grass".into(), "rock".into(), "sand".into()];
         p.surfaces = vec![SurfaceDefinition {
             name: "concrete".into(),
+            profile: SurfaceProfile::default(),
             walk: SurfaceSoundSet {
                 clips: vec![clip("sounds/step_a.wav"), clip("sounds/step_b.wav")],
                 bus: "SFX".into(),

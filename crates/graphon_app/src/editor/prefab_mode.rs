@@ -263,6 +263,10 @@ impl EditorSession {
         if let Some(mut stage) = self.prefab_stage.take() {
             std::mem::swap(&mut stage.world.asset_db, &mut world.asset_db);
             stage.world.assets = world.assets.clone();
+            // Routing belongs to the user, not to the temporary prefab world.
+            stage.original.wire_routing = self.wire_routing;
+            stage.original.wire_typed = self.wire_typed;
+            stage.original.wire_arrows = self.wire_arrows;
             std::mem::swap(&mut *stage.original, self);
             std::mem::swap(&mut *stage.world, world);
             world.queue_all_prefab_reloads();
@@ -416,6 +420,23 @@ mod tests {
         assert_eq!(w.scene_serial, serial);
         assert_eq!(w.editor_camera_prefs(), old_view);
         assert!(s.any_dirty());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn wire_routing_survives_exit_from_isolated_prefab_stage() {
+        use crate::editor_settings::WireRoutingStyle;
+        let (root, mut session, mut world) = fixture();
+        session.wire_routing = WireRoutingStyle::Organic;
+        session.wire_arrows = false;
+        session.enter_prefab_stage(&mut world, &root, "house.gesp").unwrap();
+        assert_eq!(session.wire_routing, WireRoutingStyle::Organic);
+        assert!(session.wire_typed && !session.wire_arrows);
+        session.wire_routing = WireRoutingStyle::Bus;
+        session.wire_arrows = true;
+        session.wire_typed = false;
+        session.leave_prefab_stage(&mut world);
+        assert_eq!(session.ui_snapshot().wire_routing, WireRoutingStyle::Bus);
+        assert!(!session.wire_typed && session.wire_arrows);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

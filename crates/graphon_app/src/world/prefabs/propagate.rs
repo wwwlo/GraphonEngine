@@ -312,6 +312,9 @@ fn guard_live_authoring(
         t,
         l,
         fields!(t,l;name,layer,enabled,nav_source,ragdoll,grass,canvas,footsteps,interactable,sound_surfaces)
+            && t.component_metadata.prefab_runtime_equal(&l.component_metadata,&l.behavior_graph)
+            && t.behavior_graph.len() == l.behavior_graph.len()
+            && t.behavior_graph.iter().zip(&l.behavior_graph).all(|(path, uid)| w.behavior_uid_of(path) == Some(*uid))
             && t.physics.map(crate::scene::physics_to_body) == l.physics
             && mesh_authoring_matches(w, t, &l.instance, &ids)
             && crate::scene::remap_gameplay_entities(&t.gameplay, &ids) == l.gameplay
@@ -339,7 +342,7 @@ fn guard_live_authoring(
         emitters,
         t,
         l,
-        fields!(t,l;name,buffer,bus,gain,pitch,looping,reference_distance,max_distance,send_reverb,send_echo,occlusion)
+        fields!(t,l;name,buffer,bus,gain,pitch,looping,reference_distance,max_distance,send_reverb,send_echo,occlusion,source)
     );
     inspect!(particles, particles, t, l, fields!(t,l;name,params));
     inspect!(
@@ -445,6 +448,10 @@ pub(crate) struct ReloadReport {
     pub(crate) rebound_animators: Vec<u64>,
 }
 impl World {
+    pub(crate) fn authored_ref_to_prefab_audio(&self, sid:u64)->bool {
+        let leaf=HashSet::from([sid]);
+        external_reference_to(self,&leaf,&leaf)
+    }
     pub(super) fn publish_prefab_reload(
         &mut self,
         mut plan: ReloadPlan,

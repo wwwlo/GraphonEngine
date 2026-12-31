@@ -142,6 +142,9 @@ pub fn test_session() -> EditorSession {
 fn empty_editor_session() -> EditorSession {
     EditorSession {
         prefab_stage:None, pending_prefab_open:None,
+        wire_routing: Default::default(),
+        wire_typed: true,
+        wire_arrows: true,
         workspace_dock: Default::default(),
         gameplay_schemas: None,
         visible: true,
@@ -2562,6 +2565,7 @@ mod tests {
     /// Малый шаблон: корень-куб (101) + ребёнок-сфера (102) + свет (103).
     fn test_template() -> crate::scene::SceneData {
         let root = SceneObject {
+            component_metadata: Default::default(),
             gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
@@ -2625,6 +2629,7 @@ mod tests {
             canvas: None,
         };
         let child = SceneObject {
+            component_metadata: Default::default(),
             gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
@@ -2790,6 +2795,7 @@ mod tests {
             animation: None,
             layer: 0,
             mesh: Some(crate::scene::GesMesh {
+                component_metadata: Default::default(),
                 gameplay: Default::default(),
                 sound_surfaces: Default::default(),
                 footsteps: None,
@@ -3635,6 +3641,7 @@ mod tests {
         let host_id = world.instances[0].id;
         let local_a = Mat4::from_translation(vec3(1.0, 2.0, 3.0));
         world.emitters.push(crate::world::AudioEmitter {
+            source: Default::default(),
             tags: Vec::new(),
             id: 950,
             name: "привязан".into(),
@@ -3654,6 +3661,7 @@ mod tests {
         });
         let local_b = Mat4::from_translation(vec3(5.0, 6.0, 7.0));
         world.emitters.push(crate::world::AudioEmitter {
+            source: Default::default(),
             tags: Vec::new(),
             id: 951,
             name: "свободен".into(),

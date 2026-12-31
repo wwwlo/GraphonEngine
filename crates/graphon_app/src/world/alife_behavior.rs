@@ -53,6 +53,9 @@ fn assignment(world: &World, node: u64) -> Result<u64, String> {
     let [uid] = object.behavior_graph.as_slice() else {
         return Err("Behavior LOD requires one assigned graph".into());
     };
+    if !object.active_graph_slots().iter().any(|slot|slot.uid==*uid){
+        return Err("Behavior component is disabled".into());
+    }
     if !object.enabled
         || world
             .prefab_instances
@@ -136,6 +139,7 @@ fn recreate(world: &mut World, state: &SuspendedBehavior) -> Result<(), String> 
         rt.pending.push((shifted, id));
     }
     world.play_bg.push_back(PlayBg {
+        component_id: world.instances.iter().find(|o|o.id==node).and_then(|o|o.active_graph_slots().first().copied()).map_or(0,|s|s.id),
         entity: node,
         graph_uid: state.graph_uid,
         plan,

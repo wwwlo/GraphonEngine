@@ -1,6 +1,10 @@
 //! SnarlViewer: GraphViewer + pin-хелперы, node_category, port_match (этап R9: механический вынос из shader_graph_panel.rs без изменения логики).
 use super::*;
 
+#[cfg(test)]
+#[path = "typed_wire_tests.rs"]
+mod typed_wire_tests;
+
 pub(crate) fn node_id(snarl: &Snarl<SgNode>, idx: egui_snarl::NodeId) -> u64 {
     snarl.get_node(idx).map(|n| n.id).unwrap_or(0)
 }
@@ -26,8 +30,25 @@ pub(crate) fn pin_color(t: SgType) -> egui::Color32 {
     }
 }
 
+fn wire_width_scale(t: SgType) -> f32 {
+    use crate::theme::typed_wire::WireDataClass as Class;
+    match t {
+        SgType::Scalar => Class::Float,
+        SgType::Vec2 => Class::Vec2,
+        SgType::Vec3 => Class::Vec3,
+        SgType::Vec4 => Class::Vec4,
+        SgType::Bool | SgType::BoolVec2 | SgType::BoolVec3 | SgType::BoolVec4 => Class::Bool,
+        SgType::SamplerState => Class::Sampler,
+        SgType::Matrix4 => Class::Matrix,
+        SgType::Texture2DArray | SgType::Image(_) | SgType::TextureAsset2D | SgType::TextureArrayRef => Class::Texture,
+    }
+    .width_scale()
+}
+
 pub(crate) fn pin_info(t: SgType) -> PinInfo {
-    PinInfo::circle().with_fill(pin_color(t))
+    PinInfo::circle()
+        .with_fill(pin_color(t))
+        .with_wire_width_scale(wire_width_scale(t))
 }
 
 /// Пин ноды графа: обычный круг либо пин рерута (кольцо на конце провода).
@@ -48,7 +69,7 @@ impl SnarlPin for SgPin {
     ) -> PinWireInfo {
         match self {
             SgPin::Info(info) => info.draw(snarl_style, style, rect, painter),
-            SgPin::Reroute(dot) => dot.draw(rect, painter),
+            SgPin::Reroute(dot) => dot.draw(rect, painter, snarl_style.wire_style.unwrap_or_default()),
         }
     }
 }
@@ -58,7 +79,7 @@ impl SnarlPin for SgPin {
 /// и правая (выход) половины ноды и не пересекаются: бросок провода на
 /// капсулу ловит вход, перетаскивание от неё — выход.
 pub(crate) struct ReroutePin {
-    pub(crate) color: egui::Color32,
+    ty: Option<SgType>,
     /// Сторона ноды: вход слева — +1, выход справа — −1. Выход ещё и
     /// подмалёвывает светлую правую половину капсулы (рисование пинов идёт
     /// поверх рамки ноды). Центр пина — центр ячейки: ±SNARL_PIN_SIZE/2 от
@@ -67,7 +88,7 @@ pub(crate) struct ReroutePin {
 }
 
 impl ReroutePin {
-    fn draw(self, rect: egui::Rect, painter: &egui::Painter) -> PinWireInfo {
+    fn draw(self, rect: egui::Rect, painter: &egui::Painter, style: WireStyle) -> PinWireInfo {
         // snarl подсвечивает пин, растягивая хит-рект в 1.2 раза — по этому
         // и ловим наведение (в спокойном состоянии он равен SNARL_PIN_SIZE).
         let hovered = rect.width() > crate::theme::SNARL_PIN_SIZE as f32 + 0.5;
@@ -100,34 +121,42 @@ impl ReroutePin {
         );
         painter.circle_filled(center, dot, crate::theme::REROUTE_DOT);
         PinWireInfo {
-            color: self.color,
-            style: WireStyle::default(),
+            color: self.ty.map(pin_color).unwrap_or(crate::theme::PIN_SCALAR),
+            width_scale: self.ty.map(wire_width_scale).unwrap_or(1.0),
+            style,
         }
     }
 }
 
-pub(crate) fn reroute_pin(color: egui::Color32, side: f32) -> SgPin {
-    SgPin::Reroute(ReroutePin { color, side })
+fn reroute_pin(ty: Option<SgType>, side: f32) -> SgPin {
+    SgPin::Reroute(ReroutePin { ty, side })
 }
 
-/// Тип, текущий на входе рерута: определяет ребро (источник может быть
-/// рерутом — рекурсия по цепочке); без ребра — скаляр-заглушка.
-pub(crate) fn reroute_in_type(snarl: &Snarl<SgNode>, node: egui_snarl::NodeId) -> SgType {
-    let Some(src) = snarl
-        .in_pin(InPinId { node, input: 0 })
-        .remotes
-        .iter()
-        .next()
-        .copied()
-    else {
-        return SgType::Scalar;
-    };
-    match snarl.get_node(src.node).map(|n| &n.kind) {
-        Some(SgNodeKind::Reroute) => reroute_in_type(snarl, src.node),
-        Some(_) => out_type(&snarl[src.node], src.output as u32),
-        None => SgType::Scalar,
+/// Keep the existing port acceptance rule (scalar for disconnected sources),
+/// but a malformed cycle must not recurse indefinitely during a drag.
+pub(crate) fn reroute_in_type(snarl: &Snarl<SgNode>, mut node: egui_snarl::NodeId) -> SgType {
+    let mut visited = std::collections::HashSet::new();
+    loop {
+        let inputs = snarl.in_pin(InPinId { node, input: 0 });
+        let Some(src) = inputs.remotes.first() else {
+            return SgType::Scalar;
+        };
+        let Some(producer) = snarl.get_node(src.node) else {
+            return SgType::Scalar;
+        };
+        if !matches!(producer.kind, SgNodeKind::Reroute) {
+            return out_type(producer, src.output as u32);
+        }
+        if !visited.insert(node) {
+            return SgType::Scalar;
+        }
+        node = src.node;
     }
 }
+
+#[path = "reroute_wire_types.rs"]
+mod reroute_types;
+pub(crate) use reroute_types::RerouteWireTypes;
 
 pub(crate) fn is_reroute(snarl: &Snarl<SgNode>, node: egui_snarl::NodeId) -> bool {
     snarl
@@ -528,6 +557,8 @@ pub(crate) fn is_polymorphic(kind: &SgNodeKind) -> bool {
 /// Вьюер snarl: пины из портовой таблицы, палитра в контекстном меню.
 /// `textures` — имена слоёв библиотеки (подсказка ConstantTexture, SG7a).
 pub(crate) struct GraphViewer<'a> {
+    /// Lazy, frame-local table shared by both pin sides; no graph/model mutations.
+    pub(crate) reroute_wire_types: RerouteWireTypes,
     pub(crate) events: &'a mut Events,
     pub(crate) kind: SgKind,
     pub(crate) mip_stages: crate::sg_details::FreeMipStages,
@@ -572,10 +603,6 @@ pub(crate) struct GraphViewer<'a> {
     pub(crate) pending_pan: egui::Vec2,
     /// Превью включены (тулбар панели).
     pub(crate) previews_on: bool,
-    /// Позиции пинов этого кадра (экран): (выход?, id ноды, порт) → центр
-    /// ячейки пина. Концы проводов snarl — центры тех же ячеек (ui.rs:
-    /// PinResponse.pos = r.rect.center()) — хит-тест даблклика по проводу.
-    pub(crate) pin_pos: HashMap<(bool, u64, u32), egui::Pos2>,
     /// Итоговые rect'ы нод кадра (final_node_rect, переведены в ЭКРАНные) —
     /// отсечка даблклика по ноде от даблклика по проводу под ней, гейт
     /// открытия меню холста, точки минимапы.
@@ -654,30 +681,6 @@ pub(crate) fn repeat_zone_rects(
 }
 
 impl<'a> GraphViewer<'a> {
-    /// Запомнить центр ячейки пина (экран): у пустых ячеек рерута —
-    /// позиция мини-ноды (трансформ прошлого кадра, для хит-теста хватит).
-    pub(crate) fn record_pin_pos(
-        &mut self,
-        snarl: &Snarl<SgNode>,
-        pin_node: egui_snarl::NodeId,
-        is_out: bool,
-        port: u32,
-        ui: &egui::Ui,
-    ) {
-        let Some(sg) = snarl.get_node(pin_node).map(|n| n.id) else {
-            return;
-        };
-        let center = if ui.min_rect().is_positive() {
-            ui.min_rect().center()
-        } else {
-            snarl
-                .get_node_info(pin_node)
-                .map(|n| self.transform * (n.pos + egui::vec2(10.0, 5.0)))
-                .unwrap_or(egui::Pos2::ZERO)
-        };
-        self.pin_pos.insert((is_out, sg, port), center);
-    }
-
     /// Общее тело меню добавления ноды (ПКМ по холсту и брошенный провод):
     /// поиск, «★ Избранное», категории с тултипами. Список общий с палитрой
     /// «Ноды» (sg_palette): класс-фильтр внутри билдера — меню и колонка
@@ -1058,9 +1061,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     ) -> impl SnarlPin + 'static {
         // Рерут: без подписи, кольцо на конце провода (цвет типа несёт провод).
         if is_reroute(snarl, pin.id.node) {
-            let ty = reroute_in_type(snarl, pin.id.node);
-            self.record_pin_pos(snarl, pin.id.node, false, pin.id.input as u32, ui);
-            return reroute_pin(pin_color(ty), 1.0);
+            return reroute_pin(self.reroute_wire_types.get(snarl, pin.id.node), 1.0);
         }
         let node_kind = snarl.get_node(pin.id.node).map(|n| n.kind.clone());
         let port = node_kind
@@ -1102,7 +1103,6 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             _ => name,
         };
         ui.label(egui::RichText::new(name).small());
-        self.record_pin_pos(snarl, pin.id.node, false, pin.id.input as u32, ui);
         SgPin::Info(pin_info(ty))
     }
 
@@ -1114,9 +1114,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
     ) -> impl SnarlPin + 'static {
         // Рерут: пин без подписи; цвет = тип на входе ноды (уйдёт в провод).
         if is_reroute(snarl, pin.id.node) {
-            let ty = reroute_in_type(snarl, pin.id.node);
-            self.record_pin_pos(snarl, pin.id.node, true, pin.id.output as u32, ui);
-            return reroute_pin(pin_color(ty), -1.0);
+            return reroute_pin(self.reroute_wire_types.get(snarl, pin.id.node), -1.0);
         }
         let (name, ty) = match snarl.get_node(pin.id.node) {
             Some(node) => (
@@ -1213,7 +1211,6 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         if name != "out" && name != "?" {
             pin_label(ui, name);
         }
-        self.record_pin_pos(snarl, pin.id.node, true, pin.id.output as u32, ui);
         SgPin::Info(pin_info(ty))
     }
 

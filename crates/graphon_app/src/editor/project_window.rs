@@ -8,13 +8,15 @@
 
 use super::{
     inspector::{
-        asset_pick_ui_labeled, material_ref_pick_ui, surface_catalog_combo_ui, PickChange,
+        asset_pick_ui_labeled, material_ref_pick_ui, PickChange,
     },
     windows::{docked_window_ui, floating_window_ui, DockSide, DockSpec},
     EditorSession, WIN_PROJECT,
 };
 use crate::content_browser::AssetKind;
-use crate::project::{SurfaceClip, SurfaceDefinition, SurfaceSoundSet};
+mod surface_profile_ui;
+pub(crate) use surface_profile_ui::surface_profile_picker;
+use crate::project::{SurfaceClip, SurfaceDefinition, SurfaceSoundSet, SurfaceEvent};
 use crate::scene::GesRef;
 use crate::world::World;
 
@@ -741,6 +743,8 @@ fn physics_section(ui: &mut egui::Ui, world: &mut World) {
 /// по клику (progressive disclosure). Правки write-through в project.gproj;
 /// добавление/смена клипов сразу догружает аудио (`reload_surface_audio`).
 fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let mut profile_edit = None;
+    let mut edited_profile = None;
     let mut changed = false;
     let mut audio_dirty = false;
     // Шины микшера — снимок: замыкания правят project.surfaces.
@@ -764,14 +768,14 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 ..
             } = &mut world.project;
 
-            let names: Vec<String> = surfaces.iter().map(|s| s.name.clone()).collect();
+
             ui.horizontal(|ui| {
                 ui.label("По умолчанию");
-                changed |= surface_catalog_combo_ui(
+                changed |= surface_profile_picker(
                     ui,
                     egui::Id::new("project_default_surface"),
                     default_surface,
-                    &names,
+                    surfaces,
                     150.0,
                 );
             });
@@ -781,11 +785,11 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             for (channel, label) in ["R", "G", "B", "A"].iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(*label);
-                    changed |= surface_catalog_combo_ui(
+                    changed |= surface_profile_picker(
                         ui,
                         egui::Id::new(("project_vertex_surface", channel)),
                         &mut vertex_surfaces[channel],
-                        &names,
+                        surfaces,
                         120.0,
                     );
                 });
@@ -839,12 +843,14 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 }
                 surfaces.push(SurfaceDefinition {
                     name,
+                    profile: crate::project::SurfaceProfile { uid:crate::asset_ids::new_uid(), ..Default::default() },
                     ..SurfaceDefinition::default()
                 });
                 changed = true;
             }
             ui.weak("каталог пишется в project.gproj; звуки догружаются сразу");
 
+            let names: Vec<_> = surfaces.iter().map(|s| (s.name.clone(), s.profile.uid)).collect();
             for (i, surface) in surfaces.iter_mut().enumerate() {
                 let title = format!(
                     "{} · шаг {} · бег {} · земля {}",
@@ -862,36 +868,6 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                             ui.strong(&surface.name);
                             ui.weak("стабильный идентификатор");
                         });
-                        changed |= sound_set_ui(
-                            ui,
-                            (i, 0),
-                            "Шаг",
-                            &mut surface.walk,
-                            &buses,
-                            assets,
-                            session,
-                            &mut audio_dirty,
-                        );
-                        changed |= sound_set_ui(
-                            ui,
-                            (i, 1),
-                            "Бег",
-                            &mut surface.run,
-                            &buses,
-                            assets,
-                            session,
-                            &mut audio_dirty,
-                        );
-                        changed |= sound_set_ui(
-                            ui,
-                            (i, 2),
-                            "Приземление",
-                            &mut surface.land,
-                            &buses,
-                            assets,
-                            session,
-                            &mut audio_dirty,
-                        );
                         if ui
                             .small_button("Удалить поверхность")
                             .on_hover_text("Запросить подтверждение удаления")
@@ -899,9 +875,31 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                         {
                             session.surface_delete_pending = Some(i);
                         }
+                        let mut local_change = false;
+                        for (slot, (event, label)) in [
+                            (SurfaceEvent::Walk,"Шаг"), (SurfaceEvent::Run,"Бег"),
+                            (SurfaceEvent::Land,"Приземление"), (SurfaceEvent::Impact,"Удар")
+                        ].into_iter().enumerate() {
+                            if surface_profile_ui::sound_override_ui(ui,surface,event,label,&mut local_change) {
+                                local_change |= sound_set_ui(ui,(i,slot),label,surface.sound_mut(event),&buses,assets,session,&mut audio_dirty);
+                            }
+                        }
+                        local_change |= surface_profile_ui::profile_settings_ui(ui,i,surface,&names,&mut profile_edit);
+                        if local_change { edited_profile = Some(i); changed = true; }
                     });
             }
         });
+    if let Some(i) = edited_profile { world.project.ensure_surface_uid(i); }
+    if let Some(command) = profile_edit {
+        let result = match command {
+            surface_profile_ui::Edit::Rename(i, name) => world.project.rename_surface(i, &name),
+            surface_profile_ui::Edit::Parent(i, parent) => world.project.set_surface_parent(i, parent),
+        };
+        match result {
+            Ok(()) => { changed = true; audio_dirty = true; }
+            Err(error) => session.add_toast(crate::toast::Kind::Error,error),
+        }
+    }
     if changed {
         save(world);
     }
@@ -920,20 +918,19 @@ fn surface_delete_popup(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
         return;
     };
     let name = surface.name.clone();
+    let matches = |reference:&str| world.project.surface_definition(reference).is_some_and(|s| std::ptr::eq(s,surface));
     let object_refs = world
         .instances
         .iter()
         .filter(|o| {
             let b = &o.sound_surfaces;
-            b.default == name
-                || b.by_name.values().any(|v| *v == name)
-                || b.by_index.values().any(|v| *v == name)
+            matches(&b.default) || b.by_name.values().chain(b.by_index.values()).any(|v| matches(v))
         })
         .count();
     let material_refs = world
         .materials
         .values()
-        .filter(|m| m.surface == name)
+        .filter(|m| matches(&m.surface))
         .count();
     let mut confirm = false;
     let mut cancel = false;
@@ -965,12 +962,14 @@ fn surface_delete_popup(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
         session.surface_delete_pending = None;
     }
     if confirm {
-        let removed = world.project.surfaces.remove(index);
-        if world.project.default_surface == removed.name {
+        let clear_default = matches(&world.project.default_surface);
+        let clear_channels = world.project.vertex_surfaces.each_ref().map(|r| matches(r));
+        world.project.surfaces.remove(index);
+        if clear_default {
             world.project.default_surface.clear();
         }
-        for slot in &mut world.project.vertex_surfaces {
-            if *slot == removed.name {
+        for (slot, clear) in world.project.vertex_surfaces.iter_mut().zip(clear_channels) {
+            if clear {
                 slot.clear();
             }
         }
@@ -2246,6 +2245,45 @@ mod tests {
                     f.places
                 );
             }
+        }
+    }
+
+    #[test]
+    fn surface_profile_controls_visible_and_friction_writes_through() {
+        for docked in [true, false] {
+            let ctx = egui::Context::default();
+            let mut session = crate::editor::test_session();
+            session.project_open = true;
+            session.project_docked = docked;
+            let mut world = World::new();
+            world.project.surfaces = vec![SurfaceDefinition {
+                name: "floor".into(),
+                ..Default::default()
+            }];
+            let tmp = std::env::temp_dir().join(format!(
+                "graphon_surface_profile_{}_{docked}.gproj", std::process::id()
+            ));
+            world.project_path = tmp.clone();
+            if !docked {
+                session.float_rects.insert(WIN_PROJECT.to_string(), [8.0, 8.0, 600.0, 1750.0]);
+            }
+            let height = 2000.0;
+            for control in ["Поверхности", "floor · шаг 0", "Профиль поверхности", "Трение"] {
+                for _ in 0..8 {
+                    run_sized(&ctx, &mut world, &mut session, docked, vec![], height);
+                }
+                let f = run_sized(&ctx, &mut world, &mut session, docked, vec![], height);
+                if control == "Трение" {
+                    for marker in ["Базовый профиль", "Упругость", "Удар · клипов"] {
+                        assert!(f.texts.iter().any(|t| t.contains(marker)), "dock={docked} missing {marker}: {:?}", f.texts);
+                    }
+                }
+                run_sized(&ctx, &mut world, &mut session, docked, click_at(&f.places,control), height);
+            }
+            assert_eq!(world.project.surfaces[0].profile.physics.friction, Some(0.6));
+            let yaml = std::fs::read_to_string(&tmp).unwrap();
+            assert!(yaml.contains("friction:") && yaml.contains("uid:"));
+            let _ = std::fs::remove_file(tmp);
         }
     }
 

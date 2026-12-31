@@ -411,6 +411,7 @@ pub struct SceneObject {
     pub interactable: Option<Interactable>,
     /// Type-safe components; names resolve to editable .gcs project schemas.
     pub gameplay: GameplayComponents,
+    pub component_metadata: super::ComponentMetadata,
 }
 
 /// Оверрайд материала одной поверхности (41b): индекс в списке поверхностей
@@ -874,11 +875,36 @@ pub struct SceneInstance {
     pub patches: Vec<GesPatch>,
 }
 
+/// Authoring options shared by scene, prefab and runtime emitters. Older scenes
+/// were always active (including edit mode), distance-attenuated and autoplayed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct AudioSourceSettings {
+    pub enabled: bool,
+    pub spatial: bool,
+    pub play_on_awake: bool,
+    pub editor_autoplay: bool,
+    /// Force a spatialized mono upload of stereo clips instead of legacy stereo.
+    pub spatialize_stereo: bool,
+}
+
+impl Default for AudioSourceSettings {
+    fn default() -> Self {
+        Self { enabled: true, spatial: true, play_on_awake: true, editor_autoplay: true, spatialize_stereo: false }
+    }
+}
+
+impl AudioSourceSettings {
+    pub fn is_legacy(&self) -> bool { *self == Self::default() }
+    pub fn component() -> Self { Self { editor_autoplay: false, spatialize_stereo: true, ..Self::default() } }
+}
+
 /// Эмиттер звука (зеркало [`AudioEmitter`]): буфер — ключ библиотеки
 /// звука («procedural:имя» или путь WAV); parent — объект/пустышка
 /// (этап 39; бывший attach), в файле выражен вложенностью ноды.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneAudioEmitter {
+    pub source: AudioSourceSettings,
     pub id: u64,
     pub name: String,
 
@@ -2763,6 +2789,8 @@ pub struct GesMesh {
     pub interactable: Option<Interactable>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub gameplay: GameplayComponents,
+    #[serde(default, skip_serializing_if = "super::ComponentMetadata::is_empty")]
+    pub component_metadata: super::ComponentMetadata,
 }
 
 /// Оверрайд материала поверхности в файле (41b). Прозрачность PBR-импорта
@@ -3047,6 +3075,8 @@ pub struct GesDecal {
 /// меш-ноду (attach).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesAudio {
+    #[serde(default, skip_serializing_if = "AudioSourceSettings::is_legacy")]
+    pub source: AudioSourceSettings,
     pub buffer: GesRef,
     /// Шина микшера (имя из project.gproj; пусто/нет поля — мастер).
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -3711,6 +3741,7 @@ impl Default for GesMesh {
             sound_surfaces: SurfaceBindings::default(),
             footsteps: None,
             interactable: None,
+            component_metadata: Default::default(),
             gameplay: Default::default(),
         }
     }
@@ -3743,6 +3774,7 @@ impl Default for GesDecal {
 impl Default for GesAudio {
     fn default() -> Self {
         Self {
+            source: AudioSourceSettings::default(),
             buffer: GesRef {
                 uid: 0,
                 path: "procedural:silence".to_string(),

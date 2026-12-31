@@ -112,6 +112,11 @@ impl Default for AudioFrame {
 /// пока эмиттер с этим именем приходит кадрами); `buffer` — ключ библиотеки.
 #[derive(Clone, Debug)]
 pub struct EmitterFrame {
+    /// False uses a listener-relative, unattenuated 2D voice.
+    pub spatial: bool,
+    pub spatialize_stereo: bool,
+    /// Keep the logical sample cursor but do not use a physical source while paused.
+    pub paused: bool,
     pub name: String,
     pub buffer: String,
     pub pos: Vec3,
@@ -134,10 +139,24 @@ pub struct EmitterFrame {
     pub trim: (f32, f32),
 }
 
+/// Called at creation and on a spatial update. 2D sources remain centered
+/// even if the listener moves; simply reusing world origin would pan them.
+unsafe fn apply_source_space(api: &ffi::Api, src: ffi::ALuint, emitter: &EmitterFrame) {
+    let pos = if emitter.spatial { emitter.pos } else { Vec3::ZERO };
+    unsafe {
+        (api.alSourcei)(src, consts::AL_SOURCE_RELATIVE, (!emitter.spatial) as ffi::ALint);
+        (api.alSourcef)(src, consts::AL_ROLLOFF_FACTOR, if emitter.spatial { 1.0 } else { 0.0 });
+        (api.alSource3f)(src, consts::AL_POSITION, pos.x, pos.y, pos.z);
+    }
+}
+
 impl EmitterFrame {
     /// Нейтральные звуковые параметры — мир задаёт только имя/буфер/позицию.
     pub fn neutral(name: String, buffer: String, pos: Vec3) -> Self {
         Self {
+            spatial: true,
+            spatialize_stereo: false,
+            paused: false,
             name,
             buffer,
             pos,
@@ -174,6 +193,7 @@ struct SourceState {
     /// файла под тем же именем обязаны подменить звук у живого источника.
     buffer_key: String,
     buffer_gen: u64,
+    spatialize_stereo: bool,
     /// Трим-регион привязанного буфера (смена — тоже ребайнд).
     trim: (f32, f32),
 }
@@ -187,6 +207,7 @@ impl SourceState {
             direct_filter: None,
             buffer_key: emitter.buffer.clone(),
             buffer_gen: revision,
+            spatialize_stereo: emitter.spatialize_stereo,
             trim: emitter.trim,
         }
     }
@@ -636,6 +657,14 @@ impl AudioSystem {
         self.buffer_budget_bytes = buffer_budget_bytes;
     }
 
+    /// Logical voices (including currently virtualized ones); constant-time gauge.
+    pub fn logical_voice_count(&self) -> usize {
+        self.voices.len()
+    }
+    /// Allocated scene/one-shot backend sources. Does not include the editor preview slot.
+    pub fn physical_source_count(&self) -> usize {
+        self.sources.len()
+    }
     pub fn voice_status(&self, name: &str) -> Option<VoiceStatus> {
         let voice = self.voices.get(name)?;
         Some(VoiceStatus {
@@ -861,6 +890,7 @@ impl AudioSystem {
                 .copied()
                 .unwrap_or_default();
             if let Some(voice) = self.voices.get_mut(&emitter.name) {
+                if voice.emitter.spatial != emitter.spatial { voice.spatial_elapsed = f64::INFINITY; }
                 voice.advance(delta, emitter, policy);
                 if voice.emitter.buffer != emitter.buffer
                     || voice.revision != self.library.version()
@@ -887,6 +917,7 @@ impl AudioSystem {
                     && policy.allow_physical
                     && policy.playing
                     && !policy.paused
+                    && !emitter.paused
                     && !voice.finished
                 {
                     voice.waiting_seconds += delta;
@@ -998,20 +1029,29 @@ impl AudioSystem {
         self.toggle_preview_impl(&label, key, (start, end));
     }
 
+    /// End editor audition without modifying authored emitters or a play voice.
+    pub fn stop_preview(&mut self) {
+        if self.preview.is_none() { return; }
+        if let Ok(api) = ffi::api() { self.release_preview(api); }
+    }
+
+    fn release_preview(&mut self, api: &ffi::Api) -> Option<String> {
+        let (label, src) = self.preview.take()?;
+        unsafe {
+            (api.alSourceStop)(src);
+            (api.alSourcei)(src, consts::AL_BUFFER, 0);
+            (api.alDeleteSources)(1, &src);
+        }
+        Some(label)
+    }
+
     fn toggle_preview_impl(&mut self, label: &str, key: &str, trim: (f32, f32)) {
         if self.device.is_none() {
             return;
         }
         let Ok(api) = ffi::api() else { return };
-        if let Some((playing, src)) = self.preview.take() {
-            unsafe {
-                (api.alSourceStop)(src);
-                (api.alSourcei)(src, consts::AL_BUFFER, 0);
-                (api.alDeleteSources)(1, &src);
-            }
-            if playing == label {
-                return; // тот же тайл — это просто «стоп»
-            }
+        if self.release_preview(api).as_deref() == Some(label) {
+            return;
         }
         if self.sources.len() >= self.max_physical_sources {
             return;
@@ -1297,7 +1337,7 @@ impl AudioSystem {
             return Err("physical source budget exhausted".into());
         }
         let buf = self
-            .buffer_for_region(&e.buffer, e.trim)
+            .buffer_for_source(&e.buffer, e.trim, e.spatialize_stereo)
             .ok_or("missing emitter buffer")?;
         let cursor = self
             .voices
@@ -1315,7 +1355,7 @@ impl AudioSystem {
             (api.alSourcei)(src, consts::AL_BUFFER, buf as ffi::ALint);
             (api.alSourcef)(src, consts::AL_GAIN, e.gain.max(0.0));
             (api.alSourcef)(src, consts::AL_PITCH, e.pitch.max(0.01));
-            (api.alSource3f)(src, consts::AL_POSITION, e.pos.x, e.pos.y, e.pos.z);
+            apply_source_space(api, src, e);
             (api.alSourcei)(src, consts::AL_LOOPING, e.looping as ffi::ALint);
             (api.alSourcef)(
                 src,
@@ -1523,6 +1563,7 @@ impl AudioSystem {
             }
             let stale = self.sources.get(&e.name).is_some_and(|st| {
                 st.buffer_key != e.buffer || st.buffer_gen != version || st.trim != e.trim
+                    || st.spatialize_stereo != e.spatialize_stereo
             });
             if stale {
                 if let Err(error) = self.remove_emitter_source(api, &e.name) {
@@ -1593,7 +1634,7 @@ impl AudioSystem {
                 (api.alSourcef)(st.al, consts::AL_GAIN, e.gain.max(0.0));
                 (api.alSourcef)(st.al, consts::AL_PITCH, e.pitch.max(0.01));
                 if spatial_due {
-                    (api.alSource3f)(st.al, consts::AL_POSITION, e.pos.x, e.pos.y, e.pos.z);
+                    apply_source_space(api, st.al, e);
                 }
                 (api.alSourcei)(st.al, consts::AL_LOOPING, e.looping as ffi::ALint);
                 (api.alSourcef)(
@@ -1706,6 +1747,10 @@ impl AudioSystem {
     /// `trim != (0,0)` — буфер строится из среза PCM (трим-регион), кэш
     /// отдельный, ключ с суффиксом региона; `(0,0)` — прежний голый ключ.
     fn buffer_for_region(&mut self, key: &str, trim: (f32, f32)) -> Option<ffi::ALuint> {
+        self.buffer_for_source(key, trim, false)
+    }
+
+    fn buffer_for_source(&mut self, key: &str, trim: (f32, f32), spatialize_stereo: bool) -> Option<ffi::ALuint> {
         let api = ffi::api().ok()?;
         let version = self.library.version();
         let Some(index) = self.library.id_of(key) else {
@@ -1716,7 +1761,10 @@ impl AudioSystem {
         };
         let asset = self.library.asset(index);
         let (start, end) = crate::buffer::region_frames(asset, trim.0, trim.1);
-        let cache_key = if trim == (0.0, 0.0) {
+        let downmix = spatialize_stereo && asset.channels == 2;
+        let cache_key = if downmix {
+            format!("\0mono:{key}#{start}~{end}")
+        } else if trim == (0.0, 0.0) {
             key.to_string()
         } else {
             format!("{key}#{start}~{end}")
@@ -1736,19 +1784,16 @@ impl AudioSystem {
             );
             return None;
         }
-        if asset.channels >= 2 {
-            log::warn!("аудио: «{key}» стерео — без 3D-позиционирования (OpenAL: только mono)");
+        if asset.channels >= 2 && !downmix {
+            log::debug!("аудио: «{key}» стерео — без 3D-позиционирования (OpenAL: только mono)");
         }
         let float32 = self.device.as_ref().is_some_and(|d| d.supports_float32);
         if start >= end || asset.freq == 0 {
             return None;
         }
         let ch = asset.channels.max(1) as usize;
-        let (format, bytes) = encode_pcm(
-            &asset.samples[start * ch..end * ch],
-            asset.channels,
-            float32,
-        );
+        let samples = &asset.samples[start * ch..end * ch];
+        let (format, bytes) = encode_source_pcm(samples, asset.channels, float32, downmix);
         let frequency = asset.freq;
         if !self.make_buffer_room(api, bytes.len()) {
             return None;
@@ -1907,6 +1952,15 @@ impl Default for AudioSystem {
 /// Сэмплы → байты для alBufferData: float32 напрямую (AL_EXT_float32), иначе
 /// конверсия в 16-бит PCM — старые реализации (не OpenAL Soft) float не умеют.
 /// `samples` — interleaved-срез (трим-регион или целый файл), каналы — из ассета.
+fn encode_source_pcm(samples: &[f32], channels: u32, float32: bool, downmix: bool) -> (i32, Vec<u8>) {
+    if channels == 2 && downmix {
+        let mono: Vec<f32> = samples.chunks_exact(2).map(|lr| 0.5 * lr[0] + 0.5 * lr[1]).collect();
+        encode_pcm(&mono, 1, float32)
+    } else {
+        encode_pcm(samples, channels, float32)
+    }
+}
+
 fn encode_pcm(samples: &[f32], channels: u32, float32: bool) -> (i32, Vec<u8>) {
     let stereo = channels >= 2;
     let mut bytes = Vec::with_capacity(samples.len() * if float32 { 4 } else { 2 });
@@ -1941,15 +1995,75 @@ fn encode_pcm(samples: &[f32], channels: u32, float32: bool) -> (i32, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        encode_pcm, plan_oneshot_admission, ActiveOneShot, AudioFrame, AudioSettings, AudioSystem,
+        encode_pcm, encode_source_pcm, plan_oneshot_admission, ActiveOneShot, AudioFrame, AudioSettings, AudioSystem,
         EmitterFrame, OneShotAdmission, OneShotGroup, OneShotOptions, MAX_ONESHOTS,
     };
-    use glam::vec3;
+    use glam::{vec3, Vec3};
+    use crate::ffi::consts;
 
     use crate::buffer::AudioAsset;
     use crate::effects::{EchoParams, ReverbPreset};
 
     /// Конверсия в байты: float32 — нативный little-endian; i16 — с клампом.
+    #[test]
+    fn audio_source_spatial_stereo_mix_does_not_mutate_original() {
+        let stereo = [1.0, -0.5, 0.2, 0.8];
+        let (format, mono) = encode_source_pcm(&stereo, 2, true, true);
+        assert_eq!(format, consts::AL_FORMAT_MONO_FLOAT32);
+        let samples: Vec<_> = mono.chunks_exact(4).map(|v| f32::from_ne_bytes(v.try_into().unwrap())).collect();
+        assert_eq!(samples, [0.25, 0.5]);
+        let (format, original) = encode_source_pcm(&stereo, 2, true, false);
+        assert_eq!(format, consts::AL_FORMAT_STEREO_FLOAT32);
+        assert_eq!(original.len(), 16);
+        assert_eq!(stereo, [1.0, -0.5, 0.2, 0.8]);
+    }
+
+    #[test]
+    #[ignore = "run with ALSOFT_DRIVERS=null using the bundled OpenAL Soft backend"]
+    fn audio_source_scene_transition_releases_audition_but_not_authored_voice() {
+        assert_eq!(std::env::var("ALSOFT_DRIVERS").as_deref(), Ok("null"));
+        let mut sys = AudioSystem::new();
+        assert!(sys.device().is_some(), "OpenAL Soft null endpoint unavailable");
+        let mut frame = AudioFrame {
+            library: std::sync::Arc::new(crate::tone::procedural_library()),
+            ..Default::default()
+        };
+        frame.settings.master_gain = 0.0;
+        let mut authored = EmitterFrame::neutral("scene:source".into(), "procedural:ping".into(), Vec3::ZERO);
+        authored.looping = true;
+        frame.emitters.push(authored);
+        sys.update_with_delta(&frame, 0.0);
+        sys.toggle_preview("procedural:ping");
+        assert!(sys.preview.is_some());
+        // The editor calls this on scene / Play transition. It must not
+        // implicitly toggle an absent preview on, nor stop a matching clip's voice.
+        sys.stop_preview();
+        sys.stop_preview();
+        assert!(sys.preview.is_none());
+        assert_eq!(sys.emitter_playing("scene:source"), Ok(true));
+    }
+
+    #[test]
+    fn audio_source_pause_freezes_cursor_and_remove_releases_voice() {
+        let mut sys = AudioSystem::from_device(None);
+        let mut frame = AudioFrame {
+            library: std::sync::Arc::new(crate::tone::procedural_library()),
+            ..Default::default()
+        };
+        let mut e = EmitterFrame::neutral("scene:aa:7".into(), "procedural:ping".into(), Vec3::ZERO);
+        e.paused = true;
+        frame.emitters.push(e);
+        sys.update_with_delta(&frame, 0.0);
+        sys.update_with_delta(&frame, 0.1);
+        assert_eq!(sys.voice_status("scene:aa:7").unwrap().sample_cursor, 0);
+        frame.emitters[0].paused = false;
+        sys.update_with_delta(&frame, 0.05);
+        assert!(sys.voice_status("scene:aa:7").unwrap().sample_cursor > 0);
+        frame.emitters.clear();
+        sys.update_with_delta(&frame, 0.0);
+        assert!(sys.voice_status("scene:aa:7").is_none());
+    }
+
     #[test]
     fn encode_pcm_float_and_i16() {
         let mono = AudioAsset {

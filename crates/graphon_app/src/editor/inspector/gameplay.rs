@@ -159,116 +159,52 @@ fn gameplay_value_row(
     }
 }
 
-pub(crate) fn gameplay_components_section_ui(
+pub(super) fn gameplay_fields_ui(
     ui: &mut egui::Ui,
     world: &World,
     idx: usize,
+    name: &str,
     edits: &mut ObjectInspectorDraft,
-    cache: &mut Option<Result<GameplaySchemaRegistry, String>>,
+    registry: Option<&GameplaySchemaRegistry>,
 ) {
-    section_ui(
-        ui,
-        "obj_gameplay",
-        "Игровые компоненты",
-        |ui| {
-            if ui.small_button("Обновить схемы .gcs").clicked() {
-                *cache = None;
-                ui.ctx().request_repaint();
-            }
-            let Some(result) = cache.as_ref() else { return };
-            let registry = match result {
-                Ok(registry) => registry,
-                Err(error) => {
-                    ui.colored_label(egui::Color32::RED, error);
-                    return;
+    let Some(schema) = registry.and_then(|r| r.schemas.get(name)) else {
+        ui.colored_label(
+            egui::Color32::YELLOW,
+            "Схема отсутствует; данные сохраняются без изменений",
+        );
+        return;
+    };
+    if !edits.dirty_gameplay {
+        edits.sync_gameplay(&world.instances[idx]);
+    }
+    let Some(fields) = edits.gameplay.get_mut(name) else {
+        return;
+    };
+    for (field_name, property) in &schema.properties {
+        ui.push_id(field_name, |ui| {
+            ui.label(if property.label.is_empty() {
+                field_name.as_str()
+            } else {
+                property.label.as_str()
+            });
+            let mut value = fields
+                .get(field_name)
+                .cloned()
+                .unwrap_or_else(|| property.default.clone());
+            if property.validate(&value).is_err() {
+                ui.colored_label(egui::Color32::YELLOW, "Неверный тип/диапазон");
+                if ui.small_button("Сбросить").clicked() {
+                    value = property.default.clone();
+                    fields.insert(field_name.clone(), value.clone());
+                    edits.dirty_gameplay = true;
                 }
-            };
-            edits.sync_gameplay(&world.instances[idx]);
-            egui::ComboBox::from_id_salt(("gameplay_add", world.instances.len()))
-                .selected_text("＋ Добавить компонент")
-                .show_ui(ui, |ui| {
-                    for (name, schema) in &registry.schemas {
-                        if !edits.gameplay.contains_key(name)
-                            && ui
-                                .selectable_label(
-                                    false,
-                                    if schema.label.is_empty() {
-                                        name.as_str()
-                                    } else {
-                                        schema.label.as_str()
-                                    },
-                                )
-                                .clicked()
-                        {
-                            edits.gameplay.insert(name.clone(), schema.defaults());
-                            edits.dirty_gameplay = true;
-                        }
-                    }
-                });
-            let names: Vec<_> = edits.gameplay.keys().cloned().collect();
-            let mut remove = None;
-            for name in names {
-                ui.push_id(&name, |ui| {
-                    let schema = registry.schemas.get(&name);
-                    ui.collapsing(
-                        schema
-                            .map(|schema| schema.label.as_str())
-                            .filter(|label| !label.is_empty())
-                            .unwrap_or(&name),
-                        |ui| {
-                            ui.small(format!("Схема: {name}"));
-                            if ui.small_button("Удалить компонент").clicked() {
-                                remove = Some(name.clone());
-                            }
-                            if let Some(schema) = schema {
-                                let fields =
-                                    edits.gameplay.get_mut(&name).expect("component exists");
-                                for (field_name, property) in &schema.properties {
-                                    ui.push_id(field_name, |ui| {
-                                        ui.label(if property.label.is_empty() {
-                                            field_name.as_str()
-                                        } else {
-                                            property.label.as_str()
-                                        });
-                                        let mut value = fields
-                                            .get(field_name)
-                                            .cloned()
-                                            .unwrap_or_else(|| property.default.clone());
-                                        if property.validate(&value).is_err() {
-                                            ui.colored_label(
-                                                egui::Color32::YELLOW,
-                                                "Неверный тип/диапазон",
-                                            );
-                                            if ui.small_button("Сбросить").clicked() {
-                                                value = property.default.clone();
-                                                fields.insert(field_name.clone(), value.clone());
-                                                edits.dirty_gameplay = true;
-                                            }
-                                        } else if gameplay_value_row(
-                                            ui, world, &mut value, property,
-                                        ) {
-                                            fields.insert(field_name.clone(), value);
-                                            edits.dirty_gameplay = true;
-                                        }
-                                    });
-                                }
-                                if let Err(error) = schema.validate(fields) {
-                                    ui.colored_label(egui::Color32::YELLOW, error);
-                                }
-                            } else {
-                                ui.colored_label(
-                                    egui::Color32::YELLOW,
-                                    "Схема отсутствует; данные сохраняются без изменений",
-                                );
-                            }
-                        },
-                    );
-                });
-            }
-            if let Some(name) = remove {
-                edits.gameplay.remove(&name);
+            } else if gameplay_value_row(ui, world, &mut value, property) {
+                fields.insert(field_name.clone(), value);
                 edits.dirty_gameplay = true;
             }
-        },
-    );
+        });
+    }
+    if let Err(error) = schema.validate(fields) {
+        ui.colored_label(egui::Color32::YELLOW, error);
+    }
 }

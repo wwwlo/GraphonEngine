@@ -989,6 +989,7 @@ impl EditorSession {
             surface_mats.insert(i as u32, sm);
         }
         let obj = WorldObject {
+            component_metadata: Default::default(),
             gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
@@ -1096,6 +1097,7 @@ impl EditorSession {
         self.spawned += 1;
         let local = Mat4::from_translation(on_ground);
         let emitter = AudioEmitter {
+            source: Default::default(),
             tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             name: format!("Звук {}", self.spawned),

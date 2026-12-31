@@ -205,7 +205,7 @@ impl LogicalVoice {
         };
         self.spatial_elapsed += delta;
         self.occlusion_elapsed += delta;
-        if self.finished || policy.paused || !policy.playing {
+        if self.finished || emitter.paused || policy.paused || !policy.playing {
             return;
         }
         let pitch = if emitter.pitch.is_finite() {
@@ -237,6 +237,7 @@ impl LogicalVoice {
 }
 
 fn audibility(emitter: &EmitterFrame, listener: Vec3) -> f64 {
+    if !emitter.spatial { return f64::from(emitter.gain.max(0.0)); }
     let reference = emitter.reference_distance.max(0.01);
     let distance = emitter.pos.distance(listener).max(reference);
     let attenuation = reference / distance;
@@ -267,6 +268,7 @@ pub(crate) fn select_voices(
                 || !policy.allow_physical
                 || !policy.playing
                 || policy.paused
+                || emitter.paused
                 || voice.finished
             {
                 return None;

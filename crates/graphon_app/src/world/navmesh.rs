@@ -364,6 +364,7 @@ mod tests {
         );
         world.play_time_s = 0.5;
         world.play_bg.push_back(crate::world::PlayBg {
+            component_id: 0,
             entity,
             graph_uid: 0,
             plan,
@@ -433,6 +434,7 @@ mod tests {
             }),
         );
         world.play_bg.push_back(crate::world::PlayBg {
+            component_id: 0,
             entity,
             graph_uid: 0,
             plan,

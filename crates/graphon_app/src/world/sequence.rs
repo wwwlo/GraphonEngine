@@ -1275,7 +1275,7 @@ impl World {
                 .instances
                 .iter()
                 .find(|o| o.id == owner)
-                .and_then(|o| o.gameplay.get("Mechanism"))
+                .and_then(|o| o.active_gameplay("Mechanism"))
                 .ok_or_else(|| format!("missing mechanism for timeline #{owner}"))?;
             if self.mechanism_timeline(fields)?.as_deref() != Some(play.rel.as_str()) {
                 return Err(format!("timeline mismatch for mechanism #{owner}"));

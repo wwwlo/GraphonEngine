@@ -242,8 +242,9 @@ impl World {
         let total = nodes.len();
         // by_id: id → позиция в плоском списке (v2 — все 9 пулов: любой тип
         // может быть родителем).
-        let by_id: std::collections::HashMap<u64, usize> =
-            nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+        let mut by_id = std::mem::take(&mut self.hierarchy_ordinals);
+        by_id.clear();
+        by_id.extend(nodes.iter().enumerate().map(|(slot, n)| (n.id, slot)));
         let mut resolved = vec![false; total];
         let mut worlds = vec![Mat4::IDENTITY; total];
         let mut prevs = vec![Mat4::IDENTITY; total];
@@ -341,6 +342,7 @@ impl World {
         for (i, v) in self.reflection_probe_nodes.iter_mut().enumerate() {
             v.transform = worlds[base + i];
         }
+        if !self.emitters.is_empty() { self.hierarchy_ordinals = by_id; }
     }
 
     /// Мировой трансформ из правки редактора (гизмо, инспектор): переводится

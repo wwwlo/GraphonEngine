@@ -310,6 +310,8 @@ impl View {
 pub struct PanelState {
     /// Кэш раскладки; `None` — пересобрать при следующем кадре.
     pub layout: Option<Layout>,
+    // Stored in graph space; pan/zoom, profiler updates and selection do not reroute.
+    routed_edges: Option<(egui_snarl::ui::WireStyle, Vec<RenderWire>)>,
     pub view: View,
     pub selected: Option<NodeRef>,
     pub hover: Option<NodeRef>,
@@ -330,12 +332,14 @@ impl PanelState {
     pub fn ensure_layout(&mut self) {
         if self.layout.is_none() {
             self.layout = Some(compute_layout(topology(), self.show_internal));
+            self.routed_edges = None;
         }
     }
 
     /// Пересобрать раскладку (кнопка / смена показа внутренних).
     pub fn rebuild_layout(&mut self) {
         self.layout = Some(compute_layout(topology(), self.show_internal));
+        self.routed_edges = None;
     }
 }
 
@@ -422,6 +426,8 @@ fn panel_ui(
     session: &mut EditorSession,
     rt_preview: &crate::rt_preview::RtPreview,
 ) {
+    let wire_style = session.wire_routing.snarl_style();
+    let (typed, arrows) = (session.wire_typed, session.wire_arrows);
     let panel = &mut session.render_graph_panel;
     let topo = topology();
 
@@ -558,61 +564,35 @@ fn panel_ui(
             Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 40)
         }
     };
-    for (p, r) in &topo.writes {
-        let (Some(rp), Some(rr)) = (layout.pass_pos.get(*p), layout.res_pos[*r]) else {
-            continue;
-        };
-        let from =
-            panel.view.graph_to_screen(*rp, rect) + Vec2::new(PASS_SIZE.x, PASS_SIZE.y * 0.5);
-        let to = panel.view.graph_to_screen(rr, rect) + Vec2::new(0.0, RES_SIZE.y * 0.5);
-        let on = highlight.contains(&NodeRef::Pass(*p)) || highlight.contains(&NodeRef::Res(*r));
-        draw_wire(
-            &painter,
-            from,
-            to,
-            dim(on, Color32::from_rgb(0x5a, 0x8f, 0x5a)),
-            false,
-        );
+    if panel
+        .routed_edges
+        .as_ref()
+        .is_none_or(|(style, _)| *style != wire_style)
+    {
+        panel.routed_edges = Some((wire_style, build_render_routes(topo, &layout, wire_style)));
     }
-    for (p, r, kind) in &topo.reads {
-        let (Some(rp), Some(rr)) = (layout.pass_pos.get(*p), layout.res_pos[*r]) else {
-            continue;
-        };
-        let from = panel.view.graph_to_screen(rr, rect) + Vec2::new(RES_SIZE.x, RES_SIZE.y * 0.5);
-        let to = panel.view.graph_to_screen(*rp, rect) + Vec2::new(0.0, PASS_SIZE.y * 0.5);
-        let on = highlight.contains(&NodeRef::Pass(*p)) || highlight.contains(&NodeRef::Res(*r));
-        match kind {
-            EdgeKind::SameFrame => {
-                draw_wire(
-                    &painter,
-                    from,
-                    to,
-                    dim(on, Color32::from_rgb(0x4a, 0x6a, 0x9a)),
-                    false,
-                );
-            }
-            EdgeKind::PrevFrame => {
-                // Feedback-петля: дуга под нодами, пунктир (TouchDesigner).
-                let mid = ((from.to_vec2() + to.to_vec2()) * 0.5 + Vec2::new(0.0, 46.0)).to_pos2();
-                draw_wire(
-                    &painter,
-                    from,
-                    mid,
-                    dim(on, Color32::from_rgb(0xb0, 0x78, 0x38)),
-                    true,
-                );
-                draw_wire(
-                    &painter,
-                    mid,
-                    to,
-                    dim(on, Color32::from_rgb(0xb0, 0x78, 0x38)),
-                    true,
-                );
-            }
+    if let Some((_, edges)) = &panel.routed_edges {
+        for edge in edges {
+            let on = highlight.contains(&NodeRef::Pass(edge.pass))
+                || highlight.contains(&NodeRef::Res(edge.resource));
+            let (width, color) =
+                render_wire_appearance(topo.resources[edge.resource].format, typed, edge.feedback);
+            let pts: Vec<_> = edge
+                .points
+                .iter()
+                .map(|&p| panel.view.graph_to_screen(p, rect))
+                .collect();
+            paint_render_wire(
+                &painter,
+                pts,
+                egui::Stroke::new(width, dim(on, color)),
+                edge.feedback,
+                arrows,
+                panel.view.scale,
+            );
         }
     }
 
-    // ── Ноды ──
     for (i, pass) in topo.passes.iter().enumerate() {
         let min = panel.view.graph_to_screen(layout.pass_pos[i], rect);
         let r = Rect::from_min_size(min, PASS_SIZE * panel.view.scale);
@@ -915,26 +895,200 @@ fn fit_text(painter: &egui::Painter, text: &str, font: FontId, max_w: f32) -> St
     format!("{}…", cut.trim_end())
 }
 
-/// Провод из точек (псевдо-безье: выборка кубической кривой); `dashed` —
-/// пунктир для feedback-петель.
-fn draw_wire(painter: &egui::Painter, from: Pos2, to: Pos2, color: Color32, dashed: bool) {
-    let dx = (to.x - from.x).abs().max(40.0) * 0.5;
-    let c0 = from + Vec2::new(dx, 0.0);
-    let c1 = to - Vec2::new(dx, 0.0);
-    let steps = 16;
-    let mut prev = from;
-    for s in 1..=steps {
-        let t = s as f32 / steps as f32;
-        let pt = cubic(from, c0, c1, to, t);
-        if dashed {
-            // Пунктир: сегменты через один.
-            if s % 2 == 1 {
-                painter.line_segment([prev, pt], egui::Stroke::new(1.2, color));
-            }
-        } else {
-            painter.line_segment([prev, pt], egui::Stroke::new(1.4, color));
+/// Connector anchor in graph coordinates; zoom is applied to both axes.
+#[cfg(test)]
+fn wire_anchor(view: &View, viewport: Rect, pos: Pos2, size: Vec2, output: bool) -> Pos2 {
+    view.graph_to_screen(
+        pos + Vec2::new(if output { size.x } else { 0.0 }, size.y * 0.5),
+        viewport,
+    )
+}
+
+/// The default retains the original Render Graph cubic. Other modes use the
+/// same geometry as Shader and Behavior graphs, with graph-space rounding.
+fn render_wire_points(
+    style: egui_snarl::ui::WireStyle,
+    scale: f32,
+    from: Pos2,
+    to: Pos2,
+) -> Vec<Pos2> {
+    use egui_snarl::ui::{routed_wire_points, WireStyle};
+    match style {
+        WireStyle::Bezier3 | WireStyle::Bezier5 => {
+            let dx = (to.x - from.x).abs().max(40.0) * 0.5;
+            let c0 = from + Vec2::new(dx, 0.0);
+            let c1 = to - Vec2::new(dx, 0.0);
+            (0..=16)
+                .map(|s| cubic(from, c0, c1, to, s as f32 / 16.0))
+                .collect()
         }
-        prev = pt;
+        WireStyle::AxisAligned { corner_radius } => routed_wire_points(
+            WireStyle::AxisAligned {
+                corner_radius: corner_radius * scale,
+            },
+            24.0 * scale,
+            from,
+            to,
+        ),
+        WireStyle::Subway { corner_radius } => routed_wire_points(
+            WireStyle::Subway {
+                corner_radius: corner_radius * scale,
+            },
+            24.0 * scale,
+            from,
+            to,
+        ),
+        WireStyle::Line => vec![from, to],
+        WireStyle::Organic | WireStyle::Bus { .. } => {
+            routed_wire_points(style, 24. * scale, from, to)
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RenderWire {
+    pass: usize,
+    resource: usize,
+    feedback: bool,
+    points: Vec<Pos2>,
+}
+
+fn build_render_routes(
+    topo: &Topology,
+    layout: &Layout,
+    style: egui_snarl::ui::WireStyle,
+) -> Vec<RenderWire> {
+    use egui_snarl::ui::{bus_wire_paths_with_obstacles, organic_wire_points, BusLink, WireStyle};
+    let blockers: Vec<_> = layout
+        .pass_pos
+        .iter()
+        .map(|&p| Rect::from_min_size(p, PASS_SIZE))
+        .chain(
+            layout
+                .res_pos
+                .iter()
+                .flatten()
+                .map(|&p| Rect::from_min_size(p, RES_SIZE)),
+        )
+        .collect();
+    let mut edges = Vec::new();
+    let mut links = Vec::new();
+    for &(pass, resource) in &topo.writes {
+        // Each pass output is a distinct logical resource, even when output pins coincide.
+        if let Some(&Some(r)) = layout.res_pos.get(resource) {
+            let a = Rect::from_min_size(layout.pass_pos[pass], PASS_SIZE);
+            let b = Rect::from_min_size(r, RES_SIZE);
+            edges.push((pass, resource, false, a, b));
+            links.push(BusLink {
+                source: (resource as u64) * 2 + 1,
+                from: a.right_center(),
+                to: b.left_center(),
+            });
+        }
+    }
+    for &(pass, resource, kind) in &topo.reads {
+        if let Some(&Some(r)) = layout.res_pos.get(resource) {
+            let a = Rect::from_min_size(r, RES_SIZE);
+            let b = Rect::from_min_size(layout.pass_pos[pass], PASS_SIZE);
+            let feedback = matches!(kind, EdgeKind::PrevFrame);
+            edges.push((pass, resource, feedback, a, b));
+            links.push(BusLink {
+                source: (resource as u64) * 2,
+                from: a.right_center(),
+                to: b.left_center(),
+            });
+        }
+    }
+    let mut bus = if let WireStyle::Bus { corner_radius } = style {
+        bus_wire_paths_with_obstacles(&links, 24., corner_radius, &blockers, 5.).into_iter()
+    } else {
+        Vec::new().into_iter()
+    };
+    edges
+        .into_iter()
+        .zip(links)
+        .map(|((pass, resource, feedback, a, b), link)| {
+            let (from, to) = (link.from, link.to);
+            let mut points = match style {
+                WireStyle::Organic => {
+                    let others: Vec<_> = blockers
+                        .iter()
+                        .copied()
+                        .filter(|r| *r != a && *r != b)
+                        .collect();
+                    organic_wire_points(24., from, to, &others, 5.)
+                }
+                WireStyle::Bus { .. } => bus.next().unwrap_or_default(),
+                _ if feedback => {
+                    let mid = from.lerp(to, 0.5) + Vec2::new(0., 46.);
+                    let mut p = render_wire_points(style, 1., from, mid);
+                    p.extend(render_wire_points(style, 1., mid, to).into_iter().skip(1));
+                    p
+                }
+                _ => render_wire_points(style, 1., from, to),
+            };
+            // Degenerate/overlapping layouts may have no legal corridor.
+            if points.is_empty() {
+                points = render_wire_points(WireStyle::Bezier5, 1., from, to);
+            }
+            RenderWire {
+                pass,
+                resource,
+                feedback,
+                points,
+            }
+        })
+        .collect()
+}
+
+fn render_wire_appearance(format: &str, typed: bool, feedback: bool) -> (f32, Color32) {
+    if !typed {
+        return (
+            1.4,
+            if feedback {
+                Color32::from_rgb(0xb0, 0x78, 0x38)
+            } else {
+                Color32::from_gray(156)
+            },
+        );
+    }
+    let c = format_color(format);
+    let color = Color32::from_rgb(
+        (c[0] * 255.) as u8,
+        (c[1] * 255.) as u8,
+        (c[2] * 255.) as u8,
+    );
+    // Format tokens are defined by Render Graph's existing socket legend.
+    use crate::theme::typed_wire::WireDataClass;
+    let components = match format {
+        "RGBA16F" | "RGBA8" | "sRGB8" => WireDataClass::Vec4,
+        "RG16F" => WireDataClass::Vec2,
+        _ => WireDataClass::Float,
+    };
+    let width = 1.5 * components.width_scale();
+    (width, color)
+}
+
+fn paint_render_wire(
+    painter: &egui::Painter,
+    points: Vec<Pos2>,
+    stroke: egui::Stroke,
+    feedback: bool,
+    arrows: bool,
+    scale: f32,
+) {
+    if arrows {
+        if let Some([a, tip, b]) =
+            egui_snarl::ui::wire_arrowhead(&points, (8. * scale).clamp(4., 12.))
+        {
+            painter.line_segment([a, tip], stroke);
+            painter.line_segment([tip, b], stroke);
+        }
+    }
+    if feedback {
+        painter.extend(egui::Shape::dashed_line(&points, stroke, 6., 4.));
+    } else {
+        painter.add(egui::Shape::line(points, stroke));
     }
 }
 
@@ -1342,6 +1496,68 @@ fn resource_debug_views(id: &str) -> Vec<(&'static str, graphon_render::DebugVie
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wire_routing_render_resource_appearance_shares_socket_legend() {
+        let gray = render_wire_appearance("RGBA16F", false, false);
+        assert_eq!(gray, render_wire_appearance("R8", false, false));
+        assert_ne!(gray.1, render_wire_appearance("R8", false, true).1);
+        let hdr = render_wire_appearance("RGBA16F", true, false);
+        let rg = render_wire_appearance("RG16F", true, false);
+        let depth = render_wire_appearance("D32F", true, false);
+        assert!(hdr.0 > rg.0 && rg.0 > depth.0);
+        let c = format_color("D32F");
+        assert_eq!(
+            depth.1,
+            Color32::from_rgb(
+                (c[0] * 255.) as u8,
+                (c[1] * 255.) as u8,
+                (c[2] * 255.) as u8
+            )
+        );
+    }
+
+    #[test]
+    fn wire_routing_render_graph_endpoints_follow_zoom_and_style() {
+        let viewport = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(800.0, 600.0));
+        let start = Pos2::new(80.0, 40.0);
+        let end = Pos2::new(350.0, 210.0);
+        for scale in [0.25, 1.0, 2.5] {
+            let view = View {
+                offset: Vec2::new(17.0, -19.0),
+                scale,
+            };
+            let from = wire_anchor(&view, viewport, start, PASS_SIZE, true);
+            let to = wire_anchor(&view, viewport, end, RES_SIZE, false);
+            assert_eq!(
+                from,
+                view.graph_to_screen(start + Vec2::new(PASS_SIZE.x, PASS_SIZE.y * 0.5), viewport)
+            );
+            assert_eq!(
+                to,
+                view.graph_to_screen(end + Vec2::new(0.0, RES_SIZE.y * 0.5), viewport)
+            );
+            let spline = render_wire_points(egui_snarl::ui::WireStyle::Bezier5, scale, from, to);
+            let manhattan = render_wire_points(
+                egui_snarl::ui::WireStyle::AxisAligned { corner_radius: 6.0 },
+                scale,
+                from,
+                to,
+            );
+            let subway = render_wire_points(
+                egui_snarl::ui::WireStyle::Subway { corner_radius: 6.0 },
+                scale,
+                from,
+                to,
+            );
+            for points in [&spline, &manhattan, &subway] {
+                assert_eq!(points.first(), Some(&from));
+                assert_eq!(points.last(), Some(&to));
+                assert!(points.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+            }
+            assert_ne!(spline, manhattan);
+            assert_ne!(manhattan, subway);
+        }
+    }
 
     /// Ключевые стадии в своих слоях: кулл — слой 0, вывод — самый дальний.
     #[test]
@@ -1643,7 +1859,11 @@ mod tests {
     #[test]
     fn ssr_distance_visible_in_pass_details_narrow_dock_and_floating() {
         let topo = topology();
-        let pass = topo.passes.iter().position(|node| node.name == "ssr").unwrap();
+        let pass = topo
+            .passes
+            .iter()
+            .position(|node| node.name == "ssr")
+            .unwrap();
         let mut world = World::new();
         let mut prefs = graphon_runtime_config::Overrides::default();
         for floating in [false, true] {
@@ -1659,9 +1879,13 @@ mod tests {
                         pass_details(ui, &mut world, topo, pass, None, &mut prefs);
                     };
                     if floating {
-                        egui::Window::new("SSR").default_size([330.0, 420.0]).show(ui.ctx(), content);
+                        egui::Window::new("SSR")
+                            .default_size([330.0, 420.0])
+                            .show(ui.ctx(), content);
                     } else {
-                        egui::Panel::right("SSR").exact_size(315.0).show(ui, content);
+                        egui::Panel::right("SSR")
+                            .exact_size(315.0)
+                            .show(ui, content);
                     }
                 });
                 full.textures_delta.clear();
@@ -1669,7 +1893,8 @@ mod tests {
                     egui::Shape::Text(t) => {
                         t.galley.job.text.contains("Дальность луча SSR")
                             && Rect::from_min_size(t.pos, t.galley.size())
-                                .intersect(shape.clip_rect).is_positive()
+                                .intersect(shape.clip_rect)
+                                .is_positive()
                     }
                     _ => false,
                 });

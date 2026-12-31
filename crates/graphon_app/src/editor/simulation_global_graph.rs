@@ -129,20 +129,12 @@ fn portal_color(e: &AlifeGraphPortal, highlight: bool) -> Color32 {
         Color32::from_rgb(120, 144, 167)
     }
 }
-fn line_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let d = b - a;
-    let t = if d.length_sq() > 0. {
-        ((p - a).dot(d) / d.length_sq()).clamp(0., 1.)
-    } else {
-        0.
-    };
-    p.distance(a + d * t)
-}
-fn boundary(center: Pos2, towards: Vec2, half: Vec2) -> Pos2 {
-    let scale = (half.x / towards.x.abs().max(0.001)).min(half.y / towards.y.abs().max(0.001));
-    center + towards * scale
-}
-fn canvas(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
+fn canvas(
+    ui: &mut egui::Ui,
+    s: &AlifeGraphSnapshot,
+    state: &mut GraphState,
+    routing: crate::editor_settings::WireRoutingStyle,
+) {
     let positions = layout(s);
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(
@@ -206,58 +198,59 @@ fn canvas(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
             groups.entry(key).or_default().push(e);
         }
     }
-    let mut hovered_edge = None;
     let pointer = ui
         .input(|i| i.pointer.hover_pos())
         .filter(|p| rect.contains(*p));
-    let mut nearest = 10.;
+    let mut links = Vec::new();
+    let mut portals = Vec::new();
     for ((lo, hi), edges) in groups {
         let (Some(a), Some(b)) = (nodes.get(&lo), nodes.get(&hi)) else {
             continue;
         };
-        let axis = (b.center() - a.center()).normalized();
-        let normal = Vec2::new(-axis.y, axis.x);
-        for (i, e) in edges.iter().enumerate() {
-            let offset = (i as f32 - (edges.len() - 1) as f32 * 0.5) * 22. * zoom;
+        for (i, &e) in edges.iter().enumerate() {
             let (from, to) = if e.portal.from == lo { (a, b) } else { (b, a) };
-            let start = boundary(
-                from.center(),
-                to.center() - from.center(),
-                from.size() * 0.5,
-            ) + normal * offset;
-            let end = boundary(to.center(), from.center() - to.center(), to.size() * 0.5)
-                + normal * offset;
-            let selected = state.portal == Some(e.portal.id) || highlighted.contains(&e.portal.id);
-            let tint = portal_color(e, selected);
-            let stroke = Stroke::new(if selected { 3. } else { 1.6 }, tint);
-            painter.line_segment([start, end], stroke);
-            let d = (end - start).normalized();
-            let side = Vec2::new(-d.y, d.x);
-            let head = 8. * zoom.clamp(0.6, 1.4);
-            painter.line_segment([end, end - d * head + side * head * 0.55], stroke);
-            painter.line_segment([end, end - d * head - side * head * 0.55], stroke);
-            let mid = start.lerp(end, 0.5);
-            if zoom > 0.38 {
-                let text = format!("№{} · {} / {}", e.portal.id.get(), e.moving, e.waiting);
-                let galley = painter.layout_no_wrap(
-                    text,
-                    FontId::proportional((11. * zoom).clamp(8., 16.)),
-                    tint,
-                );
-                painter.rect_filled(
-                    Rect::from_center_size(mid, galley.size() + Vec2::splat(5.)),
-                    3.,
-                    Color32::from_rgb(19, 24, 32),
-                );
-                painter.galley(mid - galley.size() * 0.5, galley, tint);
-            }
-            if let Some(p) = pointer {
-                let d = line_distance(p, start, end);
-                if d < nearest {
-                    nearest = d;
-                    hovered_edge = Some(e.portal.id);
-                }
-            }
+            links.push(crate::directed_graph_wire::DirectedLink {
+                source: e.portal.from.get() as u64,
+                from: *from,
+                to: *to,
+                lane: i,
+                count: edges.len(),
+            });
+            portals.push(e);
+        }
+    }
+    let blockers: Vec<_> = nodes.values().copied().collect();
+    let routes = crate::directed_graph_wire::DirectedWire::for_canvas(
+        ui,
+        "region_wire_routes",
+        routing.snarl_style(),
+        &links,
+        &blockers,
+        zoom,
+    );
+    use crate::directed_graph_wire::{DirectedWire, WireHit};
+    let hovered_edge = pointer
+        .map(|p| DirectedWire::pick(&routes, p, 10.))
+        .unwrap_or(WireHit::Miss);
+    for (&e, route) in portals.iter().zip(routes.iter()) {
+        let selected = state.portal == Some(e.portal.id) || highlighted.contains(&e.portal.id);
+        let tint = portal_color(e, selected);
+        let stroke = Stroke::new(if selected { 3. } else { 1.6 }, tint);
+        let mid = route.midpoint();
+        route.paint(&painter, stroke, 8. * zoom.clamp(0.6, 1.4));
+        if zoom > 0.38 {
+            let text = format!("№{} · {} / {}", e.portal.id.get(), e.moving, e.waiting);
+            let galley = painter.layout_no_wrap(
+                text,
+                FontId::proportional((11. * zoom).clamp(8., 16.)),
+                tint,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(mid, galley.size() + Vec2::splat(5.)),
+                3.,
+                Color32::from_rgb(19, 24, 32),
+            );
+            painter.galley(mid - galley.size() * 0.5, galley, tint);
         }
     }
     let mut hovered_node = None;
@@ -347,9 +340,9 @@ fn canvas(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
             state.portal = None;
             state.agent = None;
             state.last_refresh = -100.;
-        } else if let Some(p) = hovered_edge {
-            state.portal = Some(p);
-        } else {
+        } else if let WireHit::Unique(i) = hovered_edge {
+            state.portal = portals.get(i).map(|p| p.portal.id);
+        } else if hovered_edge == WireHit::Miss {
             state.region = None;
             state.portal = None;
             state.agent = None;
@@ -522,7 +515,11 @@ fn details(ui: &mut egui::Ui, s: &AlifeGraphSnapshot, state: &mut GraphState) {
         }
     }
 }
-pub(super) fn show(ctx: &egui::Context, world: &World) {
+pub(super) fn show(
+    ctx: &egui::Context,
+    world: &World,
+    routing: crate::editor_settings::WireRoutingStyle,
+) {
     if !world.project.alife.is_enabled() {
         return;
     }
@@ -607,10 +604,14 @@ pub(super) fn show(ctx: &egui::Context, world: &World) {
     state.selected_channels = state
         .agent
         .map_or_else(Vec::new, |id| world.simulation_entity_channels(id));
-    show_window(ctx, &mut state);
+    show_window(ctx, &mut state, routing);
     ctx.data_mut(|d| d.insert_temp(id(), state));
 }
-fn show_window(ctx: &egui::Context, state: &mut GraphState) -> Option<Rect> {
+fn show_window(
+    ctx: &egui::Context,
+    state: &mut GraphState,
+    routing: crate::editor_settings::WireRoutingStyle,
+) -> Option<Rect> {
     let mut open = state.open;
     let window = egui::Window::new("Simulation LOD — Глобальный граф")
         .id(id().with("window"))
@@ -664,7 +665,7 @@ fn show_window(ctx: &egui::Context, state: &mut GraphState) -> Option<Rect> {
                     ui.colored_label(Color32::from_rgb(220, 91, 91), "Закрыт");
                     ui.colored_label(Color32::from_rgb(99, 201, 255), "Маршрут выбранного НПС");
                 });
-                canvas(ui, &s, state);
+                canvas(ui, &s, state, routing);
                 details(ui, &s, state);
                 super::simulation_lod_ui::entity_channels(ui, &state.selected_channels);
                 if let Some(overview) = &state.overview {
@@ -730,10 +731,22 @@ mod tests {
         let p = layout(&s);
         assert_eq!(p.len(), 3);
         assert!(p[&root].x < p[&second].x && p[&second].x < p[&isolated].x);
-        assert_eq!(
-            line_distance(Pos2::new(5., 3.), Pos2::ZERO, Pos2::new(10., 0.)),
-            3.
-        );
+        let graph_node = |id| Rect::from_center_size(p[&id], NODE);
+        for routing in [
+            crate::editor_settings::WireRoutingStyle::Spline,
+            crate::editor_settings::WireRoutingStyle::Manhattan,
+            crate::editor_settings::WireRoutingStyle::Subway,
+        ] {
+            let edge = crate::directed_graph_wire::DirectedWire::between(
+                routing.snarl_style(),
+                graph_node(root),
+                graph_node(second),
+                0,
+                1,
+                1.,
+            );
+            assert!(edge.distance(edge.midpoint()) < 0.01);
+        }
         let ctx = egui::Context::default();
         let mut state = GraphState {
             show_closed: true,
@@ -746,7 +759,8 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| canvas(ui, &s, &mut state));
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| canvas(ui, &s, &mut state, Default::default()));
             },
         );
         output.textures_delta.clear();
@@ -842,7 +856,8 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        if let Some(window) = show_window(ui.ctx(), &mut state) {
+                        if let Some(window) = show_window(ui.ctx(), &mut state, Default::default())
+                        {
                             widths.push(window.width());
                         }
                     },
@@ -895,7 +910,8 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        if let Some(window) = show_window(ui.ctx(), &mut state) {
+                        if let Some(window) = show_window(ui.ctx(), &mut state, Default::default())
+                        {
                             widths.push(window.width());
                         }
                     },

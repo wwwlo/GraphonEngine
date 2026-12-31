@@ -1190,7 +1190,30 @@ fn machine_graph_canvas(
                     .position(|e| e.name == name)
                     .and_then(|i| rects.get(i).copied())
             };
-            let mut hit_segments: Vec<(usize, egui::Pos2, egui::Pos2)> = Vec::new();
+            let clicked = response
+                .clicked()
+                .then(|| response.interact_pointer_pos())
+                .flatten()
+                .filter(|p| !any_rect.contains(*p) && !rects.iter().any(|r| r.contains(*p)));
+            let pair = |t: &crate::anim_machine::MachineTransition| {
+                let (a, b) = (t.from.trim(), t.to.trim());
+                // Indices avoid allocating names for each key. Any State is the sentinel.
+                let ix = |s: &str| {
+                    asset
+                        .entries
+                        .iter()
+                        .position(|e| e.name == s)
+                        .unwrap_or(usize::MAX)
+                };
+                let (a, b) = (ix(a), ix(b));
+                (a.min(b), a.max(b))
+            };
+            let mut lanes = std::collections::BTreeMap::new();
+            for t in &asset.transitions {
+                lanes.entry(pair(t)).or_insert((0usize, 0usize)).0 += 1;
+            }
+            let mut ids = Vec::new();
+            let mut links = Vec::new();
             for (ti, transition) in asset.transitions.iter().enumerate() {
                 let from = if transition.from.trim() == "*" {
                     Some(any_rect)
@@ -1203,6 +1226,35 @@ fn machine_graph_canvas(
                 let Some(from) = from else {
                     continue;
                 };
+                let (total, next) = lanes
+                    .get_mut(&pair(transition))
+                    .expect("counted transition");
+                let source = asset
+                    .entries
+                    .iter()
+                    .position(|v| v.name == transition.from.trim())
+                    .unwrap_or(usize::MAX);
+                links.push(crate::directed_graph_wire::DirectedLink {
+                    source: source as u64,
+                    from,
+                    to,
+                    lane: *next,
+                    count: *total,
+                });
+                ids.push(ti);
+                *next += 1;
+            }
+            let mut blockers = rects.clone();
+            blockers.push(any_rect);
+            let routes = crate::directed_graph_wire::DirectedWire::for_canvas(
+                ui,
+                "machine_wire_routes",
+                session.wire_routing.snarl_style(),
+                &links,
+                &blockers,
+                1.,
+            );
+            for (&ti, route) in ids.iter().zip(routes.iter()) {
                 let active = live.as_ref().and_then(|(_, t)| *t) == Some(ti);
                 let selected = session.machine_graph_selected == Some(ti);
                 let color = if active {
@@ -1212,41 +1264,11 @@ fn machine_graph_canvas(
                 } else {
                     ui.visuals().weak_text_color()
                 };
-                let mut a = from.center();
-                let mut b = to.center();
-                let delta = b - a;
-                let normal = if delta.length_sq() > 1e-4 {
-                    egui::vec2(-delta.y, delta.x).normalized()
-                } else {
-                    egui::vec2(0.0, -1.0)
-                };
-                // Параллельные правила одной пары остаются отдельными и кликабельными.
-                let bend = ((ti % 5) as f32 - 2.0) * 12.0;
-                let mid = (a + b.to_vec2()) * 0.5 + normal * bend;
-                if from == to {
-                    a += egui::vec2(0.0, -from.height() * 0.5);
-                    b += egui::vec2(from.width() * 0.5, 0.0);
-                } else {
-                    a = rect_point_toward(from, mid);
-                    b = rect_point_toward(to, mid);
-                }
-                painter.line_segment(
-                    [a, mid],
+                let mid = route.midpoint();
+                route.paint(
+                    &painter,
                     egui::Stroke::new(if selected { 2.5 } else { 1.5 }, color),
-                );
-                painter.line_segment(
-                    [mid, b],
-                    egui::Stroke::new(if selected { 2.5 } else { 1.5 }, color),
-                );
-                let dir = (b - mid).normalized();
-                let side = egui::vec2(-dir.y, dir.x);
-                painter.line_segment(
-                    [b, b - dir * 9.0 + side * 4.0],
-                    egui::Stroke::new(1.5, color),
-                );
-                painter.line_segment(
-                    [b, b - dir * 9.0 - side * 4.0],
-                    egui::Stroke::new(1.5, color),
+                    9.,
                 );
                 painter.text(
                     mid,
@@ -1255,21 +1277,13 @@ fn machine_graph_canvas(
                     egui::FontId::proportional(11.0),
                     color,
                 );
-                hit_segments.push((ti, a, mid));
-                hit_segments.push((ti, mid, b));
             }
-            if response.clicked() {
-                if let Some(pointer) = response.interact_pointer_pos() {
-                    let over_node =
-                        rects.iter().any(|r| r.contains(pointer)) || any_rect.contains(pointer);
-                    if !over_node {
-                        session.machine_graph_selected = hit_segments
-                            .iter()
-                            .map(|(ti, a, b)| (*ti, distance_to_segment(pointer, *a, *b)))
-                            .filter(|(_, d)| *d <= 7.0)
-                            .min_by(|a, b| a.1.total_cmp(&b.1))
-                            .map(|(ti, _)| ti);
-                    }
+            if let Some(p) = clicked {
+                use crate::directed_graph_wire::{DirectedWire, WireHit};
+                match DirectedWire::pick(&routes, p, 7.) {
+                    WireHit::Unique(i) => session.machine_graph_selected = ids.get(i).copied(),
+                    WireHit::Miss => session.machine_graph_selected = None,
+                    WireHit::Ambiguous => {} // A trunk identifies no individual transition.
                 }
             }
 
@@ -1374,37 +1388,6 @@ fn machine_graph_canvas(
                 world.preview_machine_entry(target, asset, &entry);
             }
         });
-}
-
-fn rect_point_toward(rect: egui::Rect, target: egui::Pos2) -> egui::Pos2 {
-    let delta = target - rect.center();
-    let half = rect.size() * 0.5;
-    let x = if half.x > 0.0 {
-        delta.x.abs() / half.x
-    } else {
-        0.0
-    };
-    let y = if half.y > 0.0 {
-        delta.y.abs() / half.y
-    } else {
-        0.0
-    };
-    let scale = x.max(y);
-    if scale <= 1e-6 {
-        rect.center()
-    } else {
-        rect.center() + delta / scale
-    }
-}
-
-fn distance_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
-    let ab = b - a;
-    let len = ab.length_sq();
-    if len <= 1e-6 {
-        return p.distance(a);
-    }
-    let t = (((p - a).dot(ab)) / len).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
 }
 
 /// Канвас кривой фейда через переиспользованный редактор ключей .gecv

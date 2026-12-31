@@ -513,7 +513,7 @@ impl World {
                 if let Some(entity) = self
                     .instances
                     .get(animator.instance)
-                    .filter(|o| o.enabled && o.footsteps.is_some())
+                    .filter(|o| o.enabled && o.footsteps.is_some() && o.component_kind_enabled(&crate::scene::ComponentKind::FootstepEmitter))
                     .map(|o| o.id)
                 {
                     super::footsteps::collect_footstep_animation(
@@ -803,6 +803,7 @@ impl World {
                 let events = phys.take_collision_events();
                 for event in &events {
                     if event.kind == graphon_physics::ContactEventKind::Started {
+                        self.emit_contact_surface_sound(event);
                         self.vehicle_resource_impact(event.a, event.impulse, event.point);
                         self.vehicle_resource_impact(event.b, event.impulse, event.point);
                     }
@@ -1522,6 +1523,7 @@ impl World {
     /// Событие попадает в покадровую и fixed-очереди один раз. Каждый
     /// потребитель дренирует свою копию независимо.
     pub(crate) fn queue_play_event(&mut self, event: GameEvent) {
+        crate::component_cpu::add(crate::component_cpu::Count::Events, 1);
         if let GameEvent::Custom {
             name,
             sender,
@@ -1580,6 +1582,7 @@ impl World {
     ) -> u64 {
         let id = new_scene_id();
         let obj = WorldObject {
+            component_metadata: Default::default(),
             gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
@@ -2016,22 +2019,10 @@ impl World {
         uids: Vec<u64>,
         params: &BTreeMap<String, crate::behavior_graph::BgValue>,
     ) {
-        for uid in uids {
-            let Some(plan) = self.bg_plan(uid) else {
-                continue;
-            };
-            let Some(graph) = self.behavior_graphs.get(&uid) else {
-                continue;
-            };
-            self.play_bg.push_back(PlayBg {
-                entity: id,
-                graph_uid: uid,
-                rt: crate::behavior_graph::BgRuntime::from_graph_with(graph, params),
-                plan,
-                tick_accum: 0.0,
-                pending_events: Vec::new(),
-                skipped_frame: false,
-            });
+        if self.vehicle_object_index(id).is_some() {
+            self.sync_object_components(id);
+        } else {
+            for uid in uids { self.start_component_graph(id,uid,0,params); }
         }
     }
 
@@ -2042,32 +2033,18 @@ impl World {
             return Err("Behavior representation is suspended or transitioning".into());
         }
         let uid = self.load_behavior_graph(path)?;
-        let Some(g) = self.behavior_graphs.get(&uid) else {
-            return Err(format!("{path}: граф не загрузился"));
-        };
-        let name = g.name.clone();
-        let rt = crate::behavior_graph::BgRuntime::from_graph_with(
-            &self.behavior_graphs[&uid],
-            &std::collections::BTreeMap::new(),
-        );
-        let plan = self
-            .bg_plan(uid)
-            .ok_or_else(|| format!("{path}: граф не компилируется"))?;
-        self.play_bg.push_back(PlayBg {
-            entity: id,
-            graph_uid: uid,
-            rt,
-            plan,
-            tick_accum: 0.0,
-            pending_events: Vec::new(),
-            skipped_frame: false,
-        });
-        if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
-            if !o.behavior_graph.contains(&uid) {
-                o.behavior_graph.push(uid);
+        self.bg_plan(uid).ok_or_else(|| format!("{path}: граф не компилируется"))?;
+        if let Some(idx)=self.vehicle_object_index(id) {
+            if !self.instances[idx].behavior_graph.contains(&uid) {
+                self.instances[idx].add_component(crate::scene::ComponentKind::BehaviorGraph,
+                    Some(uid), &Default::default())?;
+            }
+            self.sync_object_components(id);
+        } else if !self.play_bg.iter().any(|p|p.entity==id && p.graph_uid==uid) {
+            if !self.start_component_graph(id,uid,0,&Default::default()) {
+                return Err(format!("{path}: граф не компилируется"))
             }
         }
-        log::info!("play: «{name}» назначен сущности {id}");
         Ok(())
     }
 
@@ -2328,6 +2305,7 @@ impl World {
         if self.playing {
             return;
         }
+        self.audio_source_transport.clear();
         self.playing = true;
         self.weather_runtime = self.weather.runtime();
         self.weather_preview = false;
@@ -2419,6 +2397,7 @@ impl World {
             animator.controller.foot_targets = vec![None; animator.controller.foot_placement.len()];
         }
         self.reset_play_controls();
+        self.rebuild_component_ranges();
         self.interaction_focus = None;
         self.inspect_session = None;
         // Ручной взгляд — новая сессия: скриптовые камеры снова ведут.
@@ -2440,7 +2419,7 @@ impl World {
         phys.set_layer_masks(self.project.layer_bitmasks());
         let mut bodies = 0usize;
         for o in &self.instances {
-            if Self::add_play_object_body(&self.meshes, &mut phys, o) {
+            if Self::add_play_object_body(&self.meshes, &mut phys, o, Some(&self.project)) {
                 bodies += 1;
             }
         }
@@ -2532,23 +2511,12 @@ impl World {
         self.nav_paths_processed = 0;
         self.bg_spatial.clear();
         self.bg_spatial_stamp = f32::NEG_INFINITY;
-        let assigned: Vec<(
-            u64,
-            bool,
-            Vec<u64>,
-            std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
-        )> = self
-            .instances
-            .iter()
-            .map(|o| {
-                (
-                    o.id,
-                    o.enabled,
-                    o.behavior_graph.clone(),
-                    o.script_params.clone(),
-                )
-            })
-            .collect();
+        let assigned: Vec<_> = self.instances.iter()
+            .filter(|o|!o.behavior_graph.is_empty())
+            .map(|o|(o.id,o.active_graph_slots(),o.script_params.clone())).collect();
+        for (id,slots,params) in assigned {
+            for slot in slots { self.start_component_graph(id,slot.uid,slot.id,&params); }
+        }
         // Скрипты камер (35b): у камер нет enabled — назначенный .geb живёт
         // всегда; поза активной камеры пишется обратно в ноду (write-through).
         let cam_assigned: Vec<(
@@ -2604,9 +2572,8 @@ impl World {
                 )
             })
             .collect();
-        for (id, enabled, uids, params) in assigned
+        for (id, enabled, uids, params) in cam_assigned
             .into_iter()
-            .chain(cam_assigned)
             .chain(light_assigned)
             .chain(group_assigned)
         {
@@ -2705,6 +2672,7 @@ impl World {
         self.simulation_session = None;
         self.play_scene_path = None;
         self.alife_region_ui.clear();
+        self.audio_source_transport.clear();
         self.playing = false;
         self.weather_runtime = self.weather.runtime();
         self.weather_preview = false;
@@ -3187,6 +3155,139 @@ impl World {
         }
     }
 
+    fn behavior_slot_meta(
+        &self,
+        slot: EntitySlot,
+        owner: u64,
+        active_camera: Option<u64>,
+    ) -> Option<BgEntityMeta> {
+        let (id, enabled, pos) = match slot {
+            EntitySlot::Object(i) => {
+                let o = self.instances.get(i)?;
+                (o.id, o.enabled, o.instance.transform.w_axis.truncate())
+            }
+            EntitySlot::Group(i) => {
+                let o = self.groups.get(i)?;
+                (o.id, true, o.transform.w_axis.truncate())
+            }
+            EntitySlot::Light(i) => {
+                let o = self.lights.get(i)?;
+                (o.id, true, o.transform.w_axis.truncate())
+            }
+            EntitySlot::Camera(i) => {
+                let o = self.cameras.get(i)?;
+                (
+                    o.id,
+                    true,
+                    if Some(o.id) == active_camera {
+                        self.play_cam.pos
+                    } else {
+                        o.transform.w_axis.truncate()
+                    },
+                )
+            }
+            _ => return None,
+        };
+        (id == owner).then_some(BgEntityMeta {
+            is_camera: matches!(slot, EntitySlot::Camera(_)),
+            is_group: matches!(slot, EntitySlot::Group(_)),
+            is_light: matches!(slot, EntitySlot::Light(_)),
+            enabled,
+            pos,
+        })
+    }
+    /// Snapshot positions/enabled values at pass start, as before, but only
+    /// for owners with runnable graphs. Stored slots are hints checked by ID.
+    fn collect_behavior_owner_meta(
+        &mut self,
+        schedule: crate::behavior_graph::BgSchedule,
+        active_camera: Option<u64>,
+        meta: &mut std::collections::HashMap<u64, BgEntityMeta>,
+    ) -> usize {
+        meta.clear();
+        // Keep resident hints bounded even with repeated spawn/despawn.
+        if self.behavior_owner_slots.len() > self.play_bg.len().saturating_mul(2) + 32 {
+            let live: std::collections::HashSet<_> =
+                self.play_bg.iter().map(|p| p.entity).collect();
+            self.behavior_owner_slots.retain(|id, _| live.contains(id));
+        }
+        let mut missing = std::collections::HashSet::new();
+        for p in &self.play_bg {
+            let owner = p.entity;
+            if p.plan.schedule != schedule || meta.contains_key(&owner) {
+                continue;
+            }
+            if let Some(value) = self
+                .behavior_owner_slots
+                .get(&owner)
+                .and_then(|&slot| self.behavior_slot_meta(slot, owner, active_camera))
+            {
+                meta.insert(owner, value);
+                continue;
+            }
+            if let Some(idx) = self.fixed_object_index(owner) {
+                let slot = EntitySlot::Object(idx);
+                if let Some(value) = self.behavior_slot_meta(slot, owner, active_camera) {
+                    self.behavior_owner_slots.insert(owner, slot);
+                    meta.insert(owner, value);
+                    continue;
+                }
+            }
+            missing.insert(owner);
+        }
+        if missing.is_empty() {
+            return 0;
+        }
+        // One recovery scan for all unknown/displaced owners; never O(world × owners).
+        let all = self
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (o.id, EntitySlot::Object(i)))
+            .chain(
+                self.lights
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| (o.id, EntitySlot::Light(i))),
+            )
+            .chain(
+                self.groups
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| (o.id, EntitySlot::Group(i))),
+            )
+            .chain(
+                self.cameras
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| (o.id, EntitySlot::Camera(i))),
+            );
+        #[cfg(test)]
+        let mut cold_visits = 0;
+        #[cfg(not(test))]
+        let cold_visits = 0;
+        for (id, slot) in all {
+            #[cfg(test)]
+            {
+                cold_visits += 1;
+            }
+            if missing.remove(&id) {
+                let value = self
+                    .behavior_slot_meta(slot, id, active_camera)
+                    .expect("slot from the same world");
+                self.behavior_owner_slots.insert(id, slot);
+                meta.insert(id, value);
+                if missing.is_empty() {
+                    break;
+                }
+            }
+        }
+        for id in missing {
+            self.behavior_owner_slots.remove(&id);
+        }
+        cold_visits
+    }
+
     /// Общий проход графов одного расписания. Сущности и порядок исполнения
     /// совпадают со старым покадровым путём; меняются только dt/ввод/шина.
     fn play_bg_run_schedule(
@@ -3204,6 +3305,7 @@ impl World {
         if !self.play_bg.iter().any(|p| p.plan.schedule == schedule) {
             return false;
         }
+        let _behavior_scope = crate::component_cpu::scope(crate::component_cpu::Section::Behavior);
         let has_calendar_event = bg_events.iter().any(|e| {
             matches!(
                 e.name.as_str(),
@@ -3220,64 +3322,8 @@ impl World {
         } else {
             None
         };
-        let mut meta = std::mem::take(&mut self.behavior_meta_cache);
-        meta.clear();
-        meta.reserve(
-            self.instances.len() + self.lights.len() + self.groups.len() + self.cameras.len(),
-        );
-        for o in &self.instances {
-            meta.insert(
-                o.id,
-                BgEntityMeta {
-                    is_camera: false,
-                    is_light: false,
-                    is_group: false,
-                    enabled: o.enabled,
-                    pos: o.instance.transform.w_axis.truncate(),
-                },
-            );
-        }
-        for l in &self.lights {
-            meta.insert(
-                l.id,
-                BgEntityMeta {
-                    is_camera: false,
-                    is_light: true,
-                    is_group: false,
-                    enabled: true,
-                    pos: l.transform.w_axis.truncate(),
-                },
-            );
-        }
-        for g in &self.groups {
-            meta.insert(
-                g.id,
-                BgEntityMeta {
-                    is_camera: false,
-                    is_light: false,
-                    is_group: true,
-                    enabled: true,
-                    pos: g.transform.w_axis.truncate(),
-                },
-            );
-        }
-        for c in &self.cameras {
-            // Активная камера Play живёт в play_cam (как bg_self_pos).
-            meta.insert(
-                c.id,
-                BgEntityMeta {
-                    is_camera: true,
-                    is_light: false,
-                    is_group: false,
-                    enabled: true,
-                    pos: if active_camera == Some(c.id) {
-                        self.play_cam.pos
-                    } else {
-                        c.transform.w_axis.truncate()
-                    },
-                },
-            );
-        }
+        let mut meta=std::mem::take(&mut self.behavior_meta_cache);
+        self.collect_behavior_owner_meta(schedule,active_camera,&mut meta);
         let input_epoch = self.player_control_epoch;
         let mut blocked_input = input.clone();
         blocked_input.release_all();
@@ -3836,7 +3882,7 @@ impl World {
                         .instances
                         .iter()
                         .find(|o| o.id == target)
-                        .and_then(|o| o.gameplay.get("UiElements"))
+                        .and_then(|o| o.active_gameplay("UiElements"))
                     {
                         for (alias, value) in fields {
                             if matches!(value, crate::scene::GameplayValue::String(name) if name == &path)
@@ -4270,6 +4316,7 @@ impl World {
         meshes: &MeshLibrary,
         phys: &mut graphon_physics::ReplayWorld,
         o: &WorldObject,
+        project: Option<&crate::project::ProjectSettings>,
     ) -> bool {
         if o.nav_source {
             return false;
@@ -4277,7 +4324,16 @@ impl World {
         let Some(mut params) = o.physics else {
             return false;
         };
-        // Слой объекта (ПР2) — collision_layer тела.
+        // Physics materials on the solver are per body, not per render triangle.
+        if let Some(project) = project.filter(|_| o.component_kind_enabled(&crate::scene::ComponentKind::SurfaceBinding)) {
+            let binding = if !o.sound_surfaces.default.is_empty() {
+                &o.sound_surfaces.default
+            } else { &project.default_surface };
+            if let Some(surface) = project.resolved_surface_physics(binding) {
+                params.friction = surface.friction.or(params.friction);
+                params.restitution = surface.restitution.or(params.restitution);
+            }
+        }
         params.collision_layer = o.layer;
         // Скрытый объект (этап 24c) — вне симуляции, как и без коллайдера.
         if !o.enabled {
@@ -4358,7 +4414,7 @@ impl World {
         o.enabled = enabled;
         if let Some(phys) = self.play_physics.as_mut() {
             if enabled {
-                Self::add_play_object_body(&self.meshes, phys, o);
+                Self::add_play_object_body(&self.meshes, phys, o, Some(&self.project));
             } else {
                 phys.remove_body(id);
             }
@@ -5292,11 +5348,7 @@ impl World {
     /// Повторный вызов перечитывает (правки из панели).
     pub fn load_behavior_graph(&mut self, path: &str) -> Result<u64, String> {
         let (uid, graph) = crate::behavior_graph::load_asset(path)?;
-        self.behavior_graphs.insert(uid, graph);
-        self.behavior_graph_paths.insert(uid, graph_rel_key(path));
-        // План кешируется по uid: правка .geb обязана перекомпилировать
-        // граф на следующем Play (иначе новый tick_interval не доедет).
-        self.bg_plans.remove(&uid);
+        self.install_component_graph_asset(uid,graph,path)?;
         Ok(uid)
     }
 
@@ -5308,9 +5360,7 @@ impl World {
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
         let graph =
             crate::behavior_graph::load_geb_str(text).map_err(|e| format!("{path}: {e}"))?;
-        self.behavior_graphs.insert(uid, graph);
-        self.behavior_graph_paths.insert(uid, graph_rel_key(path));
-        self.bg_plans.remove(&uid);
+        self.install_component_graph_asset(uid,graph,path)?;
         self.touch();
         Ok(uid)
     }
@@ -5626,6 +5676,7 @@ mod physics_children {
         kind: graphon_physics::BodyKind,
     ) -> crate::world::WorldObject {
         crate::world::WorldObject {
+            component_metadata: Default::default(),
             gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
@@ -6101,6 +6152,51 @@ fn ui_event_target(path: &str) -> (u64, String) {
 }
 
 // ─── Тесты: маршрут UI-событий ─────────────────────────────────────────────
+
+#[cfg(test)]
+mod component_schedule_tests {
+    use super::*;
+    #[test]
+    fn component_behavior_owner_lookup_stays_sparse_and_revalidates_swapped_slot() {
+        let mut scene = crate::scene::SceneData::demo();
+        let base = scene.objects[0].clone();
+        scene.objects = (0..128)
+            .map(|i| {
+                let mut o = base.clone();
+                o.id = i + 10;
+                o
+            })
+            .collect();
+        let mut w = World::from_scene(&scene);
+        let uid = 94001014;
+        w.behavior_graphs.insert(
+            uid,
+            crate::behavior_graph::BehaviorGraph::new("one active owner"),
+        );
+        let owner = w.instances[127].id;
+        w.instances[127].behavior_graph = vec![uid];
+        w.start_play();
+        let mut meta = std::collections::HashMap::new();
+        w.collect_behavior_owner_meta(crate::behavior_graph::BgSchedule::Frame, None, &mut meta);
+        assert_eq!(meta.len(), 1);
+        assert_eq!(w.behavior_owner_slots[&owner], EntitySlot::Object(127));
+        assert_eq!(
+            w.collect_behavior_owner_meta(
+                crate::behavior_graph::BgSchedule::Frame,
+                None,
+                &mut meta
+            ),
+            0
+        );
+        w.instances.swap(61, 127);
+        w.instances[61].enabled = false;
+        w.collect_behavior_owner_meta(crate::behavior_graph::BgSchedule::Frame, None, &mut meta);
+        assert_eq!(meta.len(), 1);
+        assert!(!meta[&owner].enabled);
+        assert_eq!(w.behavior_owner_slots[&owner], EntitySlot::Object(61));
+        w.stop_play();
+    }
+}
 
 #[cfg(test)]
 mod ui_event_route_tests {

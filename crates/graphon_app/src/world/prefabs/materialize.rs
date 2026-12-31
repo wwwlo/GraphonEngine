@@ -125,14 +125,11 @@ impl World {
         let behavior_graph = object
             .behavior_graph
             .iter()
-            .filter_map(|path| {
-                self.load_behavior_graph(path)
-                    .inspect_err(|e| log::warn!("{e}"))
-                    .ok()
-            })
+            .map(|path| self.resolve_component_graph(path))
             .collect();
 
         WorldObject {
+            component_metadata: object.component_metadata.clone(),
             gameplay: crate::scene::remap_gameplay_entities(&object.gameplay, ids),
             id: ids[&object.id],
             name: object.name.clone(),
@@ -294,6 +291,7 @@ impl World {
             let local = Mat4::from_translation(pos);
             self.upsert_prefab_value(
                 EntityValue::Emitter(AudioEmitter {
+                    source: a.source,
                     id: id_map[&a.id],
                     name: a.name.clone(),
                     tags: a.tags.clone(),

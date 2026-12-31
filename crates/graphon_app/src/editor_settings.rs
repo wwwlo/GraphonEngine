@@ -85,6 +85,60 @@ impl Default for WindowPrefs {
     }
 }
 
+/// Presentation only: one preference for all node canvases, never graph data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireRoutingStyle {
+    Manhattan,
+    Subway,
+    Organic,
+    Bus,
+    #[default]
+    #[serde(other)]
+    Spline,
+}
+
+/// Copy once per canvas; none of these options belong to a graph asset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WirePresentation {
+    pub(crate) routing: WireRoutingStyle,
+    pub(crate) typed: bool,
+    pub(crate) arrows: bool,
+}
+
+impl Default for WirePresentation {
+    fn default() -> Self {
+        Self { routing: WireRoutingStyle::Spline, typed: true, arrows: true }
+    }
+}
+
+impl WireRoutingStyle {
+    pub(crate) const ALL: [Self; 5] = [Self::Spline, Self::Manhattan, Self::Subway, Self::Organic, Self::Bus];
+
+    // Measured in canvas points. egui-snarl applies the canvas zoom.
+    pub(crate) fn snarl_style(self) -> egui_snarl::ui::WireStyle {
+        use egui_snarl::ui::WireStyle;
+        const CORNER_RADIUS: f32 = 6.0;
+        match self {
+            Self::Spline => WireStyle::Bezier5,
+            Self::Organic => WireStyle::Organic,
+            Self::Bus => WireStyle::Bus { corner_radius: CORNER_RADIUS },
+            Self::Manhattan => WireStyle::AxisAligned { corner_radius: CORNER_RADIUS },
+            Self::Subway => WireStyle::Subway { corner_radius: CORNER_RADIUS },
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Spline => "Spline",
+            Self::Organic => "Organic",
+            Self::Bus => "Bus",
+            Self::Manhattan => "Manhattan 90°",
+            Self::Subway => "Subway 45°",
+        }
+    }
+}
+
 /// Состояние панелей и окон UI (этапы 27 и 29): флаги открытости,
 /// прикрепление окон к сторонам экрана, открытые документы, поиски,
 /// раскрытые деревья, фильтры типов. Позиции/размеры плавающих окон egui
@@ -92,6 +146,12 @@ impl Default for WindowPrefs {
 // Без Eq: float_rects (39e) несёт f32 — PartialEq достаточно.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct UiPrefs {
+    #[serde(default)]
+    pub wire_routing: WireRoutingStyle,
+    #[serde(default = "default_true")]
+    pub wire_typed: bool,
+    #[serde(default = "default_true")]
+    pub wire_arrows: bool,
     /// Workspace topology; flags and floating geometry below remain authoritative.
     #[serde(
         default,
@@ -310,6 +370,9 @@ impl Default for UiPrefs {
     /// открыты, кроме браузера и графов (они закрыты).
     fn default() -> Self {
         Self {
+            wire_routing: Default::default(),
+            wire_typed: true,
+            wire_arrows: true,
             workspace_dock: None,
             blue_noise: None,
             texture_picker_bounds: None,
@@ -1357,6 +1420,59 @@ fn toggle_string(list: &mut Vec<String>, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wire_routing_preferences_survive_file_and_session_restart() {
+        let out = TempDir::new("wire_routing");
+        let path = out.0.join("settings.yaml");
+        for (i, key) in ["spline", "manhattan", "subway", "organic", "bus"].into_iter().enumerate() {
+            let mut profile = EditorSettings::default();
+            let mut yaml = serde_yaml_ng::to_value(&profile.ui).unwrap();
+            yaml["wire_routing"] = key.into();
+            let (typed, arrows) = (i % 2 == 0, i % 3 != 0);
+            yaml["wire_typed"] = typed.into();
+            yaml["wire_arrows"] = arrows.into();
+            profile.ui = serde_yaml_ng::from_value(yaml).unwrap();
+            profile.save_to(&path).unwrap();
+            let recovered = EditorSettings::load_from(&path).unwrap();
+            let mut session = crate::editor::test_session();
+            session.apply_ui_settings(&recovered.ui, &Default::default(), false, false);
+            let restored = serde_yaml_ng::to_value(session.ui_snapshot()).unwrap();
+            assert_eq!(restored["wire_routing"].as_str(), Some(key));
+            assert_eq!(restored["wire_typed"].as_bool(), Some(typed));
+            assert_eq!(restored["wire_arrows"].as_bool(), Some(arrows));
+            let paint = crate::theme::snarl_style(session.wire_presentation());
+            assert_eq!(paint.wire_typed, Some(typed));
+            assert_eq!(paint.wire_arrows, Some(arrows));
+            assert_eq!(paint.wire_style, Some(session.wire_routing.snarl_style()));
+        }
+        let mut old = serde_yaml_ng::to_value(UiPrefs::default()).unwrap();
+        for key in ["wire_routing", "wire_arrows", "wire_typed"] {
+            old.as_mapping_mut().unwrap().remove(key);
+        }
+        let migrated: UiPrefs = serde_yaml_ng::from_value(old).unwrap();
+        assert!(migrated.wire_arrows && migrated.wire_typed);
+        assert_eq!(serde_yaml_ng::to_value(migrated).unwrap()["wire_routing"].as_str(), Some("spline"));
+    }
+
+    #[test]
+    fn wire_routing_unknown_value_preserves_saved_camera() {
+        let dir = TempDir::new("wire_routing_future");
+        let file = dir.0.join("settings.yaml");
+        let mut expected = EditorSettings::default();
+        let scene = "scenes/camera_fixture.ges".to_string();
+        expected.ui.wire_arrows = false;
+        expected.favorite_folders.push("meshes".into());
+        expected.last_scene = Some(scene.clone());
+        expected.scene_cameras.insert(scene, SceneCameraPrefs {
+            free_cam: true, pos: [1.0, 3.0, 7.0], yaw: 0.3, pitch: -0.5,
+            orbit_radius: 9.0, orbit_height: 2.0, orbit_target: [0.0; 3], orbit_yaw: 0.1,
+        });
+        let mut yaml = serde_yaml_ng::to_value(&expected).unwrap();
+        yaml["ui"]["wire_routing"] = "future-routing".into();
+        std::fs::write(&file, serde_yaml_ng::to_string(&yaml).unwrap()).unwrap();
+        assert_eq!(EditorSettings::load_from(&file), Some(expected));
+    }
 
     #[test]
     fn blender_path_defaults_to_auto_and_round_trips() {

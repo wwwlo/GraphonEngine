@@ -156,6 +156,8 @@ pub(crate) use scatter_scene::{scatter_field_key, WorldScatterField};
 mod cloud_thickness;
 mod fog_volume;
 mod footsteps;
+mod object_components;
+use object_components::{missing_component_graph_uid,load_component_graph_asset};
 mod graphs;
 mod hierarchy;
 mod inspect;
@@ -751,6 +753,7 @@ pub struct WorldObject {
     pub footsteps: Option<crate::scene::FootstepRig>,
     pub interactable: Option<crate::scene::Interactable>,
     pub gameplay: crate::scene::GameplayComponents,
+    pub component_metadata: crate::scene::ComponentMetadata,
 }
 
 /// Пустышка мира (этап 20): transform-only нода иерархии — носитель детей
@@ -1142,6 +1145,7 @@ pub type AudioSettings = graphon_audio::AudioSettings;
 /// огней): позиция хозяина НЕ запекается.
 #[derive(Clone, PartialEq, Debug)]
 pub struct AudioEmitter {
+    pub source: crate::scene::AudioSourceSettings,
     /// Стабильный идентификатор сущности (из файла сцены / new_uid).
     pub id: u64,
     pub name: String,
@@ -1559,6 +1563,10 @@ pub struct World {
     pub emitters: Vec<AudioEmitter>,
     /// Луп-звуки поведений (37b): рантайм-only, гасятся в stop_play.
     pub bg_sounds: Vec<BgSound>,
+    /// Explicit Play/Stop overrides for authored sources; never serialized.
+    /// Stable entity ID → flat slot in the last resolved hierarchy. Always validate the live ID.
+    pub(crate) hierarchy_ordinals: HashMap<u64, usize>,
+    pub(crate) audio_source_transport: HashMap<u64, (bool, u64)>,
     /// Очередь one-shot звуков поведений (37b): дренирует main после
     /// world.update (в AudioSystem::play_oneshot).
     pub play_sound_requests: Vec<PlaySoundRequest>,
@@ -1670,6 +1678,7 @@ pub struct World {
     pub(crate) behavior_executor: crate::background::BatchExecutor,
     pub(crate) behavior_snapshot_cache:
         Option<std::sync::Arc<crate::behavior_graph::BgWorldSnapshot>>,
+    behavior_owner_slots: std::collections::HashMap<u64,EntitySlot>,
     pub(crate) behavior_meta_cache: std::collections::HashMap<u64, play::BgEntityMeta>,
     pub(crate) behavior_batch_cache: play::BgLocalBatch,
     pub(crate) behavior_results_cache:
@@ -1787,6 +1796,7 @@ pub struct World {
     /// Ручной полёт/взгляд и ввод camera-графов.
     camera_control_enabled: bool,
     /// Текущий доступный объект по лучу камеры, только в Play.
+    component_ranges: object_components::InteractionRanges,
     interaction_focus: Option<interaction::InteractionFocus>,
     /// Ephemeral Play-only 3D inspection; authoring remains in Inspect.gcs.
     inspect_session: Option<inspect::InspectSession>,
@@ -3193,6 +3203,7 @@ impl crate::behavior_graph::BgHost for World {
             return false;
         };
         component.enabled = enabled;
+        self.component_ranges.update(entity,component.reach());
         true
     }
 
@@ -3208,8 +3219,7 @@ impl crate::behavior_graph::BgHost for World {
             .instances
             .iter()
             .find(|object| object.id == entity)?
-            .gameplay
-            .get(component)?
+            .active_gameplay(component)?
             .get(property)?;
         match value {
             GameplayValue::Bool(value) => Some(BgValue::Bool(*value)),
@@ -3243,8 +3253,7 @@ impl crate::behavior_graph::BgHost for World {
             .iter_mut()
             .find(|object| object.id == entity)
             .ok_or_else(|| format!("объект #{entity} не найден"))?
-            .gameplay
-            .get_mut(component)
+            .active_gameplay_mut(component)
             .ok_or_else(|| format!("компонент {component} отсутствует"))?;
         let current = fields
             .get_mut(property)
@@ -4748,6 +4757,8 @@ impl crate::behavior_graph::BgSignatureResolver for World {
 /// рантайм. Заводится в start_play из `WorldObject.behavior_graph`,
 /// не сериализуется (восстанавливается компиляцией графа).
 pub struct PlayBg {
+    /// Per-owner stable authoring slot; zero for legacy non-mesh assignments.
+    pub component_id: u64,
     pub entity: u64,
     /// uid .geb-ассета: сопоставление инстансов графу в снапшоте отладчика.
     pub graph_uid: u64,

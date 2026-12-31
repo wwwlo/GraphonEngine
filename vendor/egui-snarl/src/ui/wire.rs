@@ -1,5 +1,11 @@
 use core::f32;
 
+mod organic;
+pub use organic::{organic_feedback_points, organic_wire_points};
+mod routed;
+pub(super) use routed::rounded_route;
+pub use routed::routed_wire_points;
+
 use ahash::HashMap;
 use egui::{
     Context, Id, Pos2, Rect, Shape, Stroke, Ui, cache::CacheTrait, epaint::QuadraticBezierShape,
@@ -7,6 +13,14 @@ use egui::{
 };
 
 use crate::{InPinId, NodeId, OutPinId};
+
+/// Shape parameters shared by painting and hit testing (not hover stroke width).
+#[derive(Clone, Copy)]
+pub(super) struct WireSampling {
+    pub(super) tolerance: f32,
+    pub(super) obstacle_margin: f32,
+    pub(super) layout_fingerprint: Option<u64>,
+}
 
 const MAX_CURVE_SAMPLES: usize = 100;
 
@@ -60,6 +74,21 @@ pub enum WireStyle {
         corner_radius: f32,
     },
 
+    /// GE: Subway routing with horizontal leads and 45 degree diagonals.
+    Subway {
+        /// Radius of the fillet at a turn, in the same units as the wire frame.
+        corner_radius: f32,
+    },
+
+    /// Smooth connector that routes around the other nodes.
+    Organic,
+
+    /// Shared channel routing. A solitary connection uses rounded orthogonal turns.
+    Bus {
+        /// Radius of corners where the connector enters or leaves the channel.
+        corner_radius: f32,
+    },
+
     /// Draw wire as 3rd degree Bezier curve.
     Bezier3,
 
@@ -79,6 +108,23 @@ pub const fn pick_wire_style(left: WireStyle, right: WireStyle) -> WireStyle {
         },
         (WireStyle::AxisAligned { corner_radius }, _)
         | (_, WireStyle::AxisAligned { corner_radius }) => WireStyle::AxisAligned { corner_radius },
+        (WireStyle::Subway { corner_radius: a }, WireStyle::Subway { corner_radius: b }) => {
+            WireStyle::Subway {
+                corner_radius: f32::max(a, b),
+            }
+        }
+        (WireStyle::Subway { corner_radius }, _) | (_, WireStyle::Subway { corner_radius }) => {
+            WireStyle::Subway { corner_radius }
+        }
+        (WireStyle::Bus { corner_radius: a }, WireStyle::Bus { corner_radius: b }) => {
+            WireStyle::Bus {
+                corner_radius: f32::max(a, b),
+            }
+        }
+        (WireStyle::Bus { corner_radius }, _) | (_, WireStyle::Bus { corner_radius }) => {
+            WireStyle::Bus { corner_radius }
+        }
+        (WireStyle::Organic, _) | (_, WireStyle::Organic) => WireStyle::Organic,
         (WireStyle::Bezier3, _) | (_, WireStyle::Bezier3) => WireStyle::Bezier3,
         (WireStyle::Bezier5, WireStyle::Bezier5) => WireStyle::Bezier5,
     }
@@ -243,7 +289,7 @@ pub fn draw_wire(
     from: Pos2,
     to: Pos2,
     mut stroke: Stroke,
-    threshold: f32,
+    sampling: WireSampling,
     style: WireStyle,
     obstacles: &[(NodeId, Rect)],
     skip: [NodeId; 2],
@@ -259,13 +305,15 @@ pub fn draw_wire(
 
     // GE: детур вокруг тел нод. Хорда свободна — путь без изменений.
     if matches!(style, WireStyle::Bezier3 | WireStyle::Bezier5) {
-        if let Some(way) = route_wire(from, to, obstacles, skip, stroke.width * 0.5 + 2.0) {
-            let bb = way.iter().fold(Rect::NOTHING, |mut bb, &p| {
-                bb.min = bb.min.min(p);
-                bb.max = bb.max.max(p);
-                bb
-            })
-            .expand2(vec2(stroke.width, stroke.width));
+        if let Some(way) = route_wire(from, to, obstacles, skip, sampling.obstacle_margin) {
+            let bb = way
+                .iter()
+                .fold(Rect::NOTHING, |mut bb, &p| {
+                    bb.min = bb.min.min(p);
+                    bb.max = bb.max.max(p);
+                    bb
+                })
+                .expand2(vec2(stroke.width, stroke.width));
             if ui.is_rect_visible(bb) {
                 draw_detour(shapes, &way, stroke);
             }
@@ -279,7 +327,6 @@ pub fn draw_wire(
         frame_size,
         from,
         to,
-        radius: 0.0,
     };
 
     match style {
@@ -290,19 +337,27 @@ pub fn draw_wire(
             }
         }
         WireStyle::Bezier3 => {
-            draw_bezier_3(ui, wire, args, stroke, threshold, shapes);
+            draw_bezier_3(ui, wire, args, stroke, sampling.tolerance, shapes);
         }
 
         WireStyle::Bezier5 => {
-            draw_bezier_5(ui, wire, args, stroke, threshold, shapes);
+            draw_bezier_5(ui, wire, args, stroke, sampling.tolerance, shapes);
         }
 
-        WireStyle::AxisAligned { corner_radius } => {
-            let args = WireArgs {
-                radius: corner_radius,
-                ..args
-            };
-            draw_axis_aligned(ui, wire, args, stroke, threshold, shapes);
+        WireStyle::AxisAligned { .. }
+        | WireStyle::Subway { .. }
+        | WireStyle::Organic
+        | WireStyle::Bus { .. } => {
+            let clip = ui.clip_rect().expand(stroke.width * 0.5);
+            ui.memory_mut(|m| {
+                let route = m
+                    .caches
+                    .cache::<WiresCache>()
+                    .get_routed(wire, args, style, obstacles, skip, sampling);
+                if route.aabb.is_some_and(|bb| bb.intersects(clip)) && route.points.len() >= 2 {
+                    shapes.push(Shape::line(route.points.clone(), stroke));
+                }
+            });
         }
     }
 }
@@ -318,25 +373,27 @@ pub fn hit_wire(
     to: Pos2,
     pos: Pos2,
     hit_threshold: f32,
+    sampling: WireSampling,
     style: WireStyle,
     obstacles: &[(NodeId, Rect)],
     skip: [NodeId; 2],
 ) -> bool {
     // GE: хит-тест по детуру — той же геометрии, что рисование.
     if matches!(style, WireStyle::Bezier3 | WireStyle::Bezier5) {
-        if let Some(way) = route_wire(from, to, obstacles, skip, hit_threshold * 0.5 + 2.0) {
-            let bb = way.iter().fold(Rect::NOTHING, |mut bb, &p| {
-                bb.min = bb.min.min(p);
-                bb.max = bb.max.max(p);
-                bb
-            })
-            .expand2(vec2(hit_threshold, hit_threshold));
+        if let Some(way) = route_wire(from, to, obstacles, skip, sampling.obstacle_margin) {
+            let bb = way
+                .iter()
+                .fold(Rect::NOTHING, |mut bb, &p| {
+                    bb.min = bb.min.min(p);
+                    bb.max = bb.max.max(p);
+                    bb
+                })
+                .expand2(vec2(hit_threshold, hit_threshold));
             if !bb.contains(pos) {
                 return false;
             }
-            return way
-                .windows(2)
-                .any(|w| dist_point_seg(pos, w[0], w[1]) <= hit_threshold);
+            let tolerance = ctx.tessellation_options(|o| o.bezier_tolerance);
+            return detour_hits(&way, pos, hit_threshold, tolerance);
         }
     }
 
@@ -346,44 +403,42 @@ pub fn hit_wire(
         frame_size,
         from,
         to,
-        radius: 0.0,
     };
 
     match style {
-        WireStyle::Line => {
-            let aabb = Rect::from_two_pos(from, to);
-            let aabb_e = aabb.expand(hit_threshold);
-            if !aabb_e.contains(pos) {
-                return false;
+        WireStyle::Line => dist_point_seg(pos, from, to) <= hit_threshold,
+        WireStyle::Bezier3 | WireStyle::Bezier5 => ctx.memory_mut(|m| {
+            let cache = m.caches.cache::<WiresCache>();
+            if style == WireStyle::Bezier3 {
+                let wire = cache.get_3(wire, args);
+                wire.aabb.expand(hit_threshold).contains(pos)
+                    && line_hits(wire.line(sampling.tolerance), pos, hit_threshold)
+            } else {
+                let wire = cache.get_5(wire, args);
+                wire.aabb.expand(hit_threshold).contains(pos)
+                    && line_hits(wire.line(sampling.tolerance), pos, hit_threshold)
             }
-
-            let a = to - from;
-            let b = pos - from;
-
-            let dot = b.dot(a);
-            let dist2 = b.length_sq() - dot * dot / a.length_sq();
-
-            dist2 < hit_threshold * hit_threshold
-        }
-        WireStyle::Bezier3 => hit_wire_bezier_3(ctx, wire, args, pos, hit_threshold),
-        WireStyle::Bezier5 => hit_wire_bezier_5(ctx, wire, args, pos, hit_threshold),
-        WireStyle::AxisAligned { corner_radius } => {
-            let args = WireArgs {
-                radius: corner_radius,
-                ..args
-            };
-            hit_wire_axis_aligned(ctx, wire, args, pos, hit_threshold)
-        }
+        }),
+        WireStyle::AxisAligned { .. }
+        | WireStyle::Subway { .. }
+        | WireStyle::Organic
+        | WireStyle::Bus { .. } => ctx.memory_mut(|m| {
+            let route = m
+                .caches
+                .cache::<WiresCache>()
+                .get_routed(wire, args, style, obstacles, skip, sampling);
+            route
+                .aabb
+                .is_some_and(|bb| bb.expand(hit_threshold).contains(pos))
+                && line_hits(&route.points, pos, hit_threshold)
+        }),
     }
 }
 
 #[inline]
-fn bezier_arc_length_upper_bound(points: &[Pos2]) -> f32 {
-    let mut size = 0.0;
-    for i in 1..points.len() {
-        size += (points[i] - points[i - 1]).length();
-    }
-    size
+fn line_hits(line: &[Pos2], p: Pos2, threshold: f32) -> bool {
+    line.windows(2)
+        .any(|seg| dist_point_seg(p, seg[0], seg[1]) <= threshold)
 }
 
 // ---------------------------------------------------------------------------
@@ -412,7 +467,12 @@ fn seg_hits_rect(a: Pos2, b: Pos2, r: Rect) -> bool {
     if strictly_inside(a, r) || strictly_inside(b, r) {
         return true;
     }
-    let c = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    let c = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+    ];
     for e in 0..4 {
         if segs_cross(a, b, c[e], c[(e + 1) % 4]) {
             return true;
@@ -503,8 +563,7 @@ fn route_wire(
             bb.left_bottom(),
         ];
         // L: from → угол → to; U: from → угол → угол → to (пары по сторонам).
-        let mut candidates: Vec<Vec<Pos2>> =
-            corners.iter().map(|&c| vec![from, c, to]).collect();
+        let mut candidates: Vec<Vec<Pos2>> = corners.iter().map(|&c| vec![from, c, to]).collect();
         for &(a, b) in &[(0usize, 1usize), (3, 2), (0, 3), (1, 2)] {
             candidates.push(vec![from, corners[a], corners[b], to]);
         }
@@ -515,13 +574,11 @@ fn route_wire(
                 .iter()
                 .filter(|&&r| way.windows(2).any(|w| seg_hits_rect(w[0], w[1], r)))
                 .count();
-            let len = way
-                .windows(2)
-                .map(|w| (w[1] - w[0]).length())
-                .sum::<f32>();
-            if best.as_ref().map_or(true, |&(bh, bl, _)| {
-                hits < bh || (hits == bh && len < bl)
-            }) {
+            let len = way.windows(2).map(|w| (w[1] - w[0]).length()).sum::<f32>();
+            if best
+                .as_ref()
+                .map_or(true, |&(bh, bl, _)| hits < bh || (hits == bh && len < bl))
+            {
                 best = Some((hits, len, way));
             }
         }
@@ -542,36 +599,60 @@ fn route_wire(
 /// Сглаженный проход по waypoints: квадратичные Безье через середины
 /// сегментов (кривая через все точки, касательная непрерывна) + прямой
 /// добор в последнюю точку.
-fn draw_detour(shapes: &mut Vec<Shape>, waypoints: &[Pos2], stroke: Stroke) {
-    if waypoints.len() < 2 {
-        return;
-    }
-    if waypoints.len() == 2 {
-        shapes.push(Shape::line_segment([waypoints[0], waypoints[1]], stroke));
-        return;
-    }
-    let mut current = waypoints[0];
-    for i in 1..waypoints.len() - 1 {
-        let mid = waypoints[i].lerp(waypoints[i + 1], 0.5);
-        shapes.push(Shape::QuadraticBezier(
-            QuadraticBezierShape::from_points_stroke(
-                [current, waypoints[i], mid],
-                false,
-                egui::Color32::TRANSPARENT,
-                stroke,
-            ),
-        ));
+fn detour_curves(way: &[Pos2]) -> impl Iterator<Item = [Pos2; 3]> + '_ {
+    let mut current = way[0];
+    way.windows(3).map(move |triple| {
+        let mid = triple[1].lerp(triple[2], 0.5);
+        let curve = [current, triple[1], mid];
         current = mid;
-    }
-    shapes.push(Shape::line_segment([current, *waypoints.last().unwrap()], stroke));
+        curve
+    })
 }
 
-fn bezier_hit_samples_number(points: &[Pos2], threshold: f32) -> usize {
-    let arc_length = bezier_arc_length_upper_bound(points);
+fn detour_tail(way: &[Pos2]) -> [Pos2; 2] {
+    let last = way[way.len() - 1];
+    let prev = way[way.len() - 2];
+    [
+        if way.len() == 2 {
+            prev
+        } else {
+            prev.lerp(last, 0.5)
+        },
+        last,
+    ]
+}
 
-    #[allow(clippy::cast_sign_loss)]
-    #[allow(clippy::cast_possible_truncation)]
-    ((arc_length / threshold).ceil().max(0.0) as usize)
+fn draw_detour(shapes: &mut Vec<Shape>, way: &[Pos2], stroke: Stroke) {
+    if way.len() >= 2 {
+        for points in detour_curves(way) {
+            shapes.push(Shape::QuadraticBezier(
+                QuadraticBezierShape::from_points_stroke(
+                    points,
+                    false,
+                    egui::Color32::TRANSPARENT,
+                    stroke,
+                ),
+            ));
+        }
+        shapes.push(Shape::line_segment(detour_tail(way), stroke));
+    }
+}
+
+fn detour_hits(way: &[Pos2], p: Pos2, threshold: f32, tolerance: f32) -> bool {
+    way.len() >= 2
+        && (line_hits(&detour_tail(way), p, threshold)
+            || detour_curves(way).any(|pts| {
+                if !Rect::from_points(&pts).expand(threshold).contains(p) {
+                    return false;
+                }
+                let curve = QuadraticBezierShape::from_points_stroke(
+                    pts,
+                    false,
+                    egui::Color32::TRANSPARENT,
+                    Stroke::NONE,
+                );
+                line_hits(&curve.flatten(Some(tolerance)), p, threshold)
+            }))
 }
 
 fn bezier_derivative_3(points: &[Pos2; 4]) -> [Pos2; 3] {
@@ -705,7 +786,6 @@ struct WireArgs {
     frame_size: f32,
     from: Pos2,
     to: Pos2,
-    radius: f32,
 }
 
 impl Default for WireArgs {
@@ -714,7 +794,6 @@ impl Default for WireArgs {
             frame_size: 0.0,
             from: Pos2::ZERO,
             to: Pos2::ZERO,
-            radius: 0.0,
         }
     }
 }
@@ -742,26 +821,22 @@ impl Default for WireCache3 {
 }
 
 impl WireCache3 {
-    fn line(&mut self, threshold: f32) -> Vec<Pos2> {
+    fn line(&mut self, threshold: f32) -> &[Pos2] {
         #[allow(clippy::float_cmp)]
         if !self.line.is_empty() && self.threshold == threshold {
-            return self.line.clone();
+            return &self.line;
         }
 
         let samples = bezier_draw_samples_number_3(&self.points, threshold);
 
-        let line = (0..samples)
-            .map(|i| {
-                #[allow(clippy::cast_precision_loss)]
-                let t = i as f32 / (samples - 1) as f32;
-                sample_bezier(&self.points, t)
-            })
-            .collect::<Vec<Pos2>>();
-
+        self.line.clear();
+        self.line.extend((0..samples).map(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let t = i as f32 / (samples - 1) as f32;
+            sample_bezier(&self.points, t)
+        }));
         self.threshold = threshold;
-        self.line.clone_from(&line);
-
-        line
+        &self.line
     }
 }
 
@@ -788,93 +863,31 @@ impl Default for WireCache5 {
 }
 
 impl WireCache5 {
-    fn line(&mut self, threshold: f32) -> Vec<Pos2> {
+    fn line(&mut self, threshold: f32) -> &[Pos2] {
         #[allow(clippy::float_cmp)]
         if !self.line.is_empty() && self.threshold == threshold {
-            return self.line.clone();
+            return &self.line;
         }
 
         let samples = bezier_draw_samples_number_5(&self.points, threshold);
 
-        let line = (0..samples)
-            .map(|i| {
-                #[allow(clippy::cast_precision_loss)]
-                let t = i as f32 / (samples - 1) as f32;
-                sample_bezier(&self.points, t)
-            })
-            .collect::<Vec<Pos2>>();
-
+        self.line.clear();
+        self.line.extend((0..samples).map(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let t = i as f32 / (samples - 1) as f32;
+            sample_bezier(&self.points, t)
+        }));
         self.threshold = threshold;
-        self.line.clone_from(&line);
-
-        line
+        &self.line
     }
 }
 
 #[derive(Default)]
-struct WireCacheAA {
+struct RoutedCache {
     generation: u32,
-    args: WireArgs,
-    aawire: AxisAlignedWire,
-    threshold: f32,
-    line: Vec<Pos2>,
-}
-
-impl WireCacheAA {
-    fn line(&mut self, threshold: f32) -> Vec<Pos2> {
-        #[allow(clippy::float_cmp)]
-        if !self.line.is_empty() && self.threshold == threshold {
-            return self.line.clone();
-        }
-
-        let mut line = Vec::new();
-
-        for i in 0..self.aawire.turns {
-            // shapes.push(Shape::line_segment(
-            //     [wire.segments[i].0, wire.segments[i].1],
-            //     stroke,
-            // ));
-
-            // Draw segment first
-            line.push(self.aawire.segments[i].0);
-            line.push(self.aawire.segments[i].1);
-
-            if self.aawire.turn_radii[i] > 0.0 {
-                let turn = self.aawire.turn_centers[i];
-                let samples = turn_samples_number(self.aawire.turn_radii[i], self.threshold);
-
-                let start = self.aawire.segments[i].1;
-                let end = self.aawire.segments[i + 1].0;
-
-                let sin_x = end.x - turn.x;
-                let cos_x = start.x - turn.x;
-
-                let sin_y = end.y - turn.y;
-                let cos_y = start.y - turn.y;
-
-                for j in 1..samples {
-                    #[allow(clippy::cast_precision_loss)]
-                    let a = std::f32::consts::FRAC_PI_2 * (j as f32 / samples as f32);
-
-                    let (sin_a, cos_a) = a.sin_cos();
-
-                    let point: Pos2 = pos2(
-                        cos_x.mul_add(cos_a, sin_x.mul_add(sin_a, turn.x)),
-                        cos_y.mul_add(cos_a, sin_y.mul_add(sin_a, turn.y)),
-                    );
-                    line.push(point);
-                }
-            }
-        }
-
-        line.push(self.aawire.segments[self.aawire.turns].0);
-        line.push(self.aawire.segments[self.aawire.turns].1);
-
-        self.threshold = threshold;
-        self.line.clone_from(&line);
-
-        line
-    }
+    key: Option<(WireArgs, WireStyle, u64)>,
+    aabb: Option<Rect>,
+    points: Vec<Pos2>,
 }
 
 #[derive(Default)]
@@ -882,7 +895,7 @@ struct WiresCache {
     generation: u32,
     bezier_3: HashMap<WireId, WireCache3>,
     bezier_5: HashMap<WireId, WireCache5>,
-    axis_aligned: HashMap<WireId, WireCacheAA>,
+    routed: HashMap<WireId, RoutedCache>,
 }
 
 impl CacheTrait for WiresCache {
@@ -891,15 +904,28 @@ impl CacheTrait for WiresCache {
             .retain(|_, cache| cache.generation == self.generation);
         self.bezier_5
             .retain(|_, cache| cache.generation == self.generation);
-        self.axis_aligned
+        self.routed
             .retain(|_, cache| cache.generation == self.generation);
 
         self.generation = self.generation.wrapping_add(1);
     }
 
     fn len(&self) -> usize {
-        self.bezier_3.len() + self.bezier_5.len() + self.axis_aligned.len()
+        self.bezier_3.len() + self.bezier_5.len() + self.routed.len()
     }
+}
+
+/// One layout digest per canvas pass; hover, paint and different edges reuse it.
+pub(super) fn obstacle_fingerprint(obstacles: &[(NodeId, Rect)]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = ahash::AHasher::default();
+    for (id, r) in obstacles {
+        id.hash(&mut h);
+        [r.min.x, r.min.y, r.max.x, r.max.y]
+            .map(f32::to_bits)
+            .hash(&mut h);
+    }
+    h.finish()
 }
 
 impl WiresCache {
@@ -943,22 +969,68 @@ impl WiresCache {
         cached
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn get_aa(&mut self, wire: WireId, args: WireArgs) -> &mut WireCacheAA {
-        let cached = self.axis_aligned.entry(wire).or_default();
-
+    fn get_routed(
+        &mut self,
+        wire: WireId,
+        args: WireArgs,
+        style: WireStyle,
+        obstacles: &[(NodeId, Rect)],
+        skip: [NodeId; 2],
+        sampling: WireSampling,
+    ) -> &RoutedCache {
+        use std::hash::{Hash, Hasher};
+        let clearance = sampling.obstacle_margin;
+        let fingerprint = if style == WireStyle::Organic {
+            let mut h = ahash::AHasher::default();
+            sampling
+                .layout_fingerprint
+                .unwrap_or_else(|| obstacle_fingerprint(obstacles))
+                .hash(&mut h);
+            skip.hash(&mut h);
+            clearance.to_bits().hash(&mut h);
+            h.finish()
+        } else {
+            0
+        };
+        let cached = self.routed.entry(wire).or_default();
         cached.generation = self.generation;
-
-        if cached.args == args {
-            return cached;
+        let key = Some((args, style, fingerprint));
+        if cached.key != key {
+            cached.points = if style == WireStyle::Organic {
+                let filtered: Vec<_> = obstacles
+                    .iter()
+                    .filter(|(id, _)| !skip.contains(id))
+                    .map(|(_, r)| *r)
+                    .collect();
+                let owner = (skip[0] == skip[1])
+                    .then(|| obstacles.iter().find(|(id, _)| *id == skip[0]))
+                    .flatten();
+                let route = if let Some((_, owner)) = owner {
+                    organic_feedback_points(
+                        args.frame_size,
+                        args.from,
+                        args.to,
+                        *owner,
+                        &filtered,
+                        clearance,
+                    )
+                } else {
+                    organic_wire_points(args.frame_size, args.from, args.to, &filtered, clearance)
+                };
+                if route.is_empty() {
+                    // Infeasible (overlap/budget): preserve the user's connection
+                    // and interaction. This unobstructed-style preview is NOT a
+                    // certified collision-free path.
+                    routed_wire_points(WireStyle::Organic, args.frame_size, args.from, args.to)
+                } else {
+                    route
+                }
+            } else {
+                routed_wire_points(style, args.frame_size, args.from, args.to)
+            };
+            cached.aabb = (!cached.points.is_empty()).then(|| Rect::from_points(&cached.points));
+            cached.key = key;
         }
-
-        let aawire = wire_axis_aligned(args.radius, args.frame_size, args.from, args.to);
-
-        cached.args = args;
-        cached.aawire = aawire;
-        cached.line.clear();
-
         cached
     }
 }
@@ -980,7 +1052,7 @@ fn draw_bezier_3(
         let cached = m.caches.cache::<WiresCache>().get_3(wire, args);
 
         if cached.aabb.intersects(clip_rect) {
-            shapes.push(Shape::line(cached.line(threshold), stroke));
+            shapes.push(Shape::line(cached.line(threshold).to_vec(), stroke));
         }
     });
 
@@ -1021,7 +1093,7 @@ fn draw_bezier_5(
         let cached = m.caches.cache::<WiresCache>().get_5(wire, args);
 
         if cached.aabb.intersects(clip_rect) {
-            shapes.push(Shape::line(cached.line(threshold), stroke));
+            shapes.push(Shape::line(cached.line(threshold).to_vec(), stroke));
         }
     });
 
@@ -1106,416 +1178,6 @@ fn sample_bezier(points: &[Pos2], t: f32) -> Pos2 {
         }
         _ => unimplemented!(),
     }
-}
-
-fn split_bezier_3(points: &[Pos2; 4], t: f32) -> [[Pos2; 4]; 2] {
-    let [p0, p1, p2, p3] = *points;
-
-    let p0_0 = p0;
-    let p1_0 = p1;
-    let p2_0 = p2;
-    let p3_0 = p3;
-
-    let p0_1 = p0_0.lerp(p1_0, t);
-    let p1_1 = p1_0.lerp(p2_0, t);
-    let p2_1 = p2_0.lerp(p3_0, t);
-
-    let p0_2 = p0_1.lerp(p1_1, t);
-    let p1_2 = p1_1.lerp(p2_1, t);
-
-    let p0_3 = p0_2.lerp(p1_2, t);
-
-    [[p0_0, p0_1, p0_2, p0_3], [p0_3, p1_2, p2_1, p3_0]]
-}
-
-fn hit_wire_bezier_3(
-    ctx: &Context,
-    wire: WireId,
-    args: WireArgs,
-    pos: Pos2,
-    hit_threshold: f32,
-) -> bool {
-    let (aabb, points) = ctx.memory_mut(|m| {
-        let cache = m.caches.cache::<WiresCache>().get_3(wire, args);
-
-        (cache.aabb, cache.points)
-    });
-
-    let aabb_e = aabb.expand(hit_threshold);
-    if !aabb_e.contains(pos) {
-        return false;
-    }
-
-    hit_bezier_3(&points, pos, hit_threshold)
-}
-
-fn hit_bezier_3(points: &[Pos2; 4], pos: Pos2, hit_threshold: f32) -> bool {
-    let samples = bezier_hit_samples_number(points, hit_threshold);
-    if samples > 8 {
-        let [points1, points2] = split_bezier_3(points, 0.5);
-
-        let aabb_e = Rect::from_points(&points1).expand(hit_threshold);
-        if aabb_e.contains(pos) && hit_bezier_3(&points1, pos, hit_threshold) {
-            return true;
-        }
-        let aabb_e = Rect::from_points(&points2).expand(hit_threshold);
-        if aabb_e.contains(pos) && hit_bezier_3(&points2, pos, hit_threshold) {
-            return true;
-        }
-        return false;
-    }
-
-    let threshold_sq = hit_threshold * hit_threshold;
-
-    for i in 0..samples {
-        #[allow(clippy::cast_precision_loss)]
-        let t = i as f32 / (samples - 1) as f32;
-        let p = sample_bezier(points, t);
-        if p.distance_sq(pos) <= threshold_sq {
-            return true;
-        }
-    }
-
-    false
-}
-
-fn split_bezier_5(points: &[Pos2; 6], t: f32) -> [[Pos2; 6]; 2] {
-    let [p0, p1, p2, p3, p4, p5] = *points;
-
-    let p0_0 = p0;
-    let p1_0 = p1;
-    let p2_0 = p2;
-    let p3_0 = p3;
-    let p4_0 = p4;
-    let p5_0 = p5;
-
-    let p0_1 = p0_0.lerp(p1_0, t);
-    let p1_1 = p1_0.lerp(p2_0, t);
-    let p2_1 = p2_0.lerp(p3_0, t);
-    let p3_1 = p3_0.lerp(p4_0, t);
-    let p4_1 = p4_0.lerp(p5_0, t);
-
-    let p0_2 = p0_1.lerp(p1_1, t);
-    let p1_2 = p1_1.lerp(p2_1, t);
-    let p2_2 = p2_1.lerp(p3_1, t);
-    let p3_2 = p3_1.lerp(p4_1, t);
-
-    let p0_3 = p0_2.lerp(p1_2, t);
-    let p1_3 = p1_2.lerp(p2_2, t);
-    let p2_3 = p2_2.lerp(p3_2, t);
-
-    let p0_4 = p0_3.lerp(p1_3, t);
-    let p1_4 = p1_3.lerp(p2_3, t);
-
-    let p0_5 = p0_4.lerp(p1_4, t);
-
-    [
-        [p0_0, p0_1, p0_2, p0_3, p0_4, p0_5],
-        [p0_5, p1_4, p2_3, p3_2, p4_1, p5_0],
-    ]
-}
-
-fn hit_wire_bezier_5(
-    ctx: &Context,
-    wire: WireId,
-    args: WireArgs,
-    pos: Pos2,
-    hit_threshold: f32,
-) -> bool {
-    let (aabb, points) = ctx.memory_mut(|m| {
-        let cache = m.caches.cache::<WiresCache>().get_5(wire, args);
-
-        (cache.aabb, cache.points)
-    });
-
-    let aabb_e = aabb.expand(hit_threshold);
-    if !aabb_e.contains(pos) {
-        return false;
-    }
-
-    hit_bezier_5(&points, pos, hit_threshold)
-}
-
-fn hit_bezier_5(points: &[Pos2; 6], pos: Pos2, hit_threshold: f32) -> bool {
-    let samples = bezier_hit_samples_number(points, hit_threshold);
-    if samples > 16 {
-        let [points1, points2] = split_bezier_5(points, 0.5);
-        let aabb_e = Rect::from_points(&points1).expand(hit_threshold);
-        if aabb_e.contains(pos) && hit_bezier_5(&points1, pos, hit_threshold) {
-            return true;
-        }
-        let aabb_e = Rect::from_points(&points2).expand(hit_threshold);
-        if aabb_e.contains(pos) && hit_bezier_5(&points2, pos, hit_threshold) {
-            return true;
-        }
-        return false;
-    }
-
-    let threshold_sq = hit_threshold * hit_threshold;
-
-    for i in 0..samples {
-        #[allow(clippy::cast_precision_loss)]
-        let t = i as f32 / (samples - 1) as f32;
-        let p = sample_bezier(points, t);
-
-        if p.distance_sq(pos) <= threshold_sq {
-            return true;
-        }
-    }
-
-    false
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct AxisAlignedWire {
-    aabb: Rect,
-    turns: usize,
-    segments: [(Pos2, Pos2); 5],
-    turn_centers: [Pos2; 4],
-    turn_radii: [f32; 4],
-}
-
-impl Default for AxisAlignedWire {
-    #[inline]
-    fn default() -> Self {
-        Self {
-            aabb: Rect::NOTHING,
-            turns: 0,
-            segments: [(Pos2::ZERO, Pos2::ZERO); 5],
-            turn_centers: [Pos2::ZERO; 4],
-            turn_radii: [0.0; 4],
-        }
-    }
-}
-
-#[allow(clippy::too_many_lines)]
-fn wire_axis_aligned(corner_radius: f32, frame_size: f32, from: Pos2, to: Pos2) -> AxisAlignedWire {
-    let corner_radius = corner_radius.max(0.0);
-
-    let half_height = f32::abs(from.y - to.y) / 2.0;
-    let max_radius = (half_height / 2.0).min(corner_radius);
-
-    let frame_size = frame_size.max(max_radius * 2.0);
-
-    let zero_segment = (Pos2::ZERO, Pos2::ZERO);
-
-    if from.x + frame_size <= to.x - frame_size {
-        if f32::abs(from.y - to.y) < 1.0 {
-            // Single segment case.
-            AxisAlignedWire {
-                aabb: Rect::from_two_pos(from, to),
-                segments: [
-                    (from, to),
-                    zero_segment,
-                    zero_segment,
-                    zero_segment,
-                    zero_segment,
-                ],
-                turns: 0,
-                turn_centers: [Pos2::ZERO; 4],
-                turn_radii: [f32::NAN; 4],
-            }
-        } else {
-            // Two turns case.
-            let mid_x = f32::midpoint(from.x, to.x);
-            let half_width = (to.x - from.x) / 2.0;
-
-            let turn_radius = max_radius.min(half_width);
-
-            let turn_vert_len = if from.y < to.y {
-                turn_radius
-            } else {
-                -turn_radius
-            };
-
-            let segments = [
-                (from, pos2(mid_x - turn_radius, from.y)),
-                (
-                    pos2(mid_x, from.y + turn_vert_len),
-                    pos2(mid_x, to.y - turn_vert_len),
-                ),
-                (pos2(mid_x + turn_radius, to.y), to),
-                zero_segment,
-                zero_segment,
-            ];
-
-            let turn_centers = [
-                pos2(mid_x - turn_radius, from.y + turn_vert_len),
-                pos2(mid_x + turn_radius, to.y - turn_vert_len),
-                Pos2::ZERO,
-                Pos2::ZERO,
-            ];
-
-            let turn_radii = [turn_radius, turn_radius, f32::NAN, f32::NAN];
-
-            AxisAlignedWire {
-                aabb: Rect::from_two_pos(from, to),
-                turns: 2,
-                segments,
-                turn_centers,
-                turn_radii,
-            }
-        }
-    } else {
-        // Four turns case.
-        let mid = f32::midpoint(from.y, to.y);
-
-        let right = from.x + frame_size;
-        let left = to.x - frame_size;
-
-        let half_width = f32::abs(right - left) / 2.0;
-
-        let ends_turn_radius = max_radius;
-        let middle_turn_radius = max_radius.min(half_width);
-
-        let ends_turn_vert_len = if from.y < to.y {
-            ends_turn_radius
-        } else {
-            -ends_turn_radius
-        };
-
-        let middle_turn_vert_len = if from.y < to.y {
-            middle_turn_radius
-        } else {
-            -middle_turn_radius
-        };
-
-        let segments = [
-            (from, pos2(right - ends_turn_radius, from.y)),
-            (
-                pos2(right, from.y + ends_turn_vert_len),
-                pos2(right, mid - middle_turn_vert_len),
-            ),
-            (
-                pos2(right - middle_turn_radius, mid),
-                pos2(left + middle_turn_radius, mid),
-            ),
-            (
-                pos2(left, mid + middle_turn_vert_len),
-                pos2(left, to.y - ends_turn_vert_len),
-            ),
-            (pos2(left + ends_turn_radius, to.y), to),
-        ];
-
-        let turn_centers = [
-            pos2(right - ends_turn_radius, from.y + ends_turn_vert_len),
-            pos2(right - middle_turn_radius, mid - middle_turn_vert_len),
-            pos2(left + middle_turn_radius, mid + middle_turn_vert_len),
-            pos2(left + ends_turn_radius, to.y - ends_turn_vert_len),
-        ];
-
-        let turn_radii = [
-            ends_turn_radius,
-            middle_turn_radius,
-            middle_turn_radius,
-            ends_turn_radius,
-        ];
-
-        AxisAlignedWire {
-            aabb: Rect::from_min_max(
-                pos2(f32::min(left, from.x), f32::min(from.y, to.y)),
-                pos2(f32::max(right, to.x), f32::max(from.y, to.y)),
-            ),
-            turns: 4,
-            segments,
-            turn_centers,
-            turn_radii,
-        }
-    }
-}
-
-fn hit_wire_axis_aligned(
-    ctx: &Context,
-    wire: WireId,
-    args: WireArgs,
-    pos: Pos2,
-    hit_threshold: f32,
-) -> bool {
-    let aawire = ctx.memory_mut(|m| {
-        let cache = m.caches.cache::<WiresCache>().get_aa(wire, args);
-
-        cache.aawire
-    });
-
-    // Check AABB first
-    if !aawire.aabb.expand(hit_threshold).contains(pos) {
-        return false;
-    }
-
-    // Check all straight segments first
-    // Number of segments is number of turns + 1
-    for i in 0..aawire.turns + 1 {
-        let (start, end) = aawire.segments[i];
-
-        // Segments are always axis aligned
-        // So we can use AABB for checking
-        if Rect::from_two_pos(start, end)
-            .expand(hit_threshold)
-            .contains(pos)
-        {
-            return true;
-        }
-    }
-
-    // Check all turns
-    for i in 0..aawire.turns {
-        if aawire.turn_radii[i] > 0.0 {
-            let turn = aawire.turn_centers[i];
-            let turn_aabb = Rect::from_two_pos(aawire.segments[i].1, aawire.segments[i + 1].0);
-            if !turn_aabb.contains(pos) {
-                continue;
-            }
-
-            // Avoid sqrt
-            let dist2 = (turn - pos).length_sq();
-            let min = aawire.turn_radii[i] - hit_threshold;
-            let max = aawire.turn_radii[i] + hit_threshold;
-
-            if dist2 <= max * max && dist2 >= min * min {
-                return true;
-            }
-        }
-    }
-
-    false
-}
-
-fn turn_samples_number(radius: f32, threshold: f32) -> usize {
-    #![allow(clippy::cast_sign_loss)]
-    #![allow(clippy::cast_possible_truncation)]
-    #![allow(clippy::cast_precision_loss)]
-
-    if threshold / radius >= 1.0 {
-        return 2;
-    }
-
-    let a: f32 = (1.0 - threshold / radius).acos();
-    let samples = (std::f32::consts::PI / (4.0 * a) + 1.0)
-        .min(MAX_CURVE_SAMPLES as f32)
-        .ceil() as usize;
-
-    samples.clamp(2, MAX_CURVE_SAMPLES)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_axis_aligned(
-    ui: &Ui,
-    wire: WireId,
-    args: WireArgs,
-    stroke: Stroke,
-    threshold: f32,
-    shapes: &mut Vec<Shape>,
-) {
-    debug_assert!(ui.is_visible(), "Must be checked earlier");
-
-    let clip_rect = ui.clip_rect();
-    ui.memory_mut(|m| {
-        let cached = m.caches.cache::<WiresCache>().get_aa(wire, args);
-
-        if cached.aawire.aabb.intersects(clip_rect) {
-            shapes.push(Shape::line(cached.line(threshold), stroke));
-        }
-    });
 }
 
 /// Very basic lower-bound algorithm
@@ -1669,3 +1331,6 @@ mod tests {
         assert_waypoints_clear(&way, rect(0.0, 0.0, 30.0, 200.0), 2.0);
     }
 }
+
+#[cfg(test)]
+mod routed_tests;

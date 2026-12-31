@@ -12,7 +12,9 @@ use super::machine::machine_leaf;
 use super::surface::{SurfaceHit, SurfaceQuery, SurfaceSource};
 use super::*;
 use crate::anim_machine::MachineMarker;
-use crate::project::{SurfaceClip, SurfaceDefinition, SurfaceSoundSet};
+use crate::project::{SurfaceClip, SurfaceEvent, SurfaceSoundSet};
+#[cfg(test)]
+use crate::project::SurfaceDefinition;
 use crate::scene::{splitmix64, FootstepRig};
 
 const MIN_CUE_INTERVAL: f32 = 0.035;
@@ -26,6 +28,10 @@ pub(crate) enum FootstepMode {
 }
 
 impl FootstepMode {
+    fn surface_event(self) -> SurfaceEvent {
+        match self { Self::Walk => SurfaceEvent::Walk, Self::Run => SurfaceEvent::Run, Self::Land => SurfaceEvent::Land }
+    }
+
     fn index(self) -> usize {
         match self {
             Self::Walk => 0,
@@ -170,6 +176,9 @@ impl FootstepState {
 
 #[derive(Default)]
 pub(crate) struct FootstepRuntime {
+    /// Refreshed on catalog edits/load. Legacy projects pay one branch per contact.
+    pub(super) has_impact_profiles: bool,
+    impact_requests_this_frame: usize,
     states: HashMap<u64, FootstepState>,
     cues: Vec<FootstepCue>,
     pending: Vec<(FootstepCue, f32)>,
@@ -182,6 +191,7 @@ impl FootstepRuntime {
         self.cues.clear();
         self.pending.clear();
         self.stats = FootstepStats::default();
+        self.impact_requests_this_frame = 0;
     }
 
     pub fn reset_entity(&mut self, entity: u64) {
@@ -538,6 +548,45 @@ fn for_each_marker(mut markers: CueMarkers, mut f: impl FnMut(&str, &str, f32)) 
 }
 
 impl World {
+    /// One actual Started contact -> at most one sound. Prefer the static
+    /// surface, then stable ID order. Stopped/zero impulses never make sound.
+    pub(super) fn emit_contact_surface_sound(&mut self, event: &graphon_physics::CollisionEvent) -> bool {
+        if !self.footsteps.has_impact_profiles || event.kind != graphon_physics::ContactEventKind::Started
+            || !event.impulse.is_finite() || event.impulse <= 0.0 || !event.point.is_finite() { return false; }
+        let budget = self.project.footsteps.max_new_voices_per_frame;
+        if budget != 0 && self.footsteps.impact_requests_this_frame >= budget { return false; }
+        let (fov, near, far) = self.view_params();
+        let (listener, _, _) = self.camera(1.0, fov, near, far);
+        let max_distance = self.project.footsteps.max_query_distance;
+        if max_distance > 0. && event.point.distance_squared(listener) > max_distance*max_distance { return false; }
+        let mut ids = [event.a, event.b];
+        ids.sort_by_key(|&id| {
+            let is_static = self.play_physics.as_ref().and_then(|p| p.body_kind(id)) == Some(graphon_physics::BodyKind::Static);
+            (!is_static, id)
+        });
+        for id in ids {
+            let binding = self.surface_fallback(id);
+            let Some(set) = self.project.resolved_surface_sound(&binding, SurfaceEvent::Impact) else { continue; };
+            if set.clips.is_empty() || (set.max_distance > 0.0 && event.point.distance_squared(listener) > set.max_distance*set.max_distance) { continue; }
+            let mut rng = Rng::new(splitmix64(event.a.min(event.b)) ^ splitmix64(event.a.max(event.b)) ^ u64::from(self.play_time_s.to_bits()));
+            // Weighted reservoir: no allocation or persistent per-collision state.
+            let mut total = 0.0f64;
+            let mut selected = None;
+            for clip in &set.clips {
+                if clip.weight.is_finite() && clip.weight > 0.0 {
+                    total += f64::from(clip.weight);
+                    if selected.is_none() || f64::from(rng.unit()) * total < f64::from(clip.weight) { selected = Some(clip); }
+                }
+            }
+            if let Some(request) = selected.and_then(|clip| surface_sound_request(&self.assets, set, clip, event.point, &mut rng, self.project.footsteps.max_voices)) {
+                self.play_sound_requests.push(request);
+                self.footsteps.impact_requests_this_frame += 1;
+                return true;
+            }
+        }
+        false
+    }
+
     /// Фиксирует фактическую скорость и создаёт land/stride cues на fixed-step.
     pub(crate) fn footstep_movement(
         &mut self,
@@ -550,6 +599,7 @@ impl World {
             .instances
             .iter()
             .find(|o| o.id == entity)
+            .filter(|o| o.enabled && o.component_kind_enabled(&crate::scene::ComponentKind::FootstepEmitter))
             .and_then(|o| o.footsteps.clone())
         else {
             self.footsteps.states.remove(&entity);
@@ -614,6 +664,7 @@ impl World {
     /// Обработка после physics + recompute_hierarchy: кости и опора уже свежие.
     pub(crate) fn process_footsteps(&mut self) {
         self.footsteps.stats = FootstepStats::default();
+        let impact_count = std::mem::take(&mut self.footsteps.impact_requests_this_frame);
         if !self.playing {
             self.footsteps.cues.clear();
             return;
@@ -641,7 +692,7 @@ impl World {
         }
         pending.sort_by(|(_, a), (_, b)| a.total_cmp(b));
         let budget = self.project.footsteps.max_new_voices_per_frame;
-        let mut attempted = 0;
+        let mut attempted = impact_count;
         for (cue, _) in pending.iter().copied() {
             if budget != 0 && attempted >= budget {
                 self.footsteps.stats.budget_drops += 1;
@@ -661,6 +712,7 @@ impl World {
             .instances
             .iter()
             .find(|o| o.id == cue.entity)
+            .filter(|o| o.enabled && o.component_kind_enabled(&crate::scene::ComponentKind::FootstepEmitter))
             .and_then(|o| o.footsteps.clone())
         else {
             return false;
@@ -699,12 +751,16 @@ impl World {
             ..Default::default()
         };
         let ground = self.bg_ground_entity.get(&cue.entity).copied();
-        let hit = if let Some(ground) = ground {
+        let hit = {
+            let _span = crate::component_cpu::scope(crate::component_cpu::Section::Footstep);
+            crate::component_cpu::add(crate::component_cpu::Count::Queries, 1);
+            if let Some(ground) = ground {
             self.footsteps.stats.targeted_queries += 1;
             self.surface_hit_under(ground, foot, query)
         } else {
             self.footsteps.stats.fallback_queries += 1;
             self.surface_hit_ray(cue.entity, foot + query.up * query.lift, -query.up, query)
+            }
         };
         let (surface, point) = match hit {
             Some(hit) => {
@@ -804,16 +860,10 @@ impl World {
         point: Vec3,
         listener: Vec3,
     ) -> bool {
-        let mut sound_surface = surface;
-        let mut definition = self.project.surface_definition(sound_surface);
-        if definition.is_none_or(|d| sound_set(d, mode).clips.is_empty()) {
-            sound_surface = &self.project.default_surface;
-            definition = self.project.surface_definition(sound_surface);
-        }
-        let Some(definition) = definition else {
+        let Some((sound_surface, set)) = self.project.playback_surface_sound(surface, mode.surface_event()) else {
+            crate::component_cpu::add(crate::component_cpu::Count::Missing, 1);
             return false;
         };
-        let set = sound_set(definition, mode);
         if set.clips.is_empty()
             || (set.max_distance > 0.0 && point.distance(listener) > set.max_distance)
         {
@@ -835,16 +885,25 @@ impl World {
             bags.remove(&bag_key);
             return false;
         }
-        let clip = &set.clips[clip_index];
-        let Some(buffer) = surface_buffer_key(&self.assets, &clip.source) else {
+        let Some(request) = surface_sound_request(&self.assets, set, &set.clips[clip_index], point, rng, self.project.footsteps.max_voices) else {
+            crate::component_cpu::add(crate::component_cpu::Count::Missing, 1);
             return false;
         };
+        self.play_sound_requests.push(request);
+        state.last_emit[mode.index()] = self.play_time_s;
+        self.footsteps.stats.played += 1;
+        true
+    }
+}
+
+fn surface_sound_request(assets: &AssetRegistry, set: &SurfaceSoundSet, clip: &SurfaceClip, point: Vec3, rng: &mut Rng, max_voices: usize) -> Option<PlaySoundRequest> {
+        let buffer = surface_buffer_key(assets, &clip.source)?;
         let gain =
             (set.gain * clip.gain * (1.0 + (rng.unit() * 2.0 - 1.0) * set.gain_variation)).max(0.0);
         let pitch =
             (set.pitch * clip.pitch * (1.0 + (rng.unit() * 2.0 - 1.0) * set.pitch_variation))
                 .max(0.01);
-        self.play_sound_requests.push(PlaySoundRequest {
+        Some(PlaySoundRequest {
             buffer,
             bus: set.bus.clone(),
             pos: point,
@@ -853,16 +912,12 @@ impl World {
             trim: (clip.trim_start, clip.trim_end),
             options: graphon_audio::OneShotOptions {
                 group: graphon_audio::OneShotGroup::Footstep,
-                max_in_group: self.project.footsteps.max_voices,
+                max_in_group: max_voices,
                 reference_distance: Some(set.reference_distance),
                 max_distance: Some(set.max_distance),
                 audibility: 0.0,
             },
-        });
-        state.last_emit[mode.index()] = self.play_time_s;
-        self.footsteps.stats.played += 1;
-        true
-    }
+        })
 }
 
 fn surface_buffer_key(assets: &AssetRegistry, reference: &GesRef) -> Option<String> {
@@ -880,13 +935,8 @@ fn surface_buffer_key(assets: &AssetRegistry, reference: &GesRef) -> Option<Stri
     Some(format!("assets/{path}"))
 }
 
-fn sound_set(definition: &SurfaceDefinition, mode: FootstepMode) -> &SurfaceSoundSet {
-    match mode {
-        FootstepMode::Walk => &definition.walk,
-        FootstepMode::Run => &definition.run,
-        FootstepMode::Land => &definition.land,
-    }
-}
+#[cfg(test)]
+mod surface_profile_tests;
 
 #[cfg(test)]
 mod tests {

@@ -239,7 +239,7 @@ impl World {
                 if object.enabled
                     && !object.nav_source
                     && object.physics.is_some()
-                    && !Self::add_play_object_body(&self.meshes, physics, object)
+                    && !Self::add_play_object_body(&self.meshes, physics, object, Some(&self.project))
                 {
                     valid = false;
                 }
@@ -611,6 +611,11 @@ impl World {
         removed
     }
 
+    /// Asset identity for a serialized slot; read-only, including missing assets.
+    pub(crate) fn authored_component_graph_uid(path: &str) -> u64 {
+        super::object_components::missing_component_graph_uid(path)
+    }
+
     /// Пересобрать карту связей из списка инстансов (после структурного
     /// undo/redo — связи деривируются, снапшотить их не нужно).
     pub fn rebuild_prefab_links(&mut self) {
@@ -822,13 +827,18 @@ impl World {
                 crate::scene::diff_decal(t, &a)
             }
             EntityValue::Emitter(e) => {
-                let Some(t) = inst
-                    .template
-                    .audio
-                    .iter()
-                    .find(|x| x.id == link.template_id)
-                else {
-                    return Vec::new();
+                // Added audio is authored by a structural Add, not by the base source.
+                // Diff its later edits against that leaf, never against its current Set overrides.
+                let mut structure;
+                let t = if let Some(t) = inst.template.audio.iter().find(|x| x.id == link.template_id) {
+                    t
+                } else {
+                    structure = inst.template.clone();
+                    let ops: Vec<_> = inst.patches.iter()
+                        .filter(|p| !matches!(p, crate::scene::GesPatch::Set { .. })).cloned().collect();
+                    if structure.apply_spawn_patches(&ops, &self.assets).is_err() { return Vec::new(); }
+                    let Some(t) = structure.audio.iter().find(|x| x.id == link.template_id) else {return Vec::new()};
+                    t
                 };
                 let mut a = crate::scene::author_emitter(e);
                 if e.parent.is_none() {
@@ -993,6 +1003,7 @@ impl World {
             };
             let local = Mat4::from_translation(pos);
             return Some(EntityValue::Emitter(AudioEmitter {
+                source: t.source,
                 id: sid,
                 name: t.name.clone(),
                 tags: t.tags.clone(),

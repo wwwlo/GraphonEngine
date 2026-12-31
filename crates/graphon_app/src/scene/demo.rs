@@ -189,6 +189,7 @@ impl SceneData {
                    material: &SceneMaterial,
                    transparent: bool| {
             SceneObject {
+                component_metadata: Default::default(),
                 gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),
@@ -517,6 +518,7 @@ impl SceneData {
             // процедурные (бинарные ассеты в репо не возим).
             audio: vec![
                 SceneAudioEmitter {
+                    source: Default::default(),
                     tags: Vec::new(),
                     id: 23,
                     name: "Радар прыгуна".to_string(),
@@ -534,6 +536,7 @@ impl SceneData {
                     occlusion: 0.0,
                 },
                 SceneAudioEmitter {
+                    source: Default::default(),
                     tags: Vec::new(),
                     id: 24,
                     name: "Гул запада".to_string(),

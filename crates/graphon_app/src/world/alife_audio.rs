@@ -20,22 +20,19 @@ pub(super) fn audio_key(id: AgentId) -> SubsystemKey {
         channel: SimulationChannel::Audio,
     }
 }
+fn scoped_voice_key(scene: u64, playing: bool, id: u64, generation: u64) -> String {
+    format!("scene:{scene}:{}:{id}:{generation}", u8::from(playing))
+}
 fn child_emitter(world: &World, node: u64) -> Result<&AudioEmitter, String> {
     let mut children = world.emitters.iter().filter(|e| e.parent == Some(node));
     let emitter = children.next().ok_or("no direct child audio emitter")?;
     if children.next().is_some()
         || !emitter.looping
-        || emitter.name.is_empty()
-        || world
-            .emitters
-            .iter()
-            .filter(|e| e.name == emitter.name)
-            .count()
-            != 1
+        || !world.audio_source_active(emitter)
         || world
             .bg_sounds
             .iter()
-            .any(|s| s.owner == node || s.name == emitter.name)
+            .any(|s| s.owner == node)
         || world.audio_buffers.id_of(&emitter.buffer).is_none()
         || !emitter.position().is_finite()
         || !emitter.gain.is_finite()
@@ -47,7 +44,7 @@ fn child_emitter(world: &World, node: u64) -> Result<&AudioEmitter, String> {
         || !emitter.max_distance.is_finite()
         || emitter.max_distance < emitter.reference_distance
     {
-        return Err("audio LOD requires one uniquely named valid looping child emitter".into());
+        return Err("audio LOD requires one active valid looping child emitter".into());
     }
     Ok(emitter)
 }
@@ -139,7 +136,7 @@ impl SimulationSession {
                 {
                     return Err("audio binding changed".into());
                 }
-                backend.detach_emitter(&emitter.name)?;
+                backend.detach_emitter(&world.audio_source_voice_key(emitter.id))?;
                 self.suspended_audio.insert(id, emitter.id);
                 Ok(SubsystemCompletion::Detached)
             }
@@ -153,9 +150,6 @@ impl SimulationSession {
                     .is_some_and(|clock| clock.restore)
                 {
                     return Err("loop cursor not restored".into());
-                }
-                if !world.visible_in_editor(emitter.id) {
-                    return Err("emitter not visible".into());
                 }
                 let frame = world.scene_emitter_frame(emitter);
                 backend.attach_loop_emitter(&frame, &world.audio_buffers)?;
@@ -234,7 +228,7 @@ impl SimulationSession {
                 if children.next().is_none_or(|e| {
                     e.id != *emitter
                         || !e.looping
-                        || e.name.is_empty()
+                        || !e.source.enabled
                         || self
                             .suspended_loop_clocks
                             .get(id)
@@ -273,9 +267,70 @@ impl World {
             .as_ref()
             .is_some_and(|s| s.suspended_audio.contains_key(&id))
     }
+    /// Voice identity is independent of editable display labels. Scene and Play
+    /// boundaries deliberately start fresh voices even for identical asset IDs.
+    pub fn audio_source_voice_key(&self, id: u64) -> String {
+        scoped_voice_key(self.scene_serial, self.playing, id, self.audio_source_transport.get(&id).map_or(0, |v| v.1))
+    }
+
+    pub(crate) fn audio_source_active(&self, e: &AudioEmitter) -> bool {
+        e.source.enabled && self.audio_source_reachable(e) && if self.playing {
+            self.audio_source_transport.get(&e.id).map_or(e.source.play_on_awake, |v| v.0)
+        } else {
+            e.source.editor_autoplay && e.source.play_on_awake
+        }
+    }
+
+    /// Source and owner have independent enable flags. Walk the *current* parent
+    /// chain; never memoize visibility, so live toggles take effect on this frame.
+    fn audio_source_reachable(&self, e: &AudioEmitter) -> bool {
+        if self.editor_hidden.contains(&e.id) || self.isolated.as_ref().is_some_and(|s| !s.contains(&e.id)) {
+            return false;
+        }
+        let mut parent = e.parent;
+        if parent.is_none() { return true; }
+        // Allocation-free cycle guard for malformed hierarchies. Well-formed
+        // trees exit as soon as the root is reached.
+        for _ in 0..self.total_entities() {
+            let Some(id) = parent else { return true; };
+            if self.editor_hidden.contains(&id) { return false; }
+            let Some((next, enabled)) = self.audio_parent_state(id) else { return false; };
+            if !enabled { return false; }
+            parent = next;
+        }
+        parent.is_none()
+    }
+
+    fn audio_parent_state(&self, id: u64) -> Option<(Option<u64>, bool)> {
+        if let Some(&slot) = self.hierarchy_ordinals.get(&id) {
+            if let Some(o) = self.instances.get(slot).filter(|o| o.id == id) { return Some((o.parent, o.enabled)); }
+            if let Some(g) = slot.checked_sub(self.instances.len()).and_then(|i| self.groups.get(i)).filter(|g| g.id == id) {
+                return Some((g.parent, true));
+            }
+        }
+        // Topology can be edited before a transform resolve. Never alias a
+        // swapped slot, and retain support for all legacy non-mesh ancestors.
+        if let Some(o) = self.instances.iter().find(|o| o.id == id) { return Some((o.parent, o.enabled)); }
+        self.entity_exists(id).then(|| (self.parent_of_id(id), true))
+    }
+
+    /// Explicit non-authoring transport for a Play instance; Stop or scene reload clears it.
+    pub fn set_audio_source_playing(&mut self, id: u64, play: bool) -> Result<(), String> {
+        if !self.playing { return Err("AudioSource transport requires Play".into()); }
+        let source = self.emitters.iter().find(|e| e.id == id).ok_or("missing AudioSource")?;
+        if play && !source.source.enabled { return Err("AudioSource is disabled".into()); }
+        let entry = self.audio_source_transport.entry(id).or_insert((false, 0));
+        entry.0 = play;
+        if play { entry.1 = entry.1.wrapping_add(1); }
+        Ok(())
+    }
+
     pub(crate) fn scene_emitter_frame(&self, e: &AudioEmitter) -> EmitterFrame {
         EmitterFrame {
-            name: e.name.clone(),
+            name: self.audio_source_voice_key(e.id),
+            spatial: e.source.spatial,
+            spatialize_stereo: e.source.spatial && e.source.spatialize_stereo,
+            paused: self.playing && self.paused,
             buffer: e.buffer.clone(),
             pos: e.position(),
             gain: e.gain * self.project.audio.gain_of(&e.bus),
@@ -298,7 +353,7 @@ impl World {
             let Some(e) = self.emitters.iter().find(|e| e.id == *emitter) else {
                 continue;
             };
-            let Some((cursor, rate, frames)) = backend.loop_progress(&e.name, &e.buffer) else {
+            let Some((cursor, rate, frames)) = backend.loop_progress(&scoped_voice_key(self.scene_serial, self.playing, e.id, self.audio_source_transport.get(&e.id).map_or(0, |v| v.1)), &e.buffer) else {
                 continue;
             };
             let clock = s
@@ -366,12 +421,8 @@ impl World {
                 log::error!("Audio LOD acknowledgement: {e:?}")
             }
         }
-        backend.set_virtual_emitters(s.suspended_audio.values().filter_map(|id| {
-            self.emitters
-                .iter()
-                .find(|e| e.id == *id)
-                .map(|e| e.name.as_str())
-        }));
+        let keys: Vec<_> = s.suspended_audio.values().map(|&id| self.audio_source_voice_key(id)).collect();
+        backend.set_virtual_emitters(keys.iter().map(String::as_str));
         self.simulation_session = Some(s);
     }
 }

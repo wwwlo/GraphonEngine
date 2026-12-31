@@ -372,6 +372,7 @@ impl Builder {
                     transform,
                     nav_source,
                     mesh: Some(GesMesh {
+                        component_metadata: Default::default(),
                         gameplay: Default::default(),
                         sound_surfaces: Default::default(),
                         footsteps: None,

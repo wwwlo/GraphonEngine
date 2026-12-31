@@ -191,7 +191,8 @@ impl World {
         colors: Option<([[f32; 4]; 3], [f32; 3])>,
     ) -> (String, [f32; 4], SurfaceSource) {
         let bindings = &obj.sound_surfaces;
-        if let Some(index) = surface_index {
+        let active = obj.component_kind_enabled(&crate::scene::ComponentKind::SurfaceBinding);
+        if let Some(index) = surface_index.filter(|_| active) {
             let name = asset
                 .surfaces
                 .get(index as usize)
@@ -205,7 +206,7 @@ impl World {
                 return (id.clone(), [0.0; 4], SurfaceSource::Submesh);
             }
         }
-        if bindings.vertex_paint {
+        if active && bindings.vertex_paint {
             if let Some((colors, bary)) = colors {
                 if let Some((weights, channel)) =
                     vertex_surface_weights(colors, bary, &self.project.vertex_surfaces)
@@ -218,7 +219,7 @@ impl World {
                 }
             }
         }
-        if !bindings.default.is_empty() {
+        if active && !bindings.default.is_empty() {
             return (
                 bindings.default.clone(),
                 [0.0; 4],
@@ -317,6 +318,7 @@ pub(crate) mod tests {
 
     fn object(mesh: MeshId, id: u64) -> WorldObject {
         WorldObject {
+            component_metadata: Default::default(),
             gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),

@@ -224,6 +224,7 @@ fn main() {
     scene.instances.clear();
     scene.objects.retain(|o| o.name == "Пол");
     scene.objects.push(SceneObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),

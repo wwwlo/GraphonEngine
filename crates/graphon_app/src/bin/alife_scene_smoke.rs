@@ -529,6 +529,7 @@ fn main() {
             .iter()
             .all(|e| e.id != emitter && e.name != name));
         world.emitters.push(graphon_app::world::AudioEmitter {
+            source: Default::default(),
             id: emitter,
             name: name.into(),
             tags: vec![],
@@ -557,6 +558,8 @@ fn main() {
             .unwrap();
         world.recompute_hierarchy();
         backend.update(&world.audio_frame());
+        let key = world.audio_source_voice_key(emitter);
+        let name = key.as_str();
         assert_eq!(backend.emitter_playing(name), Ok(true));
         world.simulation_request_audio(a, false, 10).unwrap();
         assert!(world.simulation_audio_pending(a));
@@ -587,12 +590,14 @@ fn main() {
             .instances
             .iter()
             .any(|e| e.object_id == dynamic));
-        Some((backend, emitter, name))
+        Some((backend, emitter))
     } else {
         None
     };
     let mixed = world.capture_save("mixed loaded").unwrap();
-    if let Some((backend, _, name)) = audio_probe.as_mut() {
+    if let Some((backend, emitter)) = audio_probe.as_mut() {
+        let key = world.audio_source_voice_key(*emitter);
+        let name = key.as_str();
         let mut bad = SaveFile::from_yaml(&mixed.to_yaml().unwrap()).unwrap();
         bad.runtime
             .alife
@@ -610,7 +615,9 @@ fn main() {
     world
         .apply_save(&SaveFile::from_yaml(&mixed.to_yaml().unwrap()).unwrap())
         .unwrap();
-    if let Some((backend, _, name)) = audio_probe.as_mut() {
+    if let Some((backend, emitter)) = audio_probe.as_mut() {
+        let key = world.audio_source_voice_key(*emitter);
+        let name = key.as_str();
         world.simulation_process_audio(backend);
         let clock = &mixed.runtime.alife.as_ref().unwrap().suspended_loop_clocks[&a];
         let (cursor, _, _) = backend.loop_progress(name, &clock.buffer).unwrap();
@@ -698,6 +705,18 @@ fn main() {
     world.update(0.02);
     assert_eq!(world.world_transform_of(delay_node), Some(delay_pose));
     assert_eq!(world.world_transform_of(dynamic), Some(dynamic_pose));
+    // Refreshing component membership (e.g. toggling an unrelated component)
+    // must not create a second runtime while A-Life owns the checkpoint.
+    world.sync_object_components(dynamic);
+    world.sync_object_components(delay_node);
+    assert!(!world.has_behavior(dynamic) && !world.has_behavior(delay_node));
+    let graph_uid=world.instances.iter().find(|o|o.id==dynamic).unwrap().behavior_graph[0];
+    let path=world.behavior_graph_paths[&graph_uid].clone();
+    world.load_behavior_graph(&path).unwrap();
+    let mut incompatible=world.behavior_graphs[&graph_uid].clone();
+    incompatible.name.push_str(" incompatible while suspended");
+    assert!(world.store_behavior_graph(&path,&incompatible.to_geb_string().unwrap()).is_err());
+    assert!(!world.has_behavior(dynamic));
     let detached_behavior = world.capture_save("detached Behavior").unwrap();
     assert!(detached_behavior
         .runtime
@@ -1138,7 +1157,9 @@ fn main() {
     }
     assert!(world.world_transform_of(dynamic).is_none());
     assert!(world.world_transform_of(physical).is_none());
-    if let Some((backend, _, name)) = audio_probe.as_mut() {
+    if let Some((backend, emitter)) = audio_probe.as_mut() {
+        let key = world.audio_source_voice_key(*emitter);
+        let name = key.as_str();
         world.simulation_process_audio(backend);
         backend.update_with_delta(&world.audio_frame(), 0.25);
         assert!(backend.voice_status(name).is_none());
@@ -1355,14 +1376,16 @@ fn main() {
         .any(|l| l.node == 2));
     assert!(world.remove_gameplay_object(sensor_node));
     println!("SIMULATION_INDEPENDENT_PERCEPTION PASS");
-    if let Some((backend, emitter, name)) = audio_probe.as_mut() {
+    if let Some((backend, emitter)) = audio_probe.as_mut() {
+        let key = world.audio_source_voice_key(*emitter);
+        let name = key.as_str();
         assert_eq!(world.simulation_object_for_node(dynamic), Some(a));
         assert!(world.simulation_audio_suspended(a));
         assert!(world
             .emitters
             .iter()
             .any(|e| e.id == *emitter && e.parent == Some(dynamic)));
-        assert!(world.audio_frame().emitters.iter().any(|e| e.name == *name));
+        assert!(world.audio_frame().emitters.iter().any(|e| e.name == name));
         let mut invalid = world.capture_save("invalid audio probe").unwrap();
         invalid
             .runtime
@@ -1383,7 +1406,7 @@ fn main() {
         assert!((actual - expected.cursor).abs() < 1e-6);
         println!("SIMULATION_AUDIO_REGION_CURSOR PASS");
         assert_eq!(backend.emitter_playing(name), Ok(true));
-        assert!(world.audio_frame().emitters.iter().any(|e| e.name == *name));
+        assert!(world.audio_frame().emitters.iter().any(|e| e.name == name));
         backend.update(&world.audio_frame());
         assert_eq!(backend.emitter_playing(name), Ok(true));
         backend.detach_emitter(name).unwrap();

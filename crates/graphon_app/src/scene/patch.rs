@@ -14,6 +14,10 @@ pub(super) struct GameplayOverrides {
     changed: GameplayComponents,
 }
 
+pub(crate) fn legacy_gameplay_delta(base: &GameplayComponents, local: &GameplayComponents) -> Value {
+    serde_yaml_ng::to_value(GameplayOverrides::between(base, local)).expect("typed gameplay delta")
+}
+
 impl GameplayOverrides {
     fn between(base: &GameplayComponents, local: &GameplayComponents) -> Self {
         let mut edits = Self::default();
@@ -102,31 +106,7 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Valu
     if t.cast_shadows != c.cast_shadows {
         d.push(("cast_shadows".to_string(), v_bool(c.cast_shadows)));
     }
-    if t.sound_surfaces != c.sound_surfaces {
-        d.push((
-            "sound_surfaces".to_string(),
-            serde_yaml_ng::to_value(&c.sound_surfaces).unwrap_or(Value::Null),
-        ));
-    }
-    if t.footsteps != c.footsteps {
-        d.push((
-            "footsteps".to_string(),
-            serde_yaml_ng::to_value(&c.footsteps).unwrap_or(Value::Null),
-        ));
-    }
-    if t.interactable != c.interactable {
-        d.push((
-            "interactable".to_string(),
-            serde_yaml_ng::to_value(&c.interactable).unwrap_or(Value::Null),
-        ));
-    }
-    if t.gameplay != c.gameplay {
-        d.push((
-            "gameplay.overrides".to_string(),
-            serde_yaml_ng::to_value(GameplayOverrides::between(&t.gameplay, &c.gameplay))
-                .expect("typed gameplay overrides"),
-        ));
-    }
+    super::component_patches::component_diff(t, c, &mut d);
     let (tm, cm) = (&t.material, &c.material);
     if tm.albedo != cm.albedo {
         d.push(("material.albedo".to_string(), v_f3(cm.albedo)));
@@ -312,6 +292,16 @@ pub(crate) fn diff_decal(t: &SceneDecal, c: &SceneDecal) -> Vec<(String, Value)>
 /// Diff эмиттера с шаблонным.
 pub(crate) fn diff_audio(t: &SceneAudioEmitter, c: &SceneAudioEmitter) -> Vec<(String, Value)> {
     let mut d = Vec::new();
+    for (field, before, after) in [
+        ("enabled", t.source.enabled, c.source.enabled),
+        ("spatial", t.source.spatial, c.source.spatial),
+        ("play_on_awake", t.source.play_on_awake, c.source.play_on_awake),
+        ("editor_autoplay", t.source.editor_autoplay, c.source.editor_autoplay),
+        ("spatialize_stereo", t.source.spatialize_stereo, c.source.spatialize_stereo),
+    ] {
+        if before != after { d.push((format!("audio.source.{field}"), v_bool(after))); }
+    }
+    if t.bus != c.bus { d.push(("audio.bus".into(), v_string(&c.bus))); }
     if t.tags != c.tags {
         d.push(("tags".into(), Value::Sequence(c.tags.iter().map(|tag| v_string(tag)).collect())));
     }

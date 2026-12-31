@@ -286,6 +286,7 @@ fn run() -> Result<String, String> {
             // Ссылка из сцены — относительно assets/ (как у test_foliage).
             let rel = format!("{rel_dir}/{file}");
             scene.objects.push(SceneObject {
+                component_metadata: Default::default(),
                 gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),

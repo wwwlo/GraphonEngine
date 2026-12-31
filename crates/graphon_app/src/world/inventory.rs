@@ -50,14 +50,12 @@ impl World {
             .find(|instance| instance.id == source)
             .ok_or_else(|| format!("item source #{source} не найден"))?;
         let fields = object
-            .gameplay
-            .get("Pickup")
+            .active_gameplay("Pickup")
             .ok_or_else(|| format!("#{source} не имеет компонента Pickup"))?;
         let item = asset_field(fields, "item")?;
         let quantity = quantity_field(fields, "quantity")?;
         let max_stack = match object
-            .gameplay
-            .get("InventoryItem")
+            .active_gameplay("InventoryItem")
             .and_then(|component| component.get("max_stack"))
         {
             Some(GameplayValue::Int(value)) if *value > 0 => {
@@ -102,7 +100,7 @@ impl World {
             .instances
             .iter()
             .find(|object| object.id == source)
-            .and_then(|object| object.gameplay.get("Usable"));
+            .and_then(|object| object.active_gameplay("Usable"));
         let Some(fields) = usable else {
             return self.inventory_use(owner, &item, consume);
         };
@@ -154,8 +152,7 @@ impl World {
             .iter()
             .find(|instance| instance.id == owner)
             .ok_or_else(|| format!("инвентарь: объект #{owner} не найден"))?
-            .gameplay
-            .get("ItemContainer")
+            .active_gameplay("ItemContainer")
             .ok_or_else(|| format!("инвентарь: у #{owner} нет ItemContainer"))
     }
     fn inventory_fields_mut(&mut self, owner: u64) -> Result<&mut GameplayFields, String> {
@@ -166,8 +163,7 @@ impl World {
             .iter_mut()
             .find(|instance| instance.id == owner)
             .ok_or_else(|| format!("инвентарь: объект #{owner} не найден"))?
-            .gameplay
-            .get_mut("ItemContainer")
+            .active_gameplay_mut("ItemContainer")
             .ok_or_else(|| format!("инвентарь: у #{owner} нет ItemContainer"))
     }
     pub fn inventory_state(&self, owner: u64) -> Result<InventoryState, String> {
@@ -194,14 +190,14 @@ impl World {
         self.instances
             .iter()
             .find_map(|object| {
-                let GameplayValue::Asset(source) = object.gameplay.get("Pickup")?.get("item")?
+                let GameplayValue::Asset(source) = object.active_gameplay("Pickup")?.get("item")?
                 else {
                     return None;
                 };
                 if !item_matches(source, item) {
                     return None;
                 }
-                match object.gameplay.get("InventoryItem")?.get("display_name")? {
+                match object.active_gameplay("InventoryItem")?.get("display_name")? {
                     GameplayValue::String(name) if !name.trim().is_empty() => Some(name.clone()),
                     _ => None,
                 }
@@ -304,7 +300,7 @@ impl World {
     ) -> Result<bool, String> {
         let mut container = None;
         for object in &self.instances {
-            let Some(fields) = object.gameplay.get("ItemContainer") else {
+            let Some(fields) = object.active_gameplay("ItemContainer") else {
                 continue;
             };
             let matches_owner = matches!(
@@ -454,8 +450,7 @@ impl World {
             .iter()
             .find(|o| o.id == recipe_entity)
             .ok_or_else(|| format!("recipe entity #{recipe_entity} отсутствует"))?
-            .gameplay
-            .get("ItemCombination")
+            .active_gameplay("ItemCombination")
             .ok_or_else(|| "у объекта нет ItemCombination".to_string())?;
         let first = asset_field(fields, "first")?;
         let second = asset_field(fields, "second")?;
@@ -476,8 +471,7 @@ impl World {
             .find(|o| o.id == pickup_entity)
             .ok_or_else(|| format!("pickup entity #{pickup_entity} отсутствует"))?;
         let fields = pickup
-            .gameplay
-            .get("Pickup")
+            .active_gameplay("Pickup")
             .ok_or_else(|| "у объекта нет Pickup".to_string())?;
         if matches!(fields.get("picked"), Some(GameplayValue::Bool(true))) {
             return Err("предмет уже подобран".into());
@@ -495,7 +489,7 @@ impl World {
         }
         state.write_fields(self.inventory_fields_mut(owner)?);
         if let Some(pickup) = self.instances.iter_mut().find(|o| o.id == pickup_entity) {
-            if let Some(fields) = pickup.gameplay.get_mut("Pickup") {
+            if let Some(fields) = pickup.active_gameplay_mut("Pickup") {
                 fields.insert("picked".into(), GameplayValue::Bool(true));
             }
             if let Some(interactable) = pickup.interactable.as_mut() {
@@ -527,7 +521,7 @@ impl World {
             .ok_or_else(|| format!("объект взаимодействия #{target} не найден"))?;
         match kind {
             InteractionKind::Pickup => {
-                let Some(fields) = object.gameplay.get("Pickup") else {
+                let Some(fields) = object.active_gameplay("Pickup") else {
                     return Ok(None);
                 };
                 let owner = resolve_inventory_owner(fields, actor)?;
@@ -540,7 +534,7 @@ impl World {
                 Ok(Some(event))
             }
             InteractionKind::Use => {
-                let Some(fields) = object.gameplay.get("Lock") else {
+                let Some(fields) = object.active_gameplay("Lock") else {
                     return Ok(None);
                 };
                 // Empty key denotes a lock operated by a code/graph mechanism.
@@ -579,8 +573,7 @@ impl World {
             .iter()
             .find(|o| o.id == target)
             .ok_or_else(|| format!("lock entity #{target} отсутствует"))?
-            .gameplay
-            .get("Lock")
+            .active_gameplay("Lock")
             .ok_or_else(|| format!("#{target} не имеет компонента Lock"))?;
         let required = asset_field(fields, "key_item")?;
         if !matches!(fields.get("locked"), Some(GameplayValue::Bool(true))) {
@@ -601,7 +594,7 @@ impl World {
             .instances
             .iter_mut()
             .find(|o| o.id == target)
-            .and_then(|o| o.gameplay.get_mut("Lock"))
+            .and_then(|o| o.active_gameplay_mut("Lock"))
         {
             fields.insert("locked".into(), GameplayValue::Bool(false));
         }

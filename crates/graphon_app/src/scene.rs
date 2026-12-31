@@ -54,6 +54,8 @@ pub mod gei;
 mod inventory;
 mod local_post_profile;
 mod patch;
+mod component_patches;
+pub(crate) use component_patches::{ComponentProperties, restore_prefab_graph_order};
 mod post_effect_order;
 pub use local_post_profile::{LocalEffect, LocalPostProfile, PostVolumeShape};
 mod local_post_resources;
@@ -71,6 +73,8 @@ pub(crate) use convert::*;
 pub use defs::*;
 pub use demo::{HOPPER_BEHAVIOR, HOPPER_NAME};
 pub use gameplay_components::*;
+pub mod object_components;
+pub use object_components::*;
 pub use inventory::*;
 pub(crate) use patch::*;
 
@@ -981,6 +985,7 @@ scatter:
             material: None,
         });
         s.audio.push(SceneAudioEmitter {
+            source: Default::default(),
             tags: Vec::new(),
             id: 500,
             name: "Гудок".into(),
@@ -1509,6 +1514,7 @@ nodes: []
     fn tags_round_trip() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
+            component_metadata: Default::default(),
             gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
@@ -1666,6 +1672,7 @@ nodes:
     fn layer_round_trip_and_patch() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
+            component_metadata: Default::default(),
             gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
@@ -1738,6 +1745,7 @@ nodes:
         let mut scene = scene_with_camera();
         scene.lights.last_mut().unwrap().cast_shadows = false;
         scene.objects.push(SceneObject {
+            component_metadata: Default::default(),
             gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),
@@ -3454,6 +3462,7 @@ nodes:
         let mut scene = SceneData::demo();
         scene.objects = (0..30_000)
             .map(|i| SceneObject {
+                component_metadata: Default::default(),
                 gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),
@@ -4166,6 +4175,7 @@ color_over_lifetime:
         let mut template = crate::scene::content_scene(
             "с частицами".into(),
             vec![crate::scene::SceneObject {
+                component_metadata: Default::default(),
                 gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),
@@ -5079,7 +5089,7 @@ fn gameplay_component_ges_world_prefab_patch_round_trip() {
     let patches = diff_object(&template.objects[0], &scene.objects[0]);
     assert!(patches
         .iter()
-        .any(|(field, _)| field == "gameplay.overrides"));
+        .any(|(field, _)| field == "component/gameplay/Lock"));
     for (prop, value) in patches {
         template.apply_patch(
             &GesPatch::Set {

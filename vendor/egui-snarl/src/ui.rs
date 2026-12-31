@@ -19,6 +19,7 @@ use smallvec::SmallVec;
 use crate::{InPin, InPinId, Node, NodeId, OutPin, OutPinId, Snarl, ui::wire::WireId};
 
 mod background_pattern;
+mod bus;
 mod pin;
 mod scale;
 mod state;
@@ -28,18 +29,29 @@ mod wire;
 use self::{
     pin::AnyPin,
     state::{NewWires, NodeState, SnarlState},
-    wire::{draw_wire, hit_wire, pick_wire_style},
+    wire::{WireSampling, draw_wire, hit_wire, pick_wire_style},
 };
 
 pub use self::{
     background_pattern::{BackgroundPattern, Grid},
+    bus::{BusLink, bus_wire_paths, bus_wire_paths_with_obstacles, wire_arrowhead},
     pin::{AnyPins, PinInfo, PinShape, PinWireInfo, SnarlPin},
     state::{
         RowHeights, get_selected_nodes, set_selected_nodes, stored_node_rows, stored_node_size,
     },
     viewer::SnarlViewer,
-    wire::{WireLayer, WireStyle},
+    wire::{
+        WireLayer, WireStyle, organic_feedback_points, organic_wire_points, routed_wire_points,
+    },
 };
+
+/// The actual wire hit by the most recent draw of this graph in this egui pass.
+/// Query this after showing the widget to share its paint/interaction geometry.
+pub fn hovered_wire(snarl_id: Id, ctx: &egui::Context) -> Option<(OutPinId, InPinId)> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<(u64, OutPinId, InPinId)>(snarl_id.with("ge_hovered_wire")))
+        .and_then(|(stamp, out, input)| (stamp == pass).then_some((out, input)))
+}
 
 /// Controls how header, pins, body and footer are placed in the node.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -429,6 +441,21 @@ pub struct SnarlStyle {
     )]
     pub wire_width: Option<f32>,
 
+    /// Draw arrowheads pointing into each destination, including drag previews.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub wire_arrows: Option<bool>,
+
+    /// True uses the producer's type style; false uses neutral wires. None keeps
+    /// the pre-typed endpoint color mix and nominal width.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub wire_typed: Option<bool>,
+
     /// Size of wire frame which controls curvature of wires.
     #[cfg_attr(feature = "egui-probe", egui_probe(range = 0.0..))]
     #[cfg_attr(
@@ -760,6 +787,8 @@ impl SnarlStyle {
             pin_shape: None,
             pin_placement: None,
             wire_width: None,
+            wire_arrows: None,
+            wire_typed: None,
             wire_frame_size: None,
             downscale_wire_frame: None,
             upscale_wire_frame: None,
@@ -819,6 +848,46 @@ struct PinResponse {
     pos: Pos2,
     wire_color: Color32,
     wire_style: WireStyle,
+    width_scale: f32,
+}
+
+struct WirePalette {
+    typed: Option<bool>,
+    nominal: f32,
+    neutral: Color32,
+}
+impl WirePalette {
+    fn stroke(&self, producer: &PinResponse, sink: Option<&PinResponse>) -> Stroke {
+        match self.typed {
+            Some(true) => {
+                let scale = if producer.width_scale.is_finite() {
+                    producer.width_scale.clamp(0.25, 4.0)
+                } else {
+                    1.0
+                };
+                Stroke::new(self.nominal * scale, producer.wire_color)
+            }
+            Some(false) => Stroke::new(self.nominal, self.neutral),
+            None => Stroke::new(
+                self.nominal,
+                sink.map_or(producer.wire_color, |s| {
+                    mix_colors(producer.wire_color, s.wire_color)
+                }),
+            ),
+        }
+    }
+}
+fn arrow_length(width: f32) -> f32 {
+    (width * 3.5).clamp(5.5, 14.0)
+}
+fn emphasize_wire(s: &mut Shape) {
+    match s {
+        Shape::LineSegment { stroke, .. } => stroke.width *= 1.5,
+        Shape::Path(p) => p.stroke.width *= 1.5,
+        Shape::QuadraticBezier(b) => b.stroke.width *= 1.5,
+        Shape::CubicBezier(b) => b.stroke.width *= 1.5,
+        _ => {}
+    }
 }
 
 /// Widget to display [`Snarl`] graph in [`Ui`].
@@ -1057,7 +1126,6 @@ where
 
     let wire_frame_size = style.get_wire_frame_size(ui.style());
     let wire_width = style.get_wire_width(ui.style());
-    let wire_threshold = style.get_wire_smoothness();
 
     let wire_shape_idx = match style.get_wire_layer() {
         WireLayer::BehindNodes => Some(ui.painter().add(Shape::Noop)),
@@ -1116,83 +1184,175 @@ where
         }
     }
 
-    let mut hovered_wire = None;
-    let mut hovered_wire_disconnect = false;
+    let wire_sampling = WireSampling {
+        layout_fingerprint: Some(wire::obstacle_fingerprint(&wire_obstacles)),
+        tolerance: style.get_wire_smoothness(),
+        obstacle_margin: wire_width.max(1.0) * 0.5 + 2.0,
+    };
     let mut wire_shapes = Vec::new();
-
-    // Draw and interact with wires
+    let mut ordinary_hit = None;
+    let mut buses = Vec::new();
+    let mut nearest = bus::Nearest::new();
+    let pointer =
+        latest_pos.filter(|_| !snarl_state.has_new_wires() && snarl_resp.contains_pointer());
+    let arrows = style.wire_arrows.unwrap_or(false);
+    let palette = WirePalette {
+        typed: style.wire_typed,
+        nominal: wire_width,
+        neutral: ui.visuals().widgets.noninteractive.fg_stroke.color,
+    };
     for wire in snarl.wires.iter() {
-        let Some(from_r) = output_info.get(&wire.out_pin) else {
+        let (Some(from), Some(to)) = (output_info.get(&wire.out_pin), input_info.get(&wire.in_pin))
+        else {
             continue;
         };
-        let Some(to_r) = input_info.get(&wire.in_pin) else {
-            continue;
+        let shape = pick_wire_style(from.wire_style, to.wire_style);
+        let stroke = palette.stroke(from, Some(to));
+        let clearance = stroke.width.max(1.0) * 0.5 + 2.0;
+        let sampling = WireSampling {
+            obstacle_margin: clearance,
+            ..wire_sampling
         };
-
-        if !snarl_state.has_new_wires() && snarl_resp.contains_pointer() && hovered_wire.is_none() {
-            // Try to find hovered wire
-            // If not dragging new wire
-            // And not hovering over item above.
-
-            if let Some(latest_pos) = latest_pos {
-                let wire_hit = hit_wire(
-                    ui.ctx(),
-                    WireId::Connected {
-                        snarl_id,
-                        out_pin: wire.out_pin,
-                        in_pin: wire.in_pin,
-                    },
-                    wire_frame_size,
-                    style.get_upscale_wire_frame(),
-                    style.get_downscale_wire_frame(),
-                    from_r.pos,
-                    to_r.pos,
-                    latest_pos,
-                    wire_width.max(2.0),
-                    pick_wire_style(from_r.wire_style, to_r.wire_style),
-                    &wire_obstacles,
-                    [wire.out_pin.node, wire.in_pin.node],
-                );
-
-                if wire_hit {
-                    hovered_wire = Some(wire);
-
-                    let wire_r =
-                        ui.interact(snarl_resp.rect, ui.make_persistent_id(wire), Sense::click());
-
-                    //Remove hovered wire by second click
-                    hovered_wire_disconnect |= wire_r.clicked_by(PointerButton::Secondary);
-                }
-            }
+        if let WireStyle::Bus { corner_radius } = shape {
+            // Group in graph space; scrolling never changes channel membership.
+            buses.push((
+                wire,
+                BusLink {
+                    source: Id::new(wire.out_pin).value(),
+                    from: from.pos,
+                    to: to.pos,
+                },
+                stroke,
+                corner_radius,
+            ));
+            continue;
         }
-
-        let color = mix_colors(from_r.wire_color, to_r.wire_color);
-
-        let mut draw_width = wire_width;
-        if hovered_wire == Some(wire) {
-            draw_width *= 1.5;
-        }
-
+        let id = WireId::Connected {
+            snarl_id,
+            out_pin: wire.out_pin,
+            in_pin: wire.in_pin,
+        };
+        let skip = [wire.out_pin.node, wire.in_pin.node];
+        let first = wire_shapes.len();
         draw_wire(
             &ui,
-            WireId::Connected {
-                snarl_id,
-                out_pin: wire.out_pin,
-                in_pin: wire.in_pin,
-            },
+            id,
             &mut wire_shapes,
             wire_frame_size,
             style.get_upscale_wire_frame(),
             style.get_downscale_wire_frame(),
-            from_r.pos,
-            to_r.pos,
-            Stroke::new(draw_width, color),
-            wire_threshold,
-            pick_wire_style(from_r.wire_style, to_r.wire_style),
+            from.pos,
+            to.pos,
+            stroke,
+            sampling,
+            shape,
             &wire_obstacles,
-            [wire.out_pin.node, wire.in_pin.node],
+            skip,
         );
+        let arrow = arrows
+            .then(|| bus::painted_arrow(&wire_shapes[first..], arrow_length(stroke.width)))
+            .flatten();
+        if let Some(tri) = arrow {
+            wire_shapes.push(Shape::line(tri.to_vec(), stroke));
+        }
+        if ordinary_hit.is_none()
+            && let Some(p) = pointer
+        {
+            let threshold = stroke.width.max(2.0);
+            let arrow_hit = arrow.is_some_and(|a| bus::path_distance(&a, p) <= threshold);
+            if arrow_hit
+                || hit_wire(
+                    ui.ctx(),
+                    id,
+                    wire_frame_size,
+                    style.get_upscale_wire_frame(),
+                    style.get_downscale_wire_frame(),
+                    from.pos,
+                    to.pos,
+                    p,
+                    threshold,
+                    sampling,
+                    shape,
+                    &wire_obstacles,
+                    skip,
+                )
+            {
+                ordinary_hit = Some((wire, first..wire_shapes.len()));
+            }
+        }
     }
+
+    // Only the bus batch is sorted/cached; legacy modes do not allocate batch geometry.
+    let mut bus_hover_path = None;
+    if !buses.is_empty() {
+        buses.sort_unstable_by_key(|(w, _, _, _)| (w.out_pin, w.in_pin));
+        let links: Vec<_> = buses.iter().map(|(_, l, _, _)| *l).collect();
+        let obstacles: Vec<_> = wire_obstacles.iter().map(|(_, r)| *r).collect();
+        let radius = buses.iter().map(|(_, _, _, r)| *r).fold(0.0, f32::max);
+        let clearance = buses
+            .iter()
+            .map(|(_, _, s, _)| s.width.max(1.0) * 0.5 + 2.0)
+            .fold(0.0, f32::max);
+        let paths = ui.ctx().data_mut(|d| {
+            d.get_temp_mut_or_default::<bus::BusCache>(snarl_id.with("bus-routes"))
+                .routes(&links, &obstacles, [wire_frame_size, radius, clearance])
+        });
+        let mut ink = bus::BusInk::default();
+        for (i, ((_, link, stroke, _), p)) in buses.iter().zip(paths.iter()).enumerate() {
+            if p.len() < 2
+                || !ui.is_rect_visible(Rect::from_points(p).expand(arrow_length(stroke.width)))
+            {
+                continue;
+            }
+            let arrow = arrows
+                .then(|| wire_arrowhead(p, arrow_length(stroke.width)))
+                .flatten();
+            if let Some(pos) = pointer {
+                let mut d = bus::path_distance(p, pos);
+                if let Some(a) = arrow {
+                    d = d.min(bus::path_distance(&a, pos));
+                }
+                nearest.consider(d, stroke.width.max(2.0), i);
+            }
+            ink.paint(&mut wire_shapes, link.source, p, *stroke);
+            if let Some(a) = arrow {
+                wire_shapes.push(Shape::line(a.to_vec(), *stroke));
+            }
+        }
+        if let Some(i) = nearest.unique() {
+            let (w, _, mut stroke, _) = buses[i];
+            stroke.width *= 1.5;
+            let p = &paths[i];
+            wire_shapes.push(Shape::line(p.clone(), stroke));
+            if arrows && let Some(a) = wire_arrowhead(p, arrow_length(stroke.width / 1.5)) {
+                wire_shapes.push(Shape::line(a.to_vec(), stroke));
+            }
+            bus_hover_path = Some(w);
+        }
+    }
+    let mut hovered_wire = bus_hover_path;
+    if !nearest.has_hit()
+        && let Some((w, span)) = ordinary_hit
+    {
+        for s in &mut wire_shapes[span] {
+            emphasize_wire(s);
+        }
+        hovered_wire = Some(w);
+    }
+    let hovered_wire_disconnect = hovered_wire.is_some_and(|wire| {
+        ui.interact(snarl_resp.rect, ui.make_persistent_id(wire), Sense::click())
+            .clicked_by(PointerButton::Secondary)
+    });
+
+    let pass = ui.ctx().cumulative_pass_nr();
+    let hover_id = snarl_id.with("ge_hovered_wire");
+    ui.ctx().data_mut(|d| {
+        if let Some(wire) = hovered_wire {
+            d.insert_temp(hover_id, (pass, wire.out_pin, wire.in_pin));
+        } else {
+            d.remove::<(u64, OutPinId, InPinId)>(hover_id);
+        }
+    });
 
     // Remove hovered wire by second click
     if hovered_wire_disconnect && let Some(wire) = hovered_wire {
@@ -1250,9 +1410,7 @@ where
     // GE: Unity/Unreal — обычный клик по пустому холсту снимает выделение
     // (было только Cmd+клик). Клик по ноде/пину/проводу сюда не доходит —
     // выше по слою их фрейм; рамка выделения — это драг, не clicked().
-    if !modifiers.shift && !modifiers.command
-        && snarl_resp.clicked_by(PointerButton::Primary)
-    {
+    if !modifiers.shift && !modifiers.command && snarl_resp.clicked_by(PointerButton::Primary) {
         snarl_state.deselect_all_nodes();
     }
 
@@ -1358,6 +1516,15 @@ where
                 let from_pos = wire_end_pos;
                 let to_r = &input_info[&in_pin];
 
+                let first = wire_shapes.len();
+                let stroke = palette.stroke(to_r, None);
+                let advanced =
+                    matches!(to_r.wire_style, WireStyle::Organic | WireStyle::Bus { .. });
+                let owner = in_pin.node;
+                let other = wire_obstacles
+                    .iter()
+                    .find(|(_, r)| r.contains(wire_end_pos))
+                    .map_or(NodeId(usize::MAX), |(id, _)| *id);
                 draw_wire(
                     &ui,
                     WireId::NewInput { snarl_id, in_pin },
@@ -1367,12 +1534,18 @@ where
                     style.get_downscale_wire_frame(),
                     from_pos,
                     to_r.pos,
-                    Stroke::new(wire_width, to_r.wire_color),
-                    wire_threshold,
+                    stroke,
+                    wire_sampling,
                     to_r.wire_style,
-                    &[],
-                    [NodeId(usize::MAX); 2],
+                    if advanced { &wire_obstacles } else { &[] },
+                    [owner, other],
                 );
+                if arrows
+                    && let Some(a) =
+                        bus::painted_arrow(&wire_shapes[first..], arrow_length(stroke.width))
+                {
+                    wire_shapes.push(Shape::line(a.to_vec(), stroke));
+                }
             }
         }
         Some(NewWires::Out(out_pins)) => {
@@ -1380,6 +1553,17 @@ where
                 let from_r = &output_info[&out_pin];
                 let to_pos = wire_end_pos;
 
+                let first = wire_shapes.len();
+                let stroke = palette.stroke(from_r, None);
+                let advanced = matches!(
+                    from_r.wire_style,
+                    WireStyle::Organic | WireStyle::Bus { .. }
+                );
+                let owner = out_pin.node;
+                let other = wire_obstacles
+                    .iter()
+                    .find(|(_, r)| r.contains(wire_end_pos))
+                    .map_or(NodeId(usize::MAX), |(id, _)| *id);
                 draw_wire(
                     &ui,
                     WireId::NewOutput { snarl_id, out_pin },
@@ -1389,12 +1573,18 @@ where
                     style.get_downscale_wire_frame(),
                     from_r.pos,
                     to_pos,
-                    Stroke::new(wire_width, from_r.wire_color),
-                    wire_threshold,
+                    stroke,
+                    wire_sampling,
                     from_r.wire_style,
-                    &[],
-                    [NodeId(usize::MAX); 2],
+                    if advanced { &wire_obstacles } else { &[] },
+                    [owner, other],
                 );
+                if arrows
+                    && let Some(a) =
+                        bus::painted_arrow(&wire_shapes[first..], arrow_length(stroke.width))
+                {
+                    wire_shapes.push(Shape::line(a.to_vec(), stroke));
+                }
             }
         }
     }
@@ -1575,6 +1765,7 @@ where
                     pos: r.rect.center(),
                     wire_color: wire_info.color,
                     wire_style: wire_info.style,
+                    width_scale: wire_info.width_scale,
                 },
             );
 
@@ -1735,6 +1926,7 @@ where
                     pos: r.rect.center(),
                     wire_color: wire_info.color,
                     wire_style: wire_info.style,
+                    width_scale: wire_info.width_scale,
                 },
             );
 
@@ -1916,8 +2108,7 @@ where
             // Драг, начатый с уже выделенной ноды, выделение НЕ схлопывает:
             // иначе групповой перенос (все выделенные едут вместе — см.
             // применение node_moved ниже) невозможен, как в Unity.
-            if r.clicked_by(PointerButton::Primary)
-                || !snarl_state.selected_nodes().contains(&node)
+            if r.clicked_by(PointerButton::Primary) || !snarl_state.selected_nodes().contains(&node)
             {
                 snarl_state.select_one_node(true, node);
             }

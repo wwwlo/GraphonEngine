@@ -149,7 +149,7 @@ fn recreate(world: &mut World, index: usize, state: &SuspendedPhysics) -> Result
     params.friction = Some(state.friction);
     params.restitution = Some(state.restitution);
     o.physics = Some(params);
-    let success = World::add_play_object_body(&world.meshes, phys, o)
+    let success = World::add_play_object_body(&world.meshes, phys, o, None)
         && phys.set_body_mass(o.id, state.mass)
         && phys.set_mass_distribution(
             o.id,

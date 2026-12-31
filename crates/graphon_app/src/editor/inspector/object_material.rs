@@ -1018,11 +1018,11 @@ pub(crate) fn material_section(
                     }
                     ui.horizontal(|ui| {
                         ui.label("Звуковая поверхность");
-                        if surface_catalog_names_ui(
+                        if crate::editor::project_window::surface_profile_picker(
                             ui,
                             egui::Id::new(("mat_sound_surface", si)),
                             &mut working.surface,
-                            catalog.iter().map(|surface| surface.name.as_str()),
+                            catalog,
                             120.0,
                         ) {
                             asset_dirty = true;
@@ -1932,123 +1932,98 @@ fn sg_params_asset_rows_ui(
 
 /// Визуальный скрипт (23b) и поведения (этап 23) в одной секции:
 /// статус/снятие/открытие графа + список поведений с добавлением/удалением.
-pub(crate) fn script_behaviors_section(
+pub(super) fn graph_component_fields(
     ui: &mut egui::Ui,
-    world: &mut World,
+    world: &World,
     session: &mut EditorSession,
     idx: usize,
+    uid: u64,
     edits: &mut ObjectInspectorDraft,
 ) {
-    let section_top = ui.cursor().min;
-    ui.horizontal(|ui| {
-        ui.label("Скрипт:");
-        let uids: Vec<u64> = world
-            .instances
-            .get(idx)
-            .map(|o| o.behavior_graph.clone())
-            .unwrap_or_default();
-        if let Some(super::script_section::BehaviorRowAction::Remove(uid)) =
-            super::script_section::behavior_rows_ui(ui, world, session, &uids)
-        {
-            session.remove_behavior(world, idx, uid);
+    let object = &world.instances[idx];
+    let path = world
+        .behavior_graph_paths
+        .get(&uid)
+        .map(String::as_str)
+        .or_else(|| world.assets.path_of(uid))
+        .unwrap_or("");
+    ui.horizontal_wrapped(|ui| {
+        ui.label(crate::sg_blackboard::clip_middle(
+            if path.is_empty() {
+                "<не в реестре>"
+            } else {
+                path
+            },
+            22,
+        ))
+        .on_hover_text(path);
+        if !path.is_empty() {
+            crate::content_browser::reveal_button(ui, path);
+            if ui.small_button("Граф…").clicked() {
+                session.behavior_editing = Some(path.to_owned());
+                session.behavior_editor_open = true;
+            }
         }
     });
-    // Параметры скриптов (34d): переменные всех назначенных графов (имя
-    // переменной уникально — первый встреченный граф побеждает);
-    // оверрайд — только отличия от стартовых значений .geb.
-    {
-        let uids: Vec<u64> = world
-            .instances
-            .get(idx)
-            .map(|o| o.behavior_graph.clone())
-            .unwrap_or_default();
-        let mut seen: std::collections::BTreeSet<String> = Default::default();
-        let mut any_vars = false;
-        for uid in &uids {
-            let Some(g) = world.behavior_graphs.get(uid) else {
-                continue;
-            };
-            if !g.vars.is_empty() && !any_vars {
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("Параметры скрипта").weak());
-                any_vars = true;
-            }
-            let mut dirty = false;
-            for v in &g.vars {
-                if !seen.insert(v.name.clone()) {
-                    continue;
+    let Some(graph) = world.behavior_graphs.get(&uid) else {
+        ui.colored_label(egui::Color32::YELLOW, "Граф недоступен; ссылка сохранена");
+        return;
+    };
+    edits.sync_script(object);
+    let mut dirty = false;
+    for v in &graph.vars {
+        // Preserve the recorded legacy priority: first graph declaring the variable owns the override.
+        if object
+            .behavior_graph
+            .iter()
+            .take_while(|id| **id != uid)
+            .any(|id| {
+                world
+                    .behavior_graphs
+                    .get(id)
+                    .is_some_and(|g| g.vars.iter().any(|other| other.name == v.name))
+            })
+        {
+            continue;
+        }
+        let current = edits
+            .script_params
+            .get(&v.name)
+            .cloned()
+            .unwrap_or(v.value.clone());
+        let mut value = current.clone();
+        ui.horizontal(|ui| {
+            ui.label(&v.name);
+            match &mut value {
+                crate::behavior_graph::BgValue::F32(x) => {
+                    ui.add(egui::DragValue::new(x).speed(0.05));
                 }
-                let current = edits
-                    .script_params
-                    .get(&v.name)
-                    .cloned()
-                    .unwrap_or(v.value.clone());
-                let mut value = current.clone();
-                ui.horizontal(|ui| {
-                    ui.label(&v.name);
-                    match &mut value {
-                        crate::behavior_graph::BgValue::F32(x) => {
-                            ui.add(egui::DragValue::new(x).speed(0.05));
-                        }
-                        crate::behavior_graph::BgValue::Vec3(arr) => {
-                            for c in arr {
-                                ui.add_sized([64.0, 18.0], egui::DragValue::new(c).speed(0.05));
-                            }
-                        }
-                        crate::behavior_graph::BgValue::Bool(b) => {
-                            ui.checkbox(b, "");
-                        }
-                        crate::behavior_graph::BgValue::Entity(_) => {
-                            ui.label("(сущность)");
-                        }
-                        crate::behavior_graph::BgValue::Str(s) => {
-                            ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(s));
-                        }
+                crate::behavior_graph::BgValue::Vec3(arr) => {
+                    for c in arr {
+                        ui.add_sized([64.0, 18.0], egui::DragValue::new(c).speed(0.05));
                     }
-                });
-                if value != current {
-                    if value == v.value {
-                        edits.script_params.remove(&v.name);
-                    } else {
-                        edits.script_params.insert(v.name.clone(), value);
-                    }
-                    dirty = true;
+                }
+                crate::behavior_graph::BgValue::Bool(b) => {
+                    ui.checkbox(b, "");
+                }
+                crate::behavior_graph::BgValue::Entity(_) => {
+                    ui.label("(сущность)");
+                }
+                crate::behavior_graph::BgValue::Str(s) => {
+                    ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(s));
                 }
             }
-            if dirty {
-                edits.dirty_script_params = true;
+        });
+        if value != current {
+            if value == v.value {
+                edits.script_params.remove(&v.name);
+            } else {
+                edits.script_params.insert(v.name.clone(), value);
             }
+            dirty = true;
         }
     }
-    // DnD .geb из браузера на секцию «Скрипт и поведения»: назначение
-    // ассета объекту тем же путём, что дроп на выделенную сущность
-    // (session.assign_behavior — существующая мутация и undo).
-    let section_rect = egui::Rect::from_min_max(section_top, ui.min_rect().max);
-    if let Some(drag) = asset_drop_target(
-        ui,
-        section_rect,
-        &[crate::content_browser::AssetKind::BehaviorGraph],
-        |rel| !rel.is_empty(),
-        "Назначить скрипт",
-    ) {
-        match world.load_behavior_graph(&drag.key) {
-            Ok(uid) => {
-                session.assign_behavior(world, idx, Some(uid));
-                session.add_toast(
-                    crate::toast::Kind::Success,
-                    format!("Скрипт «{}» назначен объекту", drag.label),
-                );
-            }
-            Err(e) => {
-                log::warn!("визуальный скрипт «{}»: {e}", drag.label);
-                session.add_toast(
-                    crate::toast::Kind::Error,
-                    format!("Скрипт «{}» не назначен: {e}", drag.label),
-                );
-            }
-        }
-    }
-    ui.add_space(4.0);
+    edits.dirty_script_params |= dirty;
 }
 
 /// Строки физики (общие для вкладки «Физика» и мультиселекта PM5):

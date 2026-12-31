@@ -120,6 +120,7 @@ impl World {
     /// отсутствует, уже известные буферы повторно не декодируются.
     pub fn reload_surface_audio(&mut self) {
         self.footsteps.reset_sound_bags();
+        self.footsteps.has_impact_profiles = self.project.surfaces.iter().any(|s| !s.profile.impact.clips.is_empty());
         for reference in self.project.surface_audio_refs() {
             if reference.path.starts_with("procedural:") {
                 continue;
@@ -333,20 +334,23 @@ impl World {
         // Визуальные скрипты (23b): прогрузка до построения мира — uid
         // и граф едут в инстансы и в реестры вместе. Скрипты камер —
         // в том же списке (35b): резолв по id камеры ниже.
-        let mut bg_loaded: Vec<(u64, u64, String, crate::behavior_graph::BehaviorGraph)> =
+        let mut bg_loaded: Vec<(u64, u64, String, Option<crate::behavior_graph::BehaviorGraph>)> =
             Vec::new();
         // Несколько скриптов на сущность: обходим списки в порядке .ges.
         let mut push_loaded =
-            |bg: &mut Vec<(u64, u64, String, crate::behavior_graph::BehaviorGraph)>,
+            |bg: &mut Vec<(u64, u64, String, Option<crate::behavior_graph::BehaviorGraph>)>,
              owner: u64,
              paths: &[String],
              what: &str| {
                 for path in paths {
-                    match crate::behavior_graph::load_asset(path) {
+                    match load_component_graph_asset(path) {
                         Ok((uid, g)) => {
-                            bg.push((owner, uid, graph_rel_key(path), g));
+                            bg.push((owner, uid, graph_rel_key(path), Some(g)));
                         }
-                        Err(e) => log::warn!("скрипт {what} «{path}»: {e}"),
+                        Err(e) => {
+                            log::warn!("скрипт {what} «{path}»: {e}");
+                            bg.push((owner, missing_component_graph_uid(path), graph_rel_key(path), None));
+                        }
                     }
                 }
             };
@@ -381,6 +385,9 @@ impl World {
         }
         // Index only authored gameplay data once. A linear search for each
         // spawned mesh would turn large grass/instance scenes into O(n²).
+        let metadata_by_id: HashMap<_,_> = scene.objects.iter()
+            .filter(|o| !o.component_metadata.is_empty())
+            .map(|o| (o.id,o.component_metadata.clone())).collect();
         let gameplay_by_id: std::collections::HashMap<u64, crate::scene::GameplayComponents> =
             scene
                 .objects
@@ -393,6 +400,7 @@ impl World {
             .map(
                 |(id, name, parent, instance, physics, enabled, tags, layer, grass, scatter)| {
                     WorldObject {
+                        component_metadata: metadata_by_id.get(&id).cloned().unwrap_or_default(),
                         gameplay: gameplay_by_id.get(&id).cloned().unwrap_or_default(),
                         id,
                         name,
@@ -538,6 +546,7 @@ impl World {
                 crate::background::default_behavior_worker_count(),
             ),
             behavior_snapshot_cache: Default::default(),
+            behavior_owner_slots: Default::default(),
             behavior_meta_cache: Default::default(),
             behavior_batch_cache: Default::default(),
             behavior_results_cache: Default::default(),
@@ -565,7 +574,7 @@ impl World {
             alife_authoring: scene.alife_authoring.clone(),
             behavior_graphs: bg_loaded
                 .iter()
-                .map(|(_, uid, _, g)| (*uid, g.clone()))
+                .filter_map(|(_, uid, _, g)| g.as_ref().map(|g|(*uid,g.clone())))
                 .collect(),
             // Планы компилируются лениво (bg_plan) — кеш стартует пустым.
             bg_plans: std::collections::HashMap::new(),
@@ -657,6 +666,7 @@ impl World {
             player_control_enabled: true,
             player_control_epoch: 0,
             camera_control_enabled: true,
+            component_ranges: Default::default(),
             interaction_focus: None,
             inspect_session: None,
             play_fixed_input_state: crate::input::InputState::default(),
@@ -703,6 +713,8 @@ impl World {
             play_cam_manual: false,
             emitters: scene.to_audio_emitters(),
             bg_sounds: Vec::new(),
+            hierarchy_ordinals: Default::default(),
+            audio_source_transport: Default::default(),
             play_sound_requests: Vec::new(),
             pad_rumble_requests: Vec::new(),
             save_requests: Vec::new(),

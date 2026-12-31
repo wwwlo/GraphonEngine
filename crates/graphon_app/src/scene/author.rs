@@ -551,6 +551,7 @@ impl SceneData {
             .map(|e| {
                 let local = Mat4::from_translation(vec3(e.pos[0], e.pos[1], e.pos[2]));
                 AudioEmitter {
+                    source: e.source,
                     id: e.id,
                     name: e.name.clone(),
                     tags: e.tags.clone(),
@@ -1637,6 +1638,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         })
         .collect();
     Some(SceneObject {
+        component_metadata: o.component_metadata.clone(),
         gameplay: o.gameplay.clone(),
         id: o.id,
         name: o.name.clone(),
@@ -1926,6 +1928,7 @@ pub(crate) fn author_decal(world: &World, i: usize) -> Option<SceneDecal> {
 pub(crate) fn author_emitter(e: &AudioEmitter) -> SceneAudioEmitter {
     let p = e.local.w_axis.truncate();
     SceneAudioEmitter {
+        source: e.source,
         id: e.id,
         name: e.name.clone(),
         tags: e.tags.clone(),

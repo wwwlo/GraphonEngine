@@ -85,6 +85,7 @@ impl World {
             sound_surfaces: Default::default(),
             footsteps: None,
             interactable: None,
+            component_metadata: Default::default(),
             gameplay: Default::default(),
         };
         let idx = self.scene_scatter.len();

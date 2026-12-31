@@ -210,6 +210,24 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                  аварийный откат при проблемах с рамлесс-окном",
                 );
             ui.small("рамка применится после перезапуска редактора");
+            ui.horizontal_wrapped(|ui| {
+                use crate::editor_settings::WireRoutingStyle;
+                ui.label("Связи графов:");
+                for style in WireRoutingStyle::ALL {
+                    ui.selectable_value(&mut session.wire_routing, style, style.label())
+                        .on_hover_text(match style {
+                            WireRoutingStyle::Spline => "Плавная кривая между портами",
+                            WireRoutingStyle::Manhattan => "Горизонтальные и вертикальные участки",
+                            WireRoutingStyle::Subway => "Повороты под 45°",
+                            WireRoutingStyle::Organic => "Плавно огибать другие ноды",
+                            WireRoutingStyle::Bus => "Группировать провода в общие каналы",
+                        });
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut session.wire_typed, "Цвет и толщина по типу");
+                ui.checkbox(&mut session.wire_arrows, "Стрелки направления");
+            });
         });
     egui::CollapsingHeader::new("Blender 3D")
         .id_salt("settings_blender_section")
@@ -597,6 +615,47 @@ mod tests {
     }
 
     #[test]
+    fn wire_routing_selector_changes_only_editor_preferences() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        session.settings_open = true;
+        let mut world = World::new();
+        let graph_before = session.shader_panel.model().to_gsg_string().unwrap();
+        let settings_before = session.ui_snapshot();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let mut frame = run(&ctx, &mut world, &mut session, vec![]);
+        for (label, key) in [
+            ("Manhattan 90°", "manhattan"),
+            ("Subway 45°", "subway"),
+            ("Organic", "organic"),
+            ("Bus", "bus"),
+            ("Spline", "spline"),
+        ] {
+            let click = click_at(&frame.places, label);
+            frame = run(&ctx, &mut world, &mut session, click);
+            let saved = serde_yaml_ng::to_value(session.ui_snapshot()).unwrap();
+            assert_eq!(saved["wire_routing"].as_str(), Some(key));
+            assert_eq!(session.shader_panel.model().to_gsg_string().unwrap(), graph_before);
+            assert!(!session.shader_panel.dirty);
+        }
+        for (label, key, other_key) in [
+            ("Цвет и толщина по типу", "wire_typed", "wire_arrows"),
+            ("Стрелки направления", "wire_arrows", "wire_typed"),
+        ] {
+            for enabled in [false, true] {
+                let click = click_at(&frame.places, label);
+                frame = run(&ctx, &mut world, &mut session, click);
+                let saved = serde_yaml_ng::to_value(session.ui_snapshot()).unwrap();
+                assert_eq!(saved[key].as_bool(), Some(enabled));
+                assert_eq!(saved[other_key].as_bool(), Some(true));
+                assert_eq!(session.shader_panel.model().to_gsg_string().unwrap(), graph_before);
+                assert!(!session.shader_panel.dirty);
+            }
+        }
+        assert_eq!(session.ui_snapshot(), settings_before);
+    }
+
+    #[test]
     fn blender_path_edit_and_browse_request() {
         let ctx = egui::Context::default();
         let mut session = crate::editor::test_session();
@@ -661,6 +720,14 @@ mod tests {
                     }
                 }
                 for label in [
+                    "Связи графов:",
+                    "Spline",
+                    "Manhattan 90°",
+                    "Subway 45°",
+                    "Organic",
+                    "Bus",
+                    "Цвет и толщина по типу",
+                    "Стрелки направления",
                     "Исполняемый файл (blender.exe)",
                     "Обзор…",
                     "Цвет навмеша",

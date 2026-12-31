@@ -350,6 +350,7 @@ mod tests {
         path.tries = 1;
         rt.local.insert(9, Box::new(path));
         world.play_bg.push_back(crate::world::PlayBg {
+            component_id: 0,
             entity,
             graph_uid: 0,
             plan,

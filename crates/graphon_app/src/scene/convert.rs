@@ -100,6 +100,26 @@ pub(crate) fn asset_key_into(
     }
 }
 
+/// Keep the originally authored UID *and* fallback path if the asset is missing
+/// or a different graph occupies that path. Never execute an unrelated .geb.
+pub(crate) fn missing_behavior_ref(key: &str) -> Option<GesRef> {
+    let (uid,path) = key.strip_prefix("@missing-geb:")?.split_once(':')?;
+    Some(GesRef {uid:u64::from_str_radix(uid,16).ok()?,path:path.to_owned()})
+}
+fn behavior_asset_key_into(reg: &AssetRegistry, r: &GesRef, warnings:&mut Vec<String>)->String {
+    if r.uid != 0 && reg.path_of(r.uid).is_none() {
+        let disk=crate::gltf::resolve_asset_path(&r.path);
+        if r.path.is_empty() || crate::asset_ids::read_meta(&disk).is_none_or(|m| m.uid!=r.uid) {
+            warnings.push(format!("Behavior Graph uid {} недоступен: {}",r.uid,r.path));
+            return format!("@missing-geb:{:016x}:{}",r.uid,r.path)
+        }
+    }
+    asset_key_into(reg,r,warnings)
+}
+fn behavior_asset_ref(key:&str, reg:Option<&AssetRegistry>)->GesRef {
+    missing_behavior_ref(key).unwrap_or_else(||asset_ref(key,reg))
+}
+
 /// GesRef из ключа текстуры/звука: путь в файле — относительно assets/.
 pub(crate) fn asset_ref(key: &str, reg: Option<&AssetRegistry>) -> GesRef {
     let rel = key.strip_prefix("assets/").unwrap_or(key);
@@ -993,6 +1013,7 @@ impl SceneData {
             );
             node.tags = e.tags.clone();
             node.audio = Some(GesAudio {
+                source: e.source,
                 buffer: asset_ref(&e.buffer, assets),
                 bus: e.bus.clone(),
                 gain: e.gain,
@@ -1471,6 +1492,9 @@ impl SceneData {
             // Data-level ссылки не проходят через walk_nodes — чиним их
             // по карте перегенераций (parent/attach идут по дереву и уже
             // согласованы; сирот без записи в карте не трогаем).
+            for object in &mut out.objects {
+                object.gameplay = remap_gameplay_entities(&object.gameplay, &remap);
+            }
             for components in out.deformables.values_mut() {
                 for attachment in &mut components.attachments {
                     if let Some(&reassigned) = remap.get(&attachment.target_entity) {
@@ -1655,7 +1679,7 @@ pub(super) fn scatter_owner_node(
         behavior_graph: o
             .behavior_graph
             .iter()
-            .map(|t| asset_ref(t, assets))
+            .map(|t| behavior_asset_ref(t, assets))
             .collect(),
         canvas: o.canvas.as_ref().map(|c| crate::scene::GesCanvas {
             doc: asset_ref(&c.doc, assets),
@@ -1672,6 +1696,7 @@ pub(super) fn scatter_owner_node(
         animation_machine: o.animation_machine.clone(),
         skeleton: o.skeleton.clone(),
         mesh: Some(GesMesh {
+            component_metadata: o.component_metadata.clone(),
             gameplay: o.gameplay.clone(),
             source: mesh_ref(&o.mesh, assets),
             transparent: o.transparent,
@@ -2018,6 +2043,7 @@ pub(crate) fn walk_nodes(
                     }
                 };
                 out.objects.push(SceneObject {
+                    component_metadata: mesh.component_metadata.clone(),
                     gameplay: mesh.gameplay.clone(),
                     id,
                     name,
@@ -2058,7 +2084,7 @@ pub(crate) fn walk_nodes(
                     behavior_graph: n
                         .behavior_graph
                         .iter()
-                        .map(|t| asset_key_into(reg, t, &mut out.warnings))
+                        .map(|t| behavior_asset_key_into(reg, t, &mut out.warnings))
                         .collect(),
                     canvas: n.canvas.as_ref().map(|c| crate::scene::SceneCanvas {
                         doc: asset_key_into(reg, &c.doc, &mut out.warnings),
@@ -2169,10 +2195,15 @@ pub(crate) fn walk_nodes(
                     world.w_axis.truncate()
                 };
                 out.audio.push(SceneAudioEmitter {
+                    source: a.source,
                     id,
                     name,
                     tags: n.tags.clone(),
-                    buffer: asset_key_into(reg, &a.buffer, &mut out.warnings),
+                    buffer: if a.buffer.uid == 0 && a.buffer.path.is_empty() {
+                        String::new()
+                    } else {
+                        asset_key_into(reg, &a.buffer, &mut out.warnings)
+                    },
                     bus: a.bus.clone(),
                     // Родитель — только меш/пустышка-предок (39).
                     parent: parent_to,
@@ -2587,6 +2618,7 @@ impl SceneData {
                     let v = value.as_bool()?;
                     o.cast_shadows = v
                 }
+                p if p.starts_with("component/") => { o.set_component_property(p, value)?; }
                 "sound_surfaces" => {
                     match serde_yaml_ng::from_value::<SurfaceBindings>(value.clone()) {
                         Ok(v) => o.sound_surfaces = v,
@@ -2892,8 +2924,16 @@ impl SceneData {
                 }
                 "audio.buffer" => {
                     let s = as_string(value)?;
-                    a.buffer = asset_key(reg, &GesRef { uid: 0, path: s });
+                    a.buffer = if s.is_empty() { String::new() } else {
+                        asset_key(reg, &GesRef { uid: 0, path: s })
+                    };
                 }
+                "audio.bus" => a.bus = as_string(value)?,
+                "audio.source.enabled" => a.source.enabled = value.as_bool()?,
+                "audio.source.play_on_awake" => a.source.play_on_awake = value.as_bool()?,
+                "audio.source.spatial" => a.source.spatial = value.as_bool()?,
+                "audio.source.editor_autoplay" => a.source.editor_autoplay = value.as_bool()?,
+                "audio.source.spatialize_stereo" => a.source.spatialize_stereo = value.as_bool()?,
                 "audio.gain" => {
                     let v = as_f32(value)?;
                     a.gain = v
@@ -3123,6 +3163,11 @@ impl SceneData {
                 self.validate_prefab_add_structure(*node, child)?;
                 self.validate_added_ids(child)?;
                 self.add_validated_child_node(*node, child, reg);
+            } else if let GesPatch::Set { node, prop, value } = patch {
+                if prop.starts_with("component/graph_") {
+                    self.set_entity_value_checked(*node,prop,value,reg)
+                        .ok_or_else(|| format!("Конфликт стабильной привязки графа: узел {node}, {prop}"))?;
+                } else {self.apply_patch(patch, reg);}
             } else {
                 self.apply_patch(patch, reg);
             }

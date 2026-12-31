@@ -68,12 +68,13 @@ pub enum InspectorCategory {
     Geometry,
     Material,
     Animation,
+    Components,
     Behavior,
     Audio,
 }
 
 impl InspectorCategory {
-    const ITEMS: [Self; 7] = [Self::All, Self::General, Self::Geometry, Self::Material, Self::Animation, Self::Behavior, Self::Audio];
+    const ITEMS: [Self; 8] = [Self::All, Self::General, Self::Geometry, Self::Material, Self::Animation, Self::Components, Self::Behavior, Self::Audio];
 
     fn metadata(self) -> (&'static str, &'static str) {
         match self {
@@ -82,13 +83,14 @@ impl InspectorCategory {
             Self::Geometry => ("geometry", "Геометрия"),
             Self::Material => ("material", "Материал"),
             Self::Animation => ("animation", "Анимация"),
+            Self::Components => ("components", "Компоненты"),
             Self::Behavior => ("behavior", "Поведение"),
             Self::Audio => ("audio", "Звук"),
         }
     }
 
     pub(crate) fn groups() -> impl Iterator<Item = Self> {
-        Self::ITEMS.into_iter().filter(|&category| category != Self::All)
+        Self::ITEMS.into_iter().filter(|&category| category != Self::All && category != Self::Components)
     }
 
     pub fn key(self) -> &'static str {

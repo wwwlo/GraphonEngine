@@ -1755,6 +1755,7 @@ mod tests {
         use graphon_render::snapshot::MaterialSnapshot;
         let t = glam::Mat4::IDENTITY;
         crate::world::WorldObject {
+            component_metadata: Default::default(),
             gameplay: Default::default(),
             nav_source: false,
             sound_surfaces: Default::default(),

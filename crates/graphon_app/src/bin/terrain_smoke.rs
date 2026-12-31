@@ -91,6 +91,7 @@ fn main() {
             let tile = build_tile(&grid, &desc).expect("тайл");
             write_tile_gem(&dir.join(format!("{tname}.gem")), &tile).expect("запись .gem");
             scene.objects.push(SceneObject {
+                component_metadata: Default::default(),
                 gameplay: Default::default(),
                 nav_source: false,
                 sound_surfaces: Default::default(),

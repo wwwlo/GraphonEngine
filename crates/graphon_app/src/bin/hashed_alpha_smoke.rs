@@ -592,6 +592,7 @@ fn main() {
     scene.particles.clear();
     scene.instances.clear();
     scene.objects.push(SceneObject {
+        component_metadata: Default::default(),
         gameplay: Default::default(),
         nav_source: false,
         sound_surfaces: Default::default(),

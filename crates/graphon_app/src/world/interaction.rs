@@ -52,13 +52,7 @@ impl World {
     }
 
     fn trace_interaction(&mut self) -> Option<InteractionFocus> {
-        let reach = self
-            .instances
-            .iter()
-            .filter(|object| object.enabled && !object.nav_source)
-            .filter_map(|object| object.interactable.as_ref())
-            .map(crate::scene::Interactable::reach)
-            .fold(0.0f32, f32::max);
+        let reach=self.component_ranges.max();
         if reach <= 0.0 {
             return None;
         }
@@ -106,8 +100,7 @@ impl World {
             .instances
             .iter()
             .find(|object| object.id == target)?
-            .gameplay
-            .get("PuzzleCondition")?;
+            .active_gameplay("PuzzleCondition")?;
         let source = match condition.get("actor") {
             Some(GameplayValue::Entity(0)) | None => target,
             Some(GameplayValue::Entity(id)) if self.entity_exists(*id) => *id,
@@ -259,7 +252,7 @@ impl World {
                     .instances
                     .iter()
                     .find(|object| object.id == focus.target)
-                    .and_then(|object| object.gameplay.get("Lock"))
+                    .and_then(|object| object.active_gameplay("Lock"))
                     .and_then(|fields| fields.get("denied_event"))
                     .and_then(|value| match value {
                         crate::scene::GameplayValue::String(value) => Some(value.clone()),
@@ -283,6 +276,7 @@ impl World {
                 .and_then(|object| object.interactable.as_mut())
             {
                 component.enabled = false;
+                self.component_ranges.update(focus.target,0.);
             }
         }
         // Preserve the original generic event for existing .geb graphs.

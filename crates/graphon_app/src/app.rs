@@ -281,6 +281,7 @@ struct App {
     /// Мир был в Play в прошлом кадре: детектор выхода — вернуть курсор,
     /// взятый автозахватом при входе (Esc/F5/Стоп — любой путь).
     was_playing: bool,
+    audio_preview_scene_serial: u64,
     /// Курсор был захвачен при постановке паузы (F6): снятие вернёт захват.
     /// Графы на паузе не тикают — заявок ui-cursor-captured не прилетит,
     /// флаг не может разъехаться с фактическим grab.
@@ -462,6 +463,7 @@ impl App {
             input: crate::input_map::InputBindings::new(),
             grab: Grab::None,
             was_playing: false,
+            audio_preview_scene_serial: 0,
             pause_grabbed: false,
             mouse_delta: (0.0, 0.0),
             cursor_last: None,
@@ -791,6 +793,7 @@ impl App {
         self.last_frame = now;
         // Play: ввод подаётся ДО update — поведения (FPS-контроллер) и
         // физика тикают этим же кадром.
+        crate::component_cpu::begin(self.editor.as_ref().is_some_and(|e| e.session.profiler_panel.capture));
         let update_start = Instant::now();
         if self.world.playing {
             // Карта ввода: смена назначения в project.gproj (окно «Проект»)
@@ -878,6 +881,10 @@ impl App {
                 Self::release_cursor(&window, self);
             }
             self.pause_grabbed = false;
+        }
+        if self.was_playing != self.world.playing || self.audio_preview_scene_serial != self.world.scene_serial {
+            self.audio.stop_preview();
+            self.audio_preview_scene_serial = self.world.scene_serial;
         }
         self.was_playing = self.world.playing;
         // Пошаговое исполнение на паузе (отладчик графов, F10): шаг идёт
@@ -1187,7 +1194,10 @@ impl App {
         // play_oneshot до update ставит источники в позицию текущего кадра.
         // Громкость × шина микшера (mute/неизвестная — через gain_of).
         self.world.simulation_process_audio(&mut self.audio);
-        let audio_frame = self.world.audio_frame();
+        let audio_frame = {
+            let _scope = crate::component_cpu::scope(crate::component_cpu::Section::Audio);
+            self.world.audio_frame()
+        };
         // Requests may use a sound decoded during this very frame (e.g.
         // Mechanism activation). `play_oneshot_ex` builds its logical voice
         // immediately, before `update`, so bind the new library first.
@@ -1204,6 +1214,13 @@ impl App {
                 .play_oneshot_ex(&req.buffer, req.pos, gain, req.pitch, req.trim, options);
         }
         self.audio.update(&audio_frame);
+        crate::component_cpu::set(crate::component_cpu::Count::Active, self.world.play_bg.len());
+        crate::component_cpu::set(crate::component_cpu::Count::LogicalVoices, self.audio.logical_voice_count());
+        crate::component_cpu::set(crate::component_cpu::Count::PhysicalSources, self.audio.physical_source_count());
+        let component_sample = crate::component_cpu::finish();
+        if let (Some(editor), Some(id)) = (self.editor.as_mut(), ui.as_ref().and_then(|u| u.build_id)) {
+            editor.session.profiler_panel.component_sources.record(id, component_sample);
+        }
         self.world.simulation_capture_loop_clocks(&self.audio);
         self.world.footsteps.stats.active_voices =
             self.audio

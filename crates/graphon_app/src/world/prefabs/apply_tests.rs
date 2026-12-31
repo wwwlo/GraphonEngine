@@ -5,6 +5,9 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
+#[path = "component_tests.rs"]
+mod component_tests;
+
 struct FixtureFile(PathBuf);
 impl FixtureFile {
     fn new() -> Self {

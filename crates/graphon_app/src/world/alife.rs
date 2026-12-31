@@ -466,6 +466,12 @@ pub struct SimulationSession {
     subsystem_frame: u64,
 }
 impl SimulationSession {
+    /// A snapshot can outlive a loaded region. Its source definition must
+    /// remain available and unchanged until the runtime is attached again.
+    pub(super) fn uses_suspended_behavior_asset(&self, uid: u64) -> bool {
+        self.suspended_behavior.values().any(|b| b.graph_uid == uid)
+    }
+
     pub fn gameplay_enabled(&self) -> bool {
         self.living.runtime().config().is_enabled()
     }
@@ -1367,7 +1373,7 @@ impl RegionBackend for WorldRegionBackend<'_> {
                 if o.enabled
                     && !o.nav_source
                     && o.physics.is_some()
-                    && !World::add_play_object_body(&self.world.meshes, physics, o)
+                    && !World::add_play_object_body(&self.world.meshes, physics, o, Some(&self.world.project))
                 {
                     valid = false;
                 }

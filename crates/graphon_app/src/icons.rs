@@ -1619,6 +1619,7 @@ mod tests {
         world.particles.clear();
         let el = Mat4::from_translation(vec3(999.0, 0.0, 0.0));
         world.emitters.push(crate::world::AudioEmitter {
+            source: Default::default(),
             tags: Vec::new(),
             id: 900,
             name: "привязанный".into(),

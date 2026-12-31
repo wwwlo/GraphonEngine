@@ -6,8 +6,10 @@ impl EguiScale for WireStyle {
     #[inline(always)]
     fn scale(&mut self, scale: f32) {
         match self {
-            WireStyle::Line | WireStyle::Bezier3 | WireStyle::Bezier5 => {}
-            WireStyle::AxisAligned { corner_radius } => {
+            WireStyle::Organic | WireStyle::Line | WireStyle::Bezier3 | WireStyle::Bezier5 => {}
+            WireStyle::Bus { corner_radius }
+            | WireStyle::AxisAligned { corner_radius }
+            | WireStyle::Subway { corner_radius } => {
                 corner_radius.scale(scale);
             }
         }

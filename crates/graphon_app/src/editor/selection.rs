@@ -367,6 +367,7 @@ impl EditorSession {
     /// пропускаются — копия инстанса это спавн префаба.
     pub fn copy_selected(&mut self, world: &mut World) {
         let mut buf = Vec::new();
+        let mut audio_ids = std::collections::BTreeSet::new();
         for slot in self.selected_entity_slots(world) {
             match slot {
                 EntitySlot::Object(i) => {
@@ -374,9 +375,11 @@ impl EditorSession {
                         continue;
                     }
                     if let Some(obj) = crate::scene::author_object(world, i) {
+                        audio_ids.extend(world.emitters.iter().filter(|e| e.parent == Some(obj.id)).map(|e|e.id));
                         buf.push(CopiedEntity::Object(obj));
                     }
                 }
+                EntitySlot::Emitter(i) => { if let Some(e)=world.emitters.get(i){ audio_ids.insert(e.id); } }
                 EntitySlot::Group(i) => {
                     if let Some(g) = crate::scene::author_group(world, i) {
                         buf.push(CopiedEntity::Group(g));
@@ -405,6 +408,7 @@ impl EditorSession {
                 _ => {}
             }
         }
+        buf.extend(world.emitters.iter().filter(|e|audio_ids.contains(&e.id)).cloned().map(CopiedEntity::Audio));
         if buf.is_empty() {
             log::info!("копировать нечего — нет выделенных сущностей");
             return;
@@ -424,11 +428,21 @@ impl EditorSession {
         self.gizmo_drag = None;
         let mut cmds = Vec::new();
         let mut last_slot: Option<EntitySlot> = None;
+        // Allocate the complete selection before rewriting references, including forward references.
+        let ids: std::collections::HashMap<u64,u64> = self.copied.iter().map(|src| {
+            let from=match src { CopiedEntity::Object(n)=>n.id, CopiedEntity::Group(n)=>n.id, CopiedEntity::Audio(n)=>n.id,
+                CopiedEntity::Camera(n)=>n.id, CopiedEntity::PostVolume(n)=>n.id, CopiedEntity::FogVolume(n)=>n.id,
+                CopiedEntity::ReflectionProbe(n)=>n.id };
+            (from,crate::scene::new_scene_id())
+        }).collect();
         for src in &self.copied {
             match src {
                 CopiedEntity::Object(obj) => {
                     let mut obj = obj.clone();
-                    obj.id = crate::scene::new_scene_id();
+                    obj.id = ids[&obj.id];
+                    crate::scene::remap_script_params(&mut obj.script_params,&ids);
+                    obj.gameplay=crate::scene::remap_gameplay_entities(&obj.gameplay,&ids);
+                    let graphs = obj.behavior_graph.iter().map(|path|world.resolve_component_graph(path)).collect();
                     obj.name = format!("{} (копия)", obj.name);
                     obj.parent = None;
                     let transform = trs(
@@ -438,10 +452,11 @@ impl EditorSession {
                     );
                     let idx = world.instances.len();
                     world.instances.push(WorldObject {
-                        gameplay: Default::default(),
+                        component_metadata: obj.component_metadata.clone(),
+                        gameplay: obj.gameplay.clone(),
                         nav_source: obj.nav_source,
-                        sound_surfaces: Default::default(),
-                        footsteps: None,
+                        sound_surfaces: obj.sound_surfaces.clone(),
+                        footsteps: obj.footsteps.clone(),
                         interactable: obj.interactable.clone(),
                         grass: None,
                         scatter: None,
@@ -453,7 +468,7 @@ impl EditorSession {
                         layer: 0,
                         local: transform,
                         physics: obj.physics.map(crate::scene::physics_to_body),
-                        behavior_graph: Vec::new(),
+                        behavior_graph: graphs,
                         script_params: obj.script_params.clone(),
                         enabled: obj.enabled,
                         instance: MeshInstance {
@@ -526,6 +541,19 @@ impl EditorSession {
                     });
                     last_slot = Some(EntitySlot::Object(idx));
                 }
+                CopiedEntity::Audio(source) => {
+                    let mut node=source.clone();
+                    node.id=ids[&source.id];
+                    node.parent=source.parent.and_then(|owner|ids.get(&owner).copied());
+                    if node.parent.is_none(){
+                        node.local = Mat4::from_translation(vec3(0.6,0.,0.6)) * source.transform;
+                        node.transform = node.local;
+                    }
+                    let idx=world.emitters.len();
+                    world.emitters.push(node.clone());
+                    cmds.push(Command::EmitterAdd {idx,emitter:node});
+                    if last_slot.is_none(){last_slot=Some(EntitySlot::Emitter(idx));}
+                }
                 CopiedEntity::Group(g) => {
                     let local = trs(
                         vec3(g.pos[0] + 0.6, g.pos[1], g.pos[2] + 0.6),
@@ -540,14 +568,14 @@ impl EditorSession {
                         .collect();
                     let node = GroupNode {
                         tags: Vec::new(),
-                        id: crate::scene::new_scene_id(),
+                        id: ids[&g.id],
                         name: format!("{} (копия)", g.name),
                         parent: None,
                         local,
                         transform: local,
                         prev_transform: local,
                         behavior_graph: uids,
-                        script_params: g.script_params.clone(),
+                        script_params: { let mut p=g.script_params.clone(); crate::scene::remap_script_params(&mut p,&ids);p },
                         canvas: None,
                         spline: g.spline.clone(),
                         reflection_plane: g.reflection_plane.clone(),
@@ -565,7 +593,7 @@ impl EditorSession {
                     );
                     let node = CameraNode {
                         tags: Vec::new(),
-                        id: crate::scene::new_scene_id(),
+                        id: ids[&c.id],
                         name: format!("{} (копия)", c.name),
                         // Копия — корневая (как у объектов).
                         parent: None,
@@ -598,7 +626,7 @@ impl EditorSession {
                         vec3(v.scale[0], v.scale[1], v.scale[2]),
                     );
                     let mut node = crate::world::PostVolumeNode {
-                        id: crate::scene::new_scene_id(),
+                        id: ids[&v.id],
                         name: format!("{} (копия)", v.name),
                         ..Default::default()
                     };
@@ -625,7 +653,7 @@ impl EditorSession {
                         Vec3::from_array(v.scale),
                     );
                     let mut node = crate::world::FogVolumeNode {
-                        id: crate::scene::new_scene_id(),
+                        id: ids[&v.id],
                         name: format!("{} (копия)", v.name),
                         ..Default::default()
                     };
@@ -678,7 +706,7 @@ impl EditorSession {
                         Vec3::ONE,
                     );
                     let mut node = crate::world::ReflectionProbeNode {
-                        id: crate::scene::new_scene_id(),
+                        id: ids[&v.id],
                         name: format!("{} (копия)", v.name),
                         ..Default::default()
                     };

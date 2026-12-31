@@ -351,7 +351,7 @@ impl World {
             load_doc_ease_curves(&mut runtime);
             *self.ui.borrow_mut() = Some(runtime);
             for object in &self.instances {
-                if object.gameplay.contains_key("ItemContainer") {
+                if object.active_gameplay("ItemContainer").is_some() {
                     if let Err(error) = self.sync_inventory_view_model(object.id) {
                         log::warn!("inventory #{}: {error}", object.id);
                     }

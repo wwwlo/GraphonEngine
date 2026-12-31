@@ -169,6 +169,9 @@ pub struct ParticleGraphDiagnostic {
 pub struct EditorSession {
     pub(super) prefab_stage: Option<Box<super::prefab_mode::PrefabStage>>,
     pub(super) pending_prefab_open: Option<String>,
+    pub(crate) wire_routing: crate::editor_settings::WireRoutingStyle,
+    pub(crate) wire_typed: bool,
+    pub(crate) wire_arrows: bool,
     pub(crate) workspace_dock: super::dock_layout::DockLayout,
     /// Loaded project .gcs descriptors; explicitly reloaded from Inspector.
     pub gameplay_schemas: Option<Result<crate::scene::GameplaySchemaRegistry, String>>,
@@ -690,6 +693,7 @@ pub(crate) struct ProbeCubeBake {
 /// parent — в корень.
 pub(crate) enum CopiedEntity {
     Object(crate::scene::SceneObject),
+    Audio(crate::world::AudioEmitter),
     Group(crate::scene::SceneGroup),
     Camera(crate::scene::SceneCameraNode),
     PostVolume(crate::scene::ScenePostVolume),
@@ -1206,10 +1210,21 @@ impl EditorSession {
 }
 
 impl EditorSession {
+    pub(crate) fn wire_presentation(&self) -> crate::editor_settings::WirePresentation {
+        crate::editor_settings::WirePresentation {
+            routing: self.wire_routing,
+            typed: self.wire_typed,
+            arrows: self.wire_arrows,
+        }
+    }
+
     /// Снапшот состояния панелей/окон в UiPrefs для сохранения при выходе.
     pub fn ui_snapshot(&self) -> crate::editor_settings::UiPrefs {
         let picker = self.texture_picker_prefs.snapshot();
         crate::editor_settings::UiPrefs {
+            wire_routing: self.wire_routing,
+            wire_typed: self.wire_typed,
+            wire_arrows: self.wire_arrows,
             workspace_dock: self.workspace_dock.snapshot(),
             texture_picker_bounds: picker.bounds,
             texture_picker_icon_size: picker.icon_size,
@@ -1320,6 +1335,9 @@ impl EditorSession {
     ) {
         self.texture_picker_prefs
             .restore(ui.texture_picker_bounds, ui.texture_picker_icon_size);
+        self.wire_routing = ui.wire_routing;
+        self.wire_typed = ui.wire_typed;
+        self.wire_arrows = ui.wire_arrows;
         self.workspace_dock = super::dock_layout::DockLayout::restore(ui.workspace_dock.as_ref());
         self.browser.settings.ui.blue_noise = ui.blue_noise.clone();
         self.blue_noise_generator = ui

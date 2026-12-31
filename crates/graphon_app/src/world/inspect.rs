@@ -95,7 +95,7 @@ impl World {
         if !object.enabled {
             return Err(format!("объект осмотра #{target} выключен"));
         }
-        let Some(fields) = object.gameplay.get("Inspect") else {
+        let Some(fields) = object.active_gameplay("Inspect") else {
             return Ok(None);
         };
         if self.inspect_session.is_some() {

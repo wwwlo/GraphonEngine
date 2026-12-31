@@ -8,9 +8,10 @@ use super::*;
 /// from_scene (конструктор без self).
 pub fn load_asset(path: &str) -> Result<(u64, BehaviorGraph), String> {
     let resolved = crate::gltf::resolve_asset_path(path);
+
+    let text = std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
     let uid = crate::asset_ids::ensure_uid(&resolved, crate::asset_ids::MetaKind::BehaviorGraph)
         .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-    let text = std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
     let graph = load_geb_str(&text).map_err(|e| format!("{path}: {e}"))?;
     Ok((uid, graph))
 }

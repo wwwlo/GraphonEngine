@@ -281,10 +281,11 @@ pub(crate) fn inspect_multi(ui: &mut egui::Ui, world: &mut World, session: &mut 
     t.rot_deg = rot_deg;
 
     // Однотипные секции (контекстные, как у Unigine): общий донор — якорь.
-    let all_objects = slots.iter().all(|s| matches!(s, EntitySlot::Object(_)));
+    let all_objects = !slots.is_empty() && slots.iter().all(|s| matches!(s, EntitySlot::Object(_)));
     let all_lights = slots.iter().all(|s| matches!(s, EntitySlot::Light(_)));
     let mut common = MultiCommon::default();
     if all_objects {
+        super::components::multi_add_ui(ui, world, session, &slots);
         let anchor = world.instances.get(match slots[0] {
             EntitySlot::Object(i) => i,
             _ => 0,

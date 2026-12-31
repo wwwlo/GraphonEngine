@@ -9,9 +9,11 @@
 
 use egui::Color32;
 
+pub(crate) mod typed_wire;
+
 /// Стиль snarl-холста (шейдер-граф, визуальный скрипт) из токенов темы:
 /// фон нод, обводка, холст, сетка, выделение — акцент.
-pub(crate) fn snarl_style() -> egui_snarl::ui::SnarlStyle {
+pub(crate) fn snarl_style(wires: crate::editor_settings::WirePresentation) -> egui_snarl::ui::SnarlStyle {
     let mut style = egui_snarl::ui::SnarlStyle::default();
     style.node_frame = Some(
         egui::Frame::NONE
@@ -25,6 +27,9 @@ pub(crate) fn snarl_style() -> egui_snarl::ui::SnarlStyle {
     style.select_fill = Some(ACCENT_FILL);
     // Провода заметнее (как в ASE) — на тёмном холсте однопиксельные теряются.
     style.wire_width = Some(2.0);
+    style.wire_style = Some(wires.routing.snarl_style());
+    style.wire_typed = Some(wires.typed);
+    style.wire_arrows = Some(wires.arrows);
     // Пин явно (дефолт interact_size*0.6 ≈ 14px — крупный и налезает на
     // подпись выхода).
     style.pin_size = Some(SNARL_PIN_SIZE);

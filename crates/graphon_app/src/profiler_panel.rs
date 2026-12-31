@@ -60,6 +60,7 @@ pub struct FrameSample {
     layout: Option<ui_layout::LayoutStats>,
     inspector_build_id: Option<u64>,
     inspector: Option<crate::inspector_cpu::Timings>,
+    components: Option<crate::component_cpu::Snapshot>,
     /// Кодирование кадра рендер-потоком (`Renderer::render`), мс.
     pub encode_ms: f32,
     /// Acquire свопчейна, мс.
@@ -117,6 +118,7 @@ impl FrameSample {
             layout: None,
             inspector_build_id: report.editor_build_id,
             inspector: None,
+            components: None,
             encode_ms: report.encode_ms,
             acquire_ms: report.acquire_ms,
             acquire_profile: report.acquire_profile,
@@ -384,6 +386,7 @@ pub struct PanelState {
     pub last_report: Option<FrameReport>,
     pub(crate) layout_history: ui_layout::LayoutHistory,
     pub(crate) inspector_sources: crate::inspector_cpu::Sources,
+    pub(crate) component_sources: crate::component_cpu::Sources,
     inspector_percentiles: Option<crate::inspector_cpu::Percentiles>,
 }
 
@@ -411,6 +414,7 @@ impl Default for PanelState {
             last_report: None,
             layout_history: Default::default(),
             inspector_sources: Default::default(),
+            component_sources: Default::default(),
             inspector_percentiles: None,
         }
     }
@@ -461,6 +465,7 @@ impl PanelState {
         sample.simulation_dt_ms = simulation_dt_ms;
         sample.layout = layout;
         sample.inspector = report.editor_build_id.and_then(|id| self.inspector_sources.get(id));
+        sample.components = report.editor_build_id.and_then(|id| self.component_sources.get(id));
         self.history.push(sample);
         self.history.attach_report_readbacks(report);
     }
@@ -1802,7 +1807,7 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
     {
         out.push_str(&format!(";encoder_range_{i}_finish_ms"));
     }
-    for &column in VULKAN_ACQUIRE_COLUMNS.iter().chain(ui_layout::COLUMNS).chain(&PLANAR_COLUMNS).chain(crate::inspector_cpu::COLUMNS) {
+    for &column in VULKAN_ACQUIRE_COLUMNS.iter().chain(ui_layout::COLUMNS).chain(&PLANAR_COLUMNS).chain(crate::inspector_cpu::COLUMNS).chain(crate::component_cpu::COLUMNS) {
         out.push(';');
         out.push_str(column);
     }
@@ -2091,6 +2096,7 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
         ui_layout::csv(&mut out, s.layout);
         append_planar_csv(&mut out, s.planar);
         crate::inspector_cpu::csv(&mut out, s.inspector_build_id, s.inspector);
+        crate::component_cpu::csv(&mut out, s.components);
         out.push('\n');
     }
     out
@@ -2886,7 +2892,7 @@ mod tests {
                     .encoder_range_finish_ms
                     .len()
                 + VULKAN_ACQUIRE_COLUMNS.len()
-                + ui_layout::COLUMNS.len() + PLANAR_COLUMNS.len() + crate::inspector_cpu::COLUMNS.len(),
+                + ui_layout::COLUMNS.len() + PLANAR_COLUMNS.len() + crate::inspector_cpu::COLUMNS.len() + crate::component_cpu::COLUMNS.len(),
             "колонки CPU и GPU на каждую стадию"
         );
         for (i, pass) in topo.passes.iter().enumerate() {
@@ -2919,7 +2925,8 @@ mod tests {
             &header[encode_start..encode_start + ENCODER_DETAIL_COLUMNS.len()],
             &ENCODER_DETAIL_COLUMNS
         );
-        let inspector_start = header.len() - crate::inspector_cpu::COLUMNS.len();
+        let components_start = header.len() - crate::component_cpu::COLUMNS.len();
+        let inspector_start = components_start - crate::inspector_cpu::COLUMNS.len();
         let planar_start = inspector_start - PLANAR_COLUMNS.len();
         let layout_start = planar_start - ui_layout::COLUMNS.len();
         let acquire_start = layout_start - VULKAN_ACQUIRE_COLUMNS.len();
@@ -2930,7 +2937,8 @@ mod tests {
         );
         assert_eq!(&header[layout_start..planar_start], ui_layout::COLUMNS);
         assert_eq!(&header[planar_start..inspector_start], &PLANAR_COLUMNS);
-        assert_eq!(&header[inspector_start..], crate::inspector_cpu::COLUMNS);
+        assert_eq!(&header[inspector_start..components_start], crate::inspector_cpu::COLUMNS);
+        assert_eq!(&header[components_start..], crate::component_cpu::COLUMNS);
         assert!(first[layout_start..].iter().all(|cell| cell.is_empty()));
         let field = |name| first[header.iter().position(|&n| n == name).unwrap()];
         assert_eq!(field("encode_ranges"), "2");

@@ -36,6 +36,7 @@ pub(super) fn value(scene: &SceneData, node: u64, path: &str) -> Option<Value> {
             "interactable" => yaml(&n.interactable),
             "gameplay.overrides" => yaml(&n.gameplay),
             "gameplay" => yaml(&n.gameplay),
+            p if p.starts_with("component/") => crate::scene::ComponentProperties::component_property(n, p),
             "material.albedo" => yaml(&n.material.albedo),
             "material.roughness" => yaml(&n.material.roughness),
             "material.metalness" => yaml(&n.material.metalness),
@@ -114,6 +115,12 @@ pub(super) fn value(scene: &SceneData, node: u64, path: &str) -> Option<Value> {
             "audio.send_reverb" => yaml(&n.send_reverb),
             "audio.send_echo" => yaml(&n.send_echo),
             "audio.occlusion" => yaml(&n.occlusion),
+            "audio.bus" => yaml(&n.bus),
+            "audio.source.enabled" => yaml(n.source.enabled),
+            "audio.source.play_on_awake" => yaml(n.source.play_on_awake),
+            "audio.source.spatial" => yaml(n.source.spatial),
+            "audio.source.editor_autoplay" => yaml(n.source.editor_autoplay),
+            "audio.source.spatialize_stereo" => yaml(n.source.spatialize_stereo),
 
             _ => None,
         };
@@ -158,7 +165,7 @@ fn wire_value(base:&SceneData, after:&SceneData, node:u64, path:&str, current:&V
         "gameplay.overrides" => {
             let a=base.objects.iter().find(|x|x.id==node)?;
             let b=after.objects.iter().find(|x|x.id==node)?;
-            crate::scene::diff_object(a,b).into_iter().find(|(k,_)|k==path).map(|(_,v)|v)
+            Some(crate::scene::legacy_gameplay_delta(&a.gameplay, &b.gameplay))
         },
         "behavior_graph" => {
             let a=after.objects.iter().find(|x|x.id==node)?;

@@ -81,6 +81,9 @@ impl EditorUi {
             custom_chrome,
             session: EditorSession {
                 prefab_stage:None,pending_prefab_open:None,
+                wire_routing: Default::default(),
+                wire_typed: true,
+                wire_arrows: true,
                 workspace_dock: Default::default(),
                 gameplay_schemas: None,
                 selected_reflection_probe: None,
@@ -895,7 +898,7 @@ impl EditorUi {
                 crate::editor::dithering_window::show(ctx, world, session);
                 crate::blue_noise::ui::show(ctx, world, session);
                 crate::editor::simulation_lod_panel::show(ctx, world, session);
-                crate::editor::simulation_global_graph::show(ctx, world);
+                crate::editor::simulation_global_graph::show(ctx, world, session.wire_routing);
                 // Грипсы ресайза рамлесс-окна (caption.rs): после всех панелей
                 // и плавающих окон (Area между панелями ломает следующую панель
                 // — egui-layout-guard, ловушка 4), до попапов.
