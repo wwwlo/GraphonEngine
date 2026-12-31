@@ -132,6 +132,9 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
         if !visited.insert(rel.clone()) {
             continue;
         }
+        if let Some(errors) = index.component_errors.get(&rel) {
+            return Err(format!("{rel}: {}", errors.join("; ")));
+        }
         if let Some(messages) = index.diagnostics.get(&rel) {
             plan.warnings.extend(messages.iter().map(|message| format!("{rel}: {message}")));
         }
@@ -154,6 +157,12 @@ pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPla
             .to_ascii_lowercase();
         // Generated fields travel only as validated runtime payloads, with identity in
         // uids.map; never copy their editable project path as a second payload.
+        // A linked component cannot start in Player on a malformed .geb.
+        // Validate once per reachable graph, not once per instance.
+        if ext == "geb" && index.users_of(&rel).iter().any(|owner| owner.to_ascii_lowercase().ends_with(".gcs")) {
+            let bytes=std::fs::read_to_string(&src).map_err(|e|format!("{rel}: {e}"))?;
+            graphon_behavior::BehaviorGraph::from_geb_str(&bytes).map_err(|e|format!("{rel}: {e}"))?;
+        }
         if ext == "gefog" {
             continue;
         }
@@ -443,6 +452,64 @@ pub(crate) mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn component_type_profile_and_graph_survive_sidecar_free_player_build() {
+        let t = golden_tree("gameplay_component_package");
+        let a = t.assets();
+        let data = "gameplay_components/nested";
+        std::fs::create_dir_all(a.join(data)).unwrap();
+        let schema = format!("{data}/UnrelatedFilename.gcs");
+        let profile = format!("{data}/Preset.gcp");
+        let graph = "behaviors/component.geb";
+        let graph_asset = graphon_behavior::BehaviorGraph::new("Test").to_geb_string().unwrap();
+        std::fs::write(a.join(graph), graph_asset).unwrap();
+        let graph_uid = asset_ids::ensure_uid(&a.join(graph), asset_ids::MetaKind::BehaviorGraph).unwrap();
+        std::fs::write(a.join(&schema), format!("name: TestComponent\nbehavior: {{uid: {graph_uid}, path: behaviors/old.geb}}\n")).unwrap();
+        let schema_uid = asset_ids::ensure_uid(&a.join(&schema), asset_ids::MetaKind::GameplaySchema).unwrap();
+        std::fs::write(a.join(&profile), format!("schema: {{uid: {schema_uid}, path: {schema}}}\ncomponent: TestComponent\nvalues: {{}}\n")).unwrap();
+        let profile_uid = asset_ids::ensure_uid(&a.join(&profile), asset_ids::MetaKind::GameplayProfile).unwrap();
+        let mut scene = crate::scene::SceneData::demo();
+        scene.objects[0].gameplay.insert("TestComponent".into(), Default::default());
+        scene.objects[0].component_metadata.set_linked_schema("TestComponent",Some(ges(schema_uid, &schema)));
+        let link = ges(profile_uid, &profile);
+        scene.objects[0].component_metadata.set_profile("TestComponent", Some(link.clone()));
+        std::fs::write(a.join("scenes/main.ges"), scene.to_ges_string(None).unwrap()).unwrap();
+        std::fs::write(a.join(data).join("unused.gcs"), "name: Unused\n").unwrap();
+        let mut project = ProjectSettings::default();
+        project.scenes.push(ges(0, "scenes/main.ges"));
+        let plan = collect(&project, &a).unwrap();
+        for path in [schema.as_str(), profile.as_str(), graph] { assert!(plan.contains_dst(path), "{path}"); }
+        assert!(!plan.contains_dst(&format!("{data}/unused.gcs")));
+        let out = t.root.join("out");
+        let dll = t.root.join("fake_OpenAL32.dll");
+        std::fs::write(&dll, b"dll").unwrap();
+        super::super::package::package(&plan, &t.project(), &dll, &out, "1.0", &Default::default()).unwrap();
+        let ids = asset_ids::AssetRegistry::from_uids(&std::fs::read_to_string(out.join("data/uids.map")).unwrap()).unwrap();
+        for (uid,path) in [(schema_uid, schema.as_str()),(profile_uid,profile.as_str()),(graph_uid,graph)] {
+            assert_eq!(ids.path_of(uid),Some(path));
+            assert!(!asset_ids::meta_path_of(&out.join("data/assets").join(path)).exists());
+        }
+        let loaded = crate::scene::GameplaySchemaRegistry::load_dir_with_assets(&out.join("data/assets/gameplay_components"), &ids).unwrap();
+        assert_eq!(loaded.bound_behavior("TestComponent").map(|r| r.uid), Some(graph_uid));
+        assert!(loaded.profile_values("TestComponent", &link).is_ok());
+
+        // A duplicate graph UID must not become an arbitrary last-scanned .geb.
+        let twin=a.join("behaviors/twin.geb");
+        std::fs::copy(a.join(graph),&twin).unwrap();
+        std::fs::copy(asset_ids::meta_path_of(&a.join(graph)),asset_ids::meta_path_of(&twin)).unwrap();
+        assert!(collect(&project,&a).unwrap_err().contains(&format!("Ambiguous component dependency UID {graph_uid}")));
+        std::fs::remove_file(asset_ids::meta_path_of(&twin)).unwrap();
+        std::fs::remove_file(twin).unwrap();
+
+        // Recreate a same-name schema and even its old path under a different UID:
+        // a previously attached type is missing, never rebound by filename or name.
+        scene.objects[0].component_metadata.set_profile("TestComponent",None);
+        std::fs::write(a.join("scenes/main.ges"),scene.to_ges_string(None).unwrap()).unwrap();
+        std::fs::remove_file(asset_ids::meta_path_of(&a.join(&schema))).unwrap();
+        assert_ne!(asset_ids::ensure_uid(&a.join(&schema),asset_ids::MetaKind::GameplaySchema),Some(schema_uid));
+        assert!(collect(&project,&a).unwrap_err().contains(&schema_uid.to_string()));
     }
 
     fn write_meta(dir: &Path, name: &str, uid: u64) {

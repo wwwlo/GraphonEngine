@@ -290,7 +290,7 @@ fn viewport_asset_drop_preview(
         | AssetKind::ColorLut
         | AssetKind::DeformableMaterial
         | AssetKind::SdfCollider
-        | AssetKind::Curve => (
+        | AssetKind::GameplaySchema | AssetKind::GameplayProfile | AssetKind::Curve => (
             false,
             format!("{} не размещается во viewport", kind_name(drag.kind)),
         ),
@@ -983,6 +983,7 @@ pub(crate) fn drop_payload(
         // Анимационная машина (.geam): во вьюпорт не спавнится — назначается
         // аниматору объекта через поле сцены «Машина» или ноду «Машина:
         // назначить» (путь .geam).
+        AssetKind::GameplaySchema | AssetKind::GameplayProfile => unsupported_drop(session, "Компоненты назначаются в инспекторе объекта"),
         AssetKind::AnimMachine => unsupported_drop(
             session,
             format!(
@@ -1237,7 +1238,7 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
             &[
                 "gltf", "glb", "blend", "gem", "xml", "gesk", "gskel", "gean", "png", "jpg",
                 "jpeg", "tga", "exr", "hdr", "ges", "gesp", "genav", "wav", "ogg", "mp3", "flac",
-                "gsg", "geb", "wgsl", "gdf", "gdfm", "gsdf", "cube",
+                "gsg", "geb", "gcs", "gcp", "wgsl", "gdf", "gdfm", "gsdf", "cube",
             ],
         )
         .set_title("Импорт ассетов")
@@ -1361,7 +1362,7 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
         // Функция (SG19): данные без загрузки — загрузит потребитель.
         AssetKind::ShaderFunction => {}
         // Визуальный скрипт (23b): компиляция ленивая, в start_play.
-        AssetKind::BehaviorGraph => {}
+        AssetKind::BehaviorGraph | AssetKind::GameplaySchema | AssetKind::GameplayProfile => {}
         // Игровой UI (.gui): на сущности не назначается (канвас сцены —
         // настройка ui_doc); активный документ подхватывает правку
         // вотчером (reimport_asset → reload_ui_doc_if_active).

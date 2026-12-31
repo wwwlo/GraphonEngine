@@ -167,11 +167,11 @@ impl World {
             })
             .collect()
     }
-    fn component_graph_asset_locked(&self, uid: u64) -> bool {
+    pub(super) fn component_graph_asset_locked(&self, uid: u64) -> bool {
         self.simulation_session.as_ref().is_some_and(|session| {
             session.uses_suspended_behavior_asset(uid)
                 || self.instances.iter().any(|o| {
-                    o.behavior_graph.contains(&uid)
+                    (o.behavior_graph.contains(&uid) || self.has_linked_graph(o,uid))
                         && self.simulation_behavior_assignment_locked(o.id)
                 })
         })
@@ -229,7 +229,7 @@ impl World {
             let owners: Vec<_> = self
                 .instances
                 .iter()
-                .filter(|o| o.behavior_graph.contains(&uid))
+                .filter(|o| o.behavior_graph.contains(&uid) || self.has_linked_graph(o,uid))
                 .map(|o| o.id)
                 .collect();
             let set: HashSet<_> = owners.iter().copied().collect();
@@ -320,6 +320,7 @@ impl World {
         crate::component_cpu::add(crate::component_cpu::Count::Dirty, 1);
         let Some(i) = self.vehicle_object_index(owner) else {
             self.play_bg.retain(|p| p.entity != owner);
+            self.component_inputs.remove(&owner);
             self.component_ranges.update(owner, 0.);
             return;
         };
@@ -331,7 +332,14 @@ impl World {
             // non-Behavior edit may update reach, but must never respawn it.
             return;
         }
-        let slots = o.active_graph_slots();
+        if !o.gameplay.is_empty() && self.component_schemas.is_none() {
+            self.ensure_component_schemas();
+        }
+        let o = &self.instances[i];
+        let linked = self.linked_assignments(o);
+        let mut slots = o.active_graph_slots();
+        slots.extend(linked.iter().map(|(slot,_)| *slot));
+        self.update_component_inputs(owner,&linked);
         let mut wanted: BTreeMap<_, _> = slots.iter().map(|s| (s.id, s.uid)).collect();
         self.play_bg.retain_mut(|p| {
             if p.entity != owner {
@@ -339,7 +347,7 @@ impl World {
             }
             if p.component_id == 0 {
                 // Older saves and a resumed A-Life assignment lack slot metadata.
-                if let Some((&id, _)) = wanted.iter().find(|(_, u)| **u == p.graph_uid) {
+                if let Some((&id, _)) = wanted.iter().find(|(id,u)| **u == p.graph_uid && !crate::scene::object_components::is_schema_slot(**id)) {
                     p.component_id = id;
                 }
             }
@@ -353,8 +361,8 @@ impl World {
         if !wanted.is_empty() {
             let params = self.instances[i].script_params.clone();
             for &ComponentGraphSlot { id, uid } in &slots {
-                if wanted.contains_key(&id) && !self.start_component_graph(owner, uid, id, &params)
-                {
+                let values = linked.iter().find(|(slot,_)| slot.id==id).map_or(&params,|(_,values)|values);
+                if wanted.contains_key(&id) && !self.start_component_graph(owner, uid, id, values) {
                     crate::component_cpu::add(crate::component_cpu::Count::Missing, 1);
                 }
             }
@@ -583,3 +591,7 @@ mod tests {
         assert_eq!(ranges.max(), 2.);
     }
 }
+
+#[cfg(test)]
+#[path = "linked_component_tests.rs"]
+mod linked_component_tests;

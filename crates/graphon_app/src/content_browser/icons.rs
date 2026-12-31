@@ -324,7 +324,7 @@ pub(crate) fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
         AssetKind::DeformableAsset
         | AssetKind::DeformableMaterial
         | AssetKind::SdfCollider
-        | AssetKind::ColorLut => paint_scene_big(p, rect),
+        | AssetKind::GameplaySchema | AssetKind::GameplayProfile | AssetKind::ColorLut => paint_scene_big(p, rect),
         AssetKind::InputMap => {
             // Клавиатура: контур + три «клавиши» (та же грамматика, что у
             // пиктограммы окна в рельсе).

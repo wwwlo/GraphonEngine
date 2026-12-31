@@ -10,6 +10,9 @@ use egui_snarl::ui::{PinInfo, SnarlPin, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 use graphon_behavior::arrange::{ArrangeEdge, ArrangeNode};
 
+use graphon_behavior::BgComponentField;
+use std::collections::BTreeMap;
+
 use crate::behavior_graph::{
     bg_registry, run_graph_signature, BehaviorGraph, BgEdge, BgNode, BgNodeCategory, BgParamType,
     BgParamValue, BgPort, BgSigPort, BgSignatureResolver, BgTraceEventKind, BgType, BgValue, BgVar,
@@ -64,6 +67,9 @@ pub struct PanelState {
     pub lod_interval: f32,
     /// Переменные графа (вне snarl — редактируются в шапке).
     pub vars: Vec<BgVar>,
+    pub component_fields: BTreeMap<String, BgComponentField>,
+    publish_requested: bool,
+    rename_error: Option<String>,
     /// Сигнатура «вызова как функции» (вне snarl — редактируется в шапке;
     /// имя порта = имя переменной графа).
     pub sig: GraphSignature,
@@ -135,6 +141,9 @@ impl PanelState {
         self.lod_distance = g.lod_distance;
         self.lod_interval = graphon_behavior::normalize_tick_interval(g.lod_interval);
         self.vars = g.vars.clone();
+        self.component_fields = g.component_fields.clone();
+        self.publish_requested = false;
+        self.rename_error = None;
         self.sig = g.signature();
         self.sig_cache.clear();
         self.loaded = Some(rel.to_string());
@@ -165,6 +174,7 @@ impl PanelState {
             lod_distance: self.lod_distance.max(0.0),
             lod_interval: graphon_behavior::normalize_tick_interval(self.lod_interval),
             vars: self.vars.clone(),
+            component_fields: self.component_fields.clone(),
             inputs: self.sig.inputs.clone(),
             outputs: self.sig.outputs.clone(),
             nodes,
@@ -172,11 +182,74 @@ impl PanelState {
         }
     }
 
+    /// Commit once on focus loss, not once per keystroke. Old override keys and
+    /// variable nodes then follow one semantic rename, including a rename back.
+    fn rename_var(&mut self, index: usize, new_name: &str) -> Result<bool, String> {
+        let new_name = new_name.trim();
+        let old = &self.vars[index].name;
+        if old == new_name {
+            return Ok(false);
+        }
+        if new_name.is_empty()
+            || self.vars.iter().any(|v| v.name == new_name)
+            || self
+                .component_fields
+                .iter()
+                .any(|(name, f)| name != old && f.formerly.iter().any(|n| n == new_name))
+            || self
+                .sig
+                .inputs
+                .iter()
+                .chain(&self.sig.outputs)
+                .any(|p| p.name == new_name)
+        {
+            return Err("Имя пусто или уже используется".into());
+        }
+        let old = std::mem::replace(&mut self.vars[index].name, new_name.to_owned());
+        if let Some(mut field) = self.component_fields.remove(&old) {
+            field.formerly.retain(|n| n != new_name);
+            if !old.trim().is_empty() {
+                field.formerly.push(old.clone());
+            }
+            self.component_fields.insert(new_name.to_owned(), field);
+        }
+        for port in self.sig.inputs.iter_mut().chain(&mut self.sig.outputs) {
+            if port.name == old {
+                port.name = new_name.to_owned();
+            }
+        }
+        let registry = bg_registry();
+        for node in self.snarl.nodes_mut() {
+            let Some(def) = registry.get(&node.kind) else {
+                continue;
+            };
+            for spec in def.params().iter().filter(|s| {
+                s.options
+                    .and_then(graphon_behavior::BgParamOptions::graph_var_type)
+                    .is_some()
+            }) {
+                if let Some(BgParamValue::Str(name)) = node.params.get_mut(spec.name) {
+                    if *name == old {
+                        *name = new_name.to_owned();
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn remove_var(&mut self, index: usize) {
+        let removed = self.vars.remove(index);
+        self.component_fields.remove(&removed.name);
+    }
+
     /// Результат компиляции (вкладка «Ошибки»); резолвер даёт сигнатуры
     /// вызываемых графов (пины «Вызвать граф»): мир — из ассетов, тесты —
     /// заглушка [`NoSignatures`].
     pub fn diagnostics(&self, res: &mut dyn BgSignatureResolver) -> Result<String, String> {
-        self.model()
+        let graph = self.model();
+        graph.validate_component_fields()?;
+        graph
             .compile_with(&bg_registry(), res)
             .map(|_| "компиляция ок".to_string())
             .map_err(|e| e.to_string())
@@ -258,6 +331,7 @@ struct Events {
 
 /// Вьюер snarl: пины из портовой таблицы, палитра в контекстном меню.
 struct GraphViewer<'a> {
+    vars: &'a [BgVar],
     events: &'a mut Events,
     /// Ключи библиотеки звука на кадр (комбо звуковых нод, 37b).
     buffers: Vec<String>,
@@ -797,7 +871,7 @@ fn show_core(
 
     let mut open = session.behavior_editor_open;
     // Снимок «до» кадра — на случай структурной правки в нём.
-    let before = panel.model().to_geb_string().unwrap_or_default();
+    let before = panel.model().to_geb_string().ok();
     let mut changed = false;
     // «Упорядочить» в этом кадре: отдельный undo-шаг без слияния с драгом.
     let mut arranged = false;
@@ -916,8 +990,23 @@ fn show_core(
             }
         }
     }
-    if changed && open {
-        let after = panel.model().to_geb_string().unwrap_or_default();
+    if std::mem::take(&mut panel.publish_requested) {
+        let root = std::path::Path::new(crate::asset_ids::ASSETS_ROOT);
+        match publish_descriptor(root, &rel, &panel.model()) {
+            Ok(path) => {
+                session.gameplay_schemas = None;
+                toast = Some((
+                    crate::toast::Kind::Success,
+                    format!("Компонент создан: {path}"),
+                ));
+            }
+            Err(error) => toast = Some((crate::toast::Kind::Error, error)),
+        }
+    }
+    if let Some((before, after)) = (changed && open)
+        .then(|| before.zip(panel.model().to_geb_string().ok()))
+        .flatten()
+    {
         if before != after {
             if arranged {
                 session.push_behavior_graph_step(rel.clone(), before, after);
@@ -938,6 +1027,99 @@ fn show_core(
         session.capture_float_rect(&t, r);
     }
     dock_rect
+}
+
+/// Explicit create, never a save hook. Compare the disk graph first: an
+/// inspector descriptor must describe the graph the player will actually load.
+fn publish_descriptor(
+    root: &std::path::Path,
+    rel: &str,
+    edited: &BehaviorGraph,
+) -> Result<String, String> {
+    use crate::asset_ids::{checked_index_path, ensure_uid, read_meta, MetaKind};
+    use crate::scene::{GameplaySchema, GameplaySchemaRegistry, GesRef};
+    use std::{fs, io::Write};
+    let checked = |p: &str| {
+        checked_index_path(root, p).ok_or_else(|| format!("Недопустимый путь ассета: {p}"))
+    };
+    let rel = rel.strip_prefix("assets/").unwrap_or(rel);
+    let source = checked(rel)?;
+    if source.extension().and_then(|v| v.to_str()) != Some("geb") {
+        return Err("Сначала сохраните граф .geb".into());
+    }
+    let text = fs::read_to_string(&source).map_err(|e| e.to_string())?;
+    let disk = crate::behavior_graph::load_geb_str(&text)?;
+    if disk.to_geb_string().map_err(|e| e.to_string())?
+        != edited.to_geb_string().map_err(|e| e.to_string())?
+    {
+        return Err("Сначала сохраните изменения графа (Ctrl+S)".into());
+    }
+    checked(&format!("{rel}.meta"))?;
+    let meta = read_meta(&source)
+        .filter(|m| m.uid != 0 && m.kind.is_none_or(|k| k == MetaKind::BehaviorGraph))
+        .ok_or("У графа нет стабильного UID. Сохраните граф перед созданием компонента.")?;
+    let name = source
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .ok_or("Нет имени файла графа")?;
+    let schema = GameplaySchema::from_behavior_graph(
+        name,
+        GesRef {
+            uid: meta.uid,
+            path: rel.to_owned(),
+        },
+        &disk,
+    )?;
+    let serialized = schema.to_gcs_string()?;
+    let dir = checked("gameplay_components")?;
+    let output = format!("gameplay_components/{name}.gcs");
+    let path = checked(&output)?;
+    let sidecar = checked(&format!("{output}.meta"))?;
+    if sidecar.exists()
+        || path.exists()
+        || GameplaySchemaRegistry::load_dir(&dir)?
+            .schemas
+            .contains_key(name)
+    {
+        return Err(format!(
+            "Компонент «{name}» уже существует; ничего не перезаписано"
+        ));
+    }
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut out = fs::File::create_new(&path).map_err(|e| e.to_string())?;
+    let write = out
+        .write_all(serialized.as_bytes())
+        .and_then(|()| out.sync_all());
+    drop(out);
+    if let Err(e) = write {
+        let _ = fs::remove_file(&path);
+        return Err(e.to_string());
+    }
+    if ensure_uid(&path, MetaKind::GameplaySchema).is_none() {
+        let _ = fs::remove_file(&path);
+        return Err(format!("Не удалось создать UID: {output}"));
+    }
+    Ok(output)
+}
+
+fn bound_ui(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut Option<f32>,
+    default: f32,
+    range: std::ops::RangeInclusive<f32>,
+) -> bool {
+    let mut enabled = value.is_some();
+    let mut changed = ui.checkbox(&mut enabled, label).changed();
+    if changed {
+        *value = enabled.then_some(default);
+    }
+    if let Some(v) = value {
+        changed |= ui
+            .add(egui::DragValue::new(v).speed(0.05).range(range))
+            .changed();
+    }
+    changed
 }
 
 /// Тело редактора — общее для дока и плавающего окна (этап 29).
@@ -970,6 +1152,18 @@ fn body_ui(
         ui.separator();
         if ui.button("Сохранить (Ctrl+S)").clicked() {
             *save_requested = true;
+        }
+        if ui
+            .add_enabled(
+                panel.loaded.as_deref().is_some_and(|p| !p.is_empty()),
+                egui::Button::new("Создать .gcs"),
+            )
+            .on_hover_text(
+                "Создать компонент из сохранённого графа. Существующий .gcs не перезаписывается.",
+            )
+            .clicked()
+        {
+            panel.publish_requested = true;
         }
         crate::content_browser::reveal_graph_button(ui, panel.loaded.as_deref());
         // Выделенные ноды snarl (box-select/shift-клик) — при ≥2 «Упорядочить»
@@ -1069,64 +1263,169 @@ fn body_ui(
     }
     // Переменные графа (шапка): имя + значение + ✕, добавление ниже.
     let mut var_changed = false;
-    let mut remove: Option<usize> = None;
+    let mut remove = None;
+    let mut rename = None;
+    // Legacy files may have duplicate private names. They can still be opened
+    // and repaired, but never export an ambiguous variable.
+    let duplicate_names = {
+        let mut seen = std::collections::BTreeSet::new();
+        panel
+            .vars
+            .iter()
+            .filter(|v| !seen.insert(v.name.as_str()))
+            .map(|v| v.name.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
     for (i, v) in panel.vars.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            var_changed |= ui
-                .add_sized([80.0, 18.0], egui::TextEdit::singleline(&mut v.name))
-                .changed();
-            match &mut v.value {
-                BgValue::F32(value) => {
-                    if ui.add(egui::DragValue::new(value).speed(0.05)).changed() {
-                        var_changed = true;
-                    }
+        ui.push_id(("bg-var", i), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let id = ui.make_persistent_id(("name", &panel.loaded, &v.name));
+                let draft_id = id.with("draft");
+                let mut draft = ui
+                    .data_mut(|m| m.get_temp::<String>(draft_id))
+                    .unwrap_or_else(|| v.name.clone());
+                let response =
+                    ui.add_sized([80.0, 18.0], egui::TextEdit::singleline(&mut draft).id(id));
+                if response.lost_focus() {
+                    ui.data_mut(|m| m.remove::<String>(draft_id));
+                    rename = Some((i, draft));
+                } else if response.changed() {
+                    ui.data_mut(|m| m.insert_temp(draft_id, draft));
                 }
-                BgValue::Bool(value) => {
-                    if ui.checkbox(value, "").changed() {
-                        var_changed = true;
+                let metadata = panel.component_fields.get(&v.name);
+                match &mut v.value {
+                    BgValue::F32(value) => {
+                        let lo = metadata.and_then(|m| m.min).unwrap_or(f32::MIN);
+                        let hi = metadata.and_then(|m| m.max).unwrap_or(f32::MAX);
+                        var_changed |= ui
+                            .add(egui::DragValue::new(value).speed(0.05).range(lo..=hi))
+                            .changed();
                     }
-                }
-                BgValue::Vec3(value) => {
-                    for c in value {
-                        if ui
-                            .add_sized([50.0, 18.0], egui::DragValue::new(c).speed(0.05))
-                            .changed()
-                        {
-                            var_changed = true;
+                    BgValue::Bool(value) => var_changed |= ui.checkbox(value, "").changed(),
+                    BgValue::Vec3(value) => {
+                        for c in value {
+                            var_changed |= ui
+                                .add_sized([50.0, 18.0], egui::DragValue::new(c).speed(0.05))
+                                .changed();
                         }
                     }
+                    BgValue::Entity(value) => {
+                        // DragValue uses f64 internally; serialized entity IDs require all 64 bits.
+                        let mut text = value.to_string();
+                        if ui
+                            .add(egui::TextEdit::singleline(&mut text).desired_width(140.0))
+                            .changed()
+                        {
+                            if let Ok(id) = text.parse::<u64>() {
+                                *value = id;
+                                var_changed = true;
+                            }
+                        }
+                    }
+                    BgValue::Str(value) => {
+                        var_changed |= ui
+                            .add(egui::TextEdit::singleline(value).desired_width(80.0))
+                            .changed()
+                    }
                 }
-                // Entity/Str стартовые значения — редкость: тип задаётся
-                // сигнатурой/телом нод.
-                _ => {}
-            }
-            if ui.button("✕").on_hover_text("Удалить переменную").clicked() {
-                remove = Some(i);
-            }
+                let mut exposed = metadata.is_some();
+                let valid_name = !duplicate_names.contains(&v.name)
+                    && !v.name.is_empty()
+                    && v.name == v.name.trim()
+                    && !panel
+                        .component_fields
+                        .values()
+                        .any(|field| field.formerly.contains(&v.name));
+                if ui
+                    .add_enabled(
+                        valid_name,
+                        egui::Checkbox::new(&mut exposed, "В инспекторе"),
+                    )
+                    .on_hover_text("Показать поле в экземплярах компонента .gcs")
+                    .changed()
+                {
+                    if exposed {
+                        panel
+                            .component_fields
+                            .insert(v.name.clone(), BgComponentField::default());
+                    } else {
+                        panel.component_fields.remove(&v.name);
+                    }
+                    var_changed = true;
+                }
+                if let Some(field) = panel.component_fields.get_mut(&v.name) {
+                    ui.menu_button("Свойства поля", |ui| {
+                        ui.label("Подпись");
+                        var_changed |= ui.text_edit_singleline(&mut field.label).changed();
+                        ui.label("Подсказка");
+                        var_changed |= ui.text_edit_singleline(&mut field.tooltip).changed();
+                        if let BgValue::F32(default) = v.value {
+                            var_changed |= bound_ui(
+                                ui,
+                                "Минимум",
+                                &mut field.min,
+                                default,
+                                f32::MIN..=default,
+                            );
+                            var_changed |= bound_ui(
+                                ui,
+                                "Максимум",
+                                &mut field.max,
+                                default,
+                                default..=f32::MAX,
+                            );
+                        }
+                    });
+                }
+                if ui
+                    .small_button("✕")
+                    .on_hover_text("Удалить переменную")
+                    .clicked()
+                {
+                    remove = Some(i);
+                }
+            })
         });
     }
+    if let Some((i, draft)) = rename {
+        match panel.rename_var(i, &draft) {
+            Ok(edited) => {
+                var_changed |= edited;
+                panel.rename_error = None;
+            }
+            Err(err) => panel.rename_error = Some(err),
+        }
+    }
+    if let Some(err) = &panel.rename_error {
+        ui.colored_label(ui.visuals().error_fg_color, err);
+    }
     if let Some(i) = remove {
-        panel.vars.remove(i);
+        panel.remove_var(i);
         var_changed = true;
     }
     ui.horizontal_wrapped(|ui| {
         for (label, prefix, value) in [
             ("+ Переменная", "переменная", BgValue::F32(0.0)),
             ("+ Флаг", "флаг", BgValue::Bool(false)),
+            ("+ Вектор", "вектор", BgValue::Vec3([0.0; 3])),
+            ("+ Объект", "объект", BgValue::Entity(0)),
+            ("+ Строка", "строка", BgValue::Str(String::new())),
         ] {
             if ui.button(label).clicked() {
                 let mut index = panel.vars.len();
-                while panel
-                    .vars
-                    .iter()
-                    .any(|v| v.name == format!("{prefix}{index}"))
-                {
+                let name = loop {
+                    let name = format!("{prefix}{index}");
+                    if !panel.vars.iter().any(|v| v.name == name)
+                        && !panel
+                            .component_fields
+                            .values()
+                            .any(|f| f.formerly.contains(&name))
+                    {
+                        break name;
+                    }
                     index += 1;
-                }
-                panel.vars.push(BgVar {
-                    name: format!("{prefix}{index}"),
-                    value,
-                });
+                };
+                panel.vars.push(BgVar { name, value });
                 var_changed = true;
             }
         }
@@ -1168,6 +1467,10 @@ fn body_ui(
                 let base = if is_in { "вход" } else { "выход" };
                 let mut k = list.len() + other.len() + 1;
                 while panel.vars.iter().any(|v| v.name == format!("{base}{k}"))
+                    || panel
+                        .component_fields
+                        .values()
+                        .any(|f| f.formerly.contains(&format!("{base}{k}")))
                     || list
                         .iter()
                         .chain(other.iter())
@@ -1213,6 +1516,10 @@ fn body_ui(
                                 // новый тип — иначе SigTypeMismatch.
                                 if let Some(v) = panel.vars.iter_mut().find(|v| v.name == p.name) {
                                     v.value = BgValue::default_of_ty(t);
+                                    if let Some(field) = panel.component_fields.get_mut(&v.name) {
+                                        field.min = None;
+                                        field.max = None;
+                                    }
                                 }
                                 p.ty = t;
                                 sig_changed = true;
@@ -1299,6 +1606,7 @@ fn body_ui(
     style.collapsible = Some(true);
     let mut events = Events::default();
     let mut viewer = GraphViewer {
+        vars: &panel.vars,
         events: &mut events,
         buffers,
         buses,
@@ -1837,7 +2145,14 @@ mod tests {
 
     #[test]
     fn typed_wire_behavior_ports_keep_pin_colors_and_have_distinct_weights() {
-        let types = [BgType::Exec, BgType::F32, BgType::Bool, BgType::Vec3, BgType::Entity, BgType::Str];
+        let types = [
+            BgType::Exec,
+            BgType::F32,
+            BgType::Bool,
+            BgType::Vec3,
+            BgType::Entity,
+            BgType::Str,
+        ];
         let mut widths = std::collections::BTreeSet::new();
         for ty in types {
             let pin = pin_info(ty);
@@ -1850,6 +2165,89 @@ mod tests {
 
     /// snarl-модель ↔ BehaviorGraph без потерь: загрузка в панель и
     /// пересборка дают канонически равный граф (включая переменные).
+    #[test]
+    fn component_field_rename_preserves_aliases_nodes_signature_and_undo_payload() {
+        let mut g = BehaviorGraph::new("authoring");
+        g.vars.push(BgVar {
+            name: "speed".into(),
+            value: BgValue::F32(1.0),
+        });
+        g.component_fields.insert(
+            "speed".into(),
+            BgComponentField {
+                label: "Speed".into(),
+                ..Default::default()
+            },
+        );
+        g.inputs.push(BgSigPort {
+            name: "speed".into(),
+            ty: BgType::F32,
+        });
+        g.nodes.push(BgNode {
+            id: 1,
+            pos: [0.0; 2],
+            kind: "get-var".into(),
+            params: BTreeMap::from([("var".into(), BgParamValue::Str("speed".into()))]),
+        });
+        let mut panel = PanelState::default();
+        panel.load_from(g.clone(), "behaviors/authoring.geb");
+        assert!(panel.rename_var(0, "walk_speed").unwrap());
+        let after = panel.model();
+        assert_eq!(after.component_fields["walk_speed"].formerly, ["speed"]);
+        assert_eq!(after.nodes[0].param_str("var"), "walk_speed");
+        assert_eq!(after.inputs[0].name, "walk_speed");
+        let text = after.to_geb_string().unwrap();
+        panel.load_from(
+            BehaviorGraph::from_geb_str(&g.to_geb_string().unwrap()).unwrap(),
+            "behaviors/authoring.geb",
+        );
+        assert_eq!(panel.model(), g);
+        panel.load_from(
+            BehaviorGraph::from_geb_str(&text).unwrap(),
+            "behaviors/authoring.geb",
+        );
+        assert_eq!(panel.model(), after);
+        assert!(panel.rename_var(0, "speed").unwrap());
+        assert_eq!(panel.component_fields["speed"].formerly, ["walk_speed"]);
+        panel.remove_var(0);
+        assert!(panel.model().component_fields.is_empty());
+    }
+
+    #[test]
+    fn explicit_descriptor_publish_requires_saved_graph_and_never_overwrites() {
+        use crate::asset_ids::{ensure_uid, new_uid, read_meta, MetaKind};
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("graphon-geb-publish-{}", new_uid()));
+        fs::create_dir_all(root.join("behaviors")).unwrap();
+        let mut g = BehaviorGraph::new("Presentation Label");
+        g.vars.push(BgVar {
+            name: "speed".into(),
+            value: BgValue::F32(2.0),
+        });
+        g.component_fields
+            .insert("speed".into(), BgComponentField::default());
+        let rel = "behaviors/Walker.geb";
+        let source = root.join(rel);
+        fs::write(&source, g.to_geb_string().unwrap()).unwrap();
+        let uid = ensure_uid(&source, MetaKind::BehaviorGraph).unwrap();
+        let mut dirty = g.clone();
+        dirty.vars[0].value = BgValue::F32(9.0);
+        assert!(publish_descriptor(&root, rel, &dirty).is_err());
+        assert!(!root.join("gameplay_components").exists());
+        assert!(publish_descriptor(&root, "../Walker.geb", &g).is_err());
+        let out = publish_descriptor(&root, rel, &g).unwrap();
+        let path = root.join(&out);
+        assert_eq!(out, "gameplay_components/Walker.gcs");
+        let serialized = fs::read_to_string(&path).unwrap();
+        assert!(serialized.contains(&uid.to_string()));
+        assert!(serialized.contains(rel));
+        assert!(!serialized.contains("speed:"));
+        assert_ne!(read_meta(&path).unwrap().uid, 0);
+        assert!(publish_descriptor(&root, rel, &g).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), serialized);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn panel_model_round_trip() {
         let mut g = BehaviorGraph::new("вертушка");
@@ -2396,6 +2794,8 @@ mod tests {
                 name: "цель".into(),
                 ty: BgType::Entity,
             }];
+            g.component_fields
+                .insert("цель".into(), BgComponentField::default());
             session.behavior_panel.load_from(g, "");
 
             let mut world = crate::world::World::new();
@@ -2422,6 +2822,12 @@ mod tests {
                 last = Some(full);
             }
             let full = last.expect("два прогона");
+            for marker in ["В инспекторе", "Свойства поля", "Создать .gcs"]
+            {
+                assert!(full.shapes.iter().any(|c| matches!(&c.shape, egui::epaint::Shape::Text(t)
+                    if t.galley.job.text == marker && c.clip_rect.intersects(t.visual_bounding_rect()))),
+                    "нет видимого {marker} (docked={docked})");
+            }
             let texts: Vec<String> = full
                 .shapes
                 .iter()
@@ -2810,16 +3216,10 @@ mod tests {
             // Виды с параметрами-переменными графа (Get/SetVar) требуют
             // объявленной переменной — вне контекста графа не компилируются
             // и в палитру попадают только вместе с переменными.
-            let needs_graph_vars = def.params().iter().any(|s| {
-                matches!(
-                    s.options,
-                    Some(
-                        BgParamOptions::GraphVarF32
-                            | BgParamOptions::GraphVarVec3
-                            | BgParamOptions::GraphVarBool
-                    )
-                )
-            });
+            let needs_graph_vars = def
+                .params()
+                .iter()
+                .any(|s| s.options.and_then(BgParamOptions::graph_var_type).is_some());
             if needs_graph_vars {
                 continue;
             }
@@ -3266,6 +3666,38 @@ impl GraphViewer<'_> {
                         _ => {}
                     }
                     changed
+                }
+                Some(opt) if opt.graph_var_type().is_some() => {
+                    let mut changed = false;
+                    egui::ComboBox::from_id_salt(("bg_var", salt, spec.name))
+                        .selected_text(if v.is_empty() {
+                            "Выбрать переменную"
+                        } else {
+                            v.as_str()
+                        })
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for var in self
+                                .vars
+                                .iter()
+                                .filter(|var| Some(var.value.ty()) == opt.graph_var_type())
+                            {
+                                changed |= ui
+                                    .selectable_value(v, var.name.clone(), &var.name)
+                                    .changed();
+                            }
+                            if !self
+                                .vars
+                                .iter()
+                                .any(|var| Some(var.value.ty()) == opt.graph_var_type())
+                            {
+                                ui.weak("Нет переменных этого типа");
+                            }
+                        });
+                    // Implicit function-signature slots also remain addressable.
+                    changed
+                        | ui.add_sized([150.0, 18.0], egui::TextEdit::singleline(v))
+                            .changed()
                 }
                 // Свободные строки без источников — ввод.
                 _ => {

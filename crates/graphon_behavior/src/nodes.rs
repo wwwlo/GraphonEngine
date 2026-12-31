@@ -2915,6 +2915,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
     defs.extend(crate::anim_nodes::anim_defs());
     // Связь графов поверх BgHost (бой/навигация — домен graphon_app)
     defs.extend(crate::nav_nodes::nav_defs());
+    defs.extend(crate::variable_nodes::definitions());
     defs
 }
 

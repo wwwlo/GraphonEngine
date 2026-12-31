@@ -149,6 +149,8 @@ pub enum MetaKind {
     DecalMaterial,
     /// Визуальный скрипт (.geb, этап 23b): узловой граф поведения.
     BehaviorGraph,
+    GameplaySchema,
+    GameplayProfile,
     /// Игровой UI (.gui, Этап 2 docs/ui.md): дерево элементов + компоненты
     /// (LyShine-модель); дизайнер — панель «Интерфейс», рантайм — UiRuntime.
     UiDocument,
@@ -228,6 +230,8 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "gmat" => Some(MetaKind::Material),
         "gdm" => Some(MetaKind::DecalMaterial),
         "geb" => Some(MetaKind::BehaviorGraph),
+        "gcs" => Some(MetaKind::GameplaySchema),
+        "gcp" => Some(MetaKind::GameplayProfile),
         "gui" => Some(MetaKind::UiDocument),
         "wgsl" => Some(MetaKind::ShaderCode),
         "gsf" => Some(MetaKind::ShaderFunction),
@@ -1364,6 +1368,11 @@ impl AssetRegistry {
     }
 
     /// Путь ассета по uid (None — не найден).
+    pub(crate) fn ambiguous_uids(&self) -> std::collections::HashSet<u64> {
+        let mut seen = std::collections::HashSet::with_capacity(self.by_path.len());
+        self.by_path.values().copied().filter(|uid| !seen.insert(*uid)).collect()
+    }
+
     pub fn path_of(&self, uid: u64) -> Option<&str> {
         self.by_uid.get(&uid).map(String::as_str)
     }
@@ -1741,6 +1750,18 @@ mod tests {
     }
 
     /// Не-ассетные расширения мимо meta_kind_of (включая сами .meta).
+    #[test]
+    fn component_assets_have_distinct_indexed_browser_kinds() {
+        use crate::content_browser::{classify, AssetKind};
+        for (name, meta, kind) in [
+            ("Door.GCS", MetaKind::GameplaySchema, AssetKind::GameplaySchema),
+            ("SteelDoor.gcp", MetaKind::GameplayProfile, AssetKind::GameplayProfile),
+        ] {
+            assert_eq!(meta_kind_of(name), Some(meta));
+            assert_eq!(classify(name), Some(kind));
+        }
+    }
+
     #[test]
     fn meta_kind_by_extension() {
         assert_eq!(meta_kind_of("x.glb"), Some(MetaKind::Mesh));

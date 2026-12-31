@@ -34,6 +34,7 @@ pub mod simulation_nodes;
 pub mod spline_nodes;
 pub mod testutil;
 pub mod time_nodes;
+mod variable_nodes;
 pub mod vehicle;
 pub mod vehicle_api_nodes;
 pub mod vehicle_camera;
@@ -59,9 +60,9 @@ pub use host::{
 };
 pub use model::{
     data_in, data_out, effective_tick_interval, exec_port, normalize_tick_interval, BehaviorGraph,
-    BgEdge, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType, BgParamValue, BgPort,
-    BgSigPort, BgType, BgValue, BgVar, GraphSignature, BG_MAX_TICK_INTERVAL, BG_VERSION, EXEC_IN,
-    EXEC_NEXT,
+    BgComponentField, BgEdge, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
+    BgParamValue, BgPort, BgSigPort, BgType, BgValue, BgVar, GraphSignature, BG_MAX_TICK_INTERVAL,
+    BG_VERSION, EXEC_IN, EXEC_NEXT,
 };
 pub use nodes::core_registry;
 pub use registry::{

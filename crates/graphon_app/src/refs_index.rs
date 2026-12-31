@@ -29,6 +29,7 @@ pub struct RefsIndex {
     pub(crate) raw_mask_sources: HashMap<String, HashMap<String, bool>>,
     /// Diagnostics belong to their author; an unrelated broken asset must not pollute a Player build.
     pub(crate) diagnostics: HashMap<String, Vec<String>>,
+    pub(crate) component_errors: HashMap<String, Vec<String>>,
     /// Ассет → сцены/префабы, которые его используют.
     pub users_of: HashMap<String, Vec<String>>,
     /// Сцена/префаб → используемые ассеты.
@@ -40,6 +41,8 @@ fn next_build_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
+
+mod component_assets;
 
 impl RefsIndex {
     pub(crate) fn build_id(&self) -> u64 {
@@ -180,7 +183,8 @@ impl RefsIndex {
         // ссылки нод (LoadScene и пр.) — тот же сбор по YAML.
         let mut behaviors = Vec::new();
         walk_behavior_graphs(root, "", &mut behaviors);
-        for rel in behaviors {
+        let component_types = component_assets::index_component_assets(root, registry, &behaviors, &mut index);
+        for rel in behaviors.into_iter().filter(|p| p.to_ascii_lowercase().ends_with(".geb")) {
             let path = root.join(&rel);
             let Ok(text) = std::fs::read_to_string(&path) else {
                 log::warn!("индекс ссылок: {rel} не читается");
@@ -271,7 +275,8 @@ impl RefsIndex {
                 }
             }
             let mut warnings = scene.warnings.clone();
-            uses.extend(node_dependencies(&scene, registry, &mut warnings));
+            let mut component_errors = Vec::new();
+            uses.extend(node_dependencies(&scene, &component_types, registry, &mut warnings, &mut component_errors));
             // A variant links to its base even when it overrides nothing. Preserve the
             // direct authoring edge and inspect the effective model for newly introduced assets.
             if rel.ends_with(".gesp") {
@@ -285,7 +290,7 @@ impl RefsIndex {
                             let source = GesRef { uid: 0, path: rel.clone() };
                             match crate::world::prefab_graph::index_at(registry, root, &source) {
                                 Ok(resolved) => {
-                                    uses.extend(node_dependencies(&resolved.template, registry, &mut warnings));
+                                    uses.extend(node_dependencies(&resolved.template, &component_types, registry, &mut warnings, &mut component_errors));
                                     warnings.extend(resolved.template.warnings);
                                 }
                                 Err(e) => warnings.push(format!("{rel}: {e}")),
@@ -402,7 +407,7 @@ impl RefsIndex {
                 let cached = templates.entry(source.clone()).or_insert_with(|| -> Result<_, String> {
                     let asset = GesRef { uid: 0, path: source.clone() };
                     let template = crate::world::prefab_graph::index_at(registry, root, &asset)?.template;
-                    let baseline: std::collections::HashSet<_> = node_dependencies(&template, registry, &mut Vec::new()).into_iter().collect();
+                    let baseline: std::collections::HashSet<_> = node_dependencies(&template, &component_types, registry, &mut Vec::new(), &mut Vec::new()).into_iter().collect();
                     Ok((template, baseline))
                 });
                 match cached {
@@ -413,7 +418,7 @@ impl RefsIndex {
                             Ok(()) => {
                                 // Base dependencies remain on the template edge. Record
                                 // only additional edges introduced by this particular instance.
-                                uses.extend(node_dependencies(&effective, registry, &mut warnings)
+                                uses.extend(node_dependencies(&effective, &component_types, registry, &mut warnings, &mut component_errors)
                                     .into_iter().filter(|asset| !baseline.contains(asset)));
                                 warnings.extend(effective.warnings.drain(warning_count..));
                             }
@@ -423,6 +428,7 @@ impl RefsIndex {
                     Err(e) => warnings.push(format!("экземпляр {}: {e}", inst.id)),
                 }
             }
+            index.record_component_errors(&rel, component_errors);
             index.record_warnings(&rel, warnings);
             let cooked_dependencies: std::collections::HashSet<_> = uses.iter().cloned().collect();
             for asset in scene
@@ -524,6 +530,13 @@ impl RefsIndex {
         }
     }
 
+    fn record_component_errors(&mut self, owner: &str, mut errors: Vec<String>) {
+        if errors.is_empty(){return;}
+        errors.sort();errors.dedup();
+        self.record_warnings(owner,errors.clone());
+        self.component_errors.insert(owner.to_owned(),errors);
+    }
+
     fn record_warnings(&mut self, owner: &str, warnings: Vec<String>) {
         if !warnings.is_empty() {
             let entries = self.diagnostics.entry(owner.to_owned()).or_default();
@@ -551,7 +564,7 @@ fn resolved_edge(registry: &AssetRegistry, asset: &GesRef, warnings: &mut Vec<St
 
 /// Index the effective node model, not arbitrary strings inside YAML patches.
 /// Both ordinary authoring and patched instances go through this exact visitor.
-fn node_dependencies(scene: &SceneData, registry: &AssetRegistry, warnings: &mut Vec<String>) -> Vec<String> {
+fn node_dependencies(scene: &SceneData, component_types: &component_assets::ComponentTypes, registry: &AssetRegistry, warnings: &mut Vec<String>, errors: &mut Vec<String>) -> Vec<String> {
     let mut uses: Vec<_> = [
         scene.file_mesh_refs(), scene.texture_refs(), scene.shader_refs(),
         scene.material_refs(), scene.data_texture_refs(), scene.behavior_graph_refs(),
@@ -575,6 +588,12 @@ fn node_dependencies(scene: &SceneData, registry: &AssetRegistry, warnings: &mut
             if let graphon_render::shader_graph::SgParamValue::Texture(t) = value {
                 uses.extend(asset_rel_from_key(&t.path));
             }
+        }
+        for name in o.gameplay.keys() {
+            uses.extend(component_types.lookup(name, o.component_metadata.linked_schema(name), registry, errors));
+        }
+        for (name, profile) in o.component_metadata.profile_refs() {
+            uses.extend(component_types.profile(name,o.component_metadata.linked_schema(name),registry,profile,errors));
         }
         for value in o.gameplay.values().flat_map(|fields| fields.values()) {
             value.visit_references(&mut |reference| {
@@ -800,7 +819,7 @@ fn walk_behavior_graphs(root: &Path, rel: &str, out: &mut Vec<String>) {
         };
         if ft.is_dir() {
             walk_behavior_graphs(root, &child, out);
-        } else if name.ends_with(".geb") {
+        } else if matches!(Path::new(&name).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("geb" | "gcs" | "gcp")) {
             out.push(child);
         }
     }
@@ -891,9 +910,9 @@ fn register_uses(index: &mut RefsIndex, rel: &str, mut uses: Vec<String>) {
 /// ссылок нод: ложные срабатывания для сборщика безвредны (файла нет —
 /// предупреждение), а новые типы нод (LoadScene и пр.) покрываются сразу.
 fn asset_strings_from_yaml(text: &str) -> Vec<String> {
-    const EXTS: [&str; 31] = [
+    const EXTS: [&str; 33] = [
         ".png", ".jpg", ".jpeg", ".tga", ".exr", ".hdr", ".wav", ".ogg", ".mp3", ".flac", ".glb",
-        ".gltf", ".blend", ".gem", ".ges", ".gesp", ".gsg", ".gmat", ".gdm", ".geb", ".gsf",
+        ".gltf", ".blend", ".gem", ".ges", ".gesp", ".gsg", ".gmat", ".gdm", ".geb", ".gcs", ".gcp", ".gsf",
         ".wgsl", ".gean", ".gskel", ".gesk", ".geseq", ".gui", ".guivm", ".guit", ".ktx2",
         ".ggrass",
     ];

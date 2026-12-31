@@ -508,11 +508,12 @@ impl EditorUi {
         // FPS: экспоненциальное среднее, при первом кадре — сразу значение.
         let fps = if frame_dt > 1e-5 { 1.0 / frame_dt } else { 0.0 };
         let session = &mut self.session;
-        if session.gameplay_schemas.is_none() && session.details.open && session.selected.is_some()
+        if world.component_schemas.is_none() && session.gameplay_schemas.is_none()
+            && session.details.open && session.selected.is_some()
         {
-            session.gameplay_schemas = Some(crate::scene::GameplaySchemaRegistry::load_dir(
-                std::path::Path::new("assets/gameplay_components"),
-            ));
+            if let Err(error) = world.reload_component_schemas_in(std::path::Path::new("assets")) {
+                session.gameplay_schemas = Some(Err(error));
+            }
         }
         crate::editor::fog_editor::poll(world, session);
         session.fps_ema = if session.fps_ema <= 0.0 {
@@ -849,6 +850,7 @@ impl EditorUi {
                     &previews,
                     workspace.browser,
                 );
+                crate::content_browser::component_assets::show(ctx, world, session);
                 main_float_ui(ctx, world, session);
                 history_float_ui(ctx, world, session);
                 anim_float_ui(ctx, world, session);

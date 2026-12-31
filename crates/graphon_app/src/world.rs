@@ -157,6 +157,7 @@ mod cloud_thickness;
 mod fog_volume;
 mod footsteps;
 mod object_components;
+mod linked_components;
 use object_components::{missing_component_graph_uid,load_component_graph_asset};
 mod graphs;
 mod hierarchy;
@@ -1797,6 +1798,12 @@ pub struct World {
     camera_control_enabled: bool,
     /// Текущий доступный объект по лучу камеры, только в Play.
     component_ranges: object_components::InteractionRanges,
+    /// Resolved project metadata; never polled or read from disk by frame ticks.
+    pub(crate) component_schemas: Option<Arc<crate::scene::GameplaySchemaRegistry>>,
+    /// Last serialized inputs, distinct from mutable Behavior runtime variables.
+    component_inputs: HashMap<u64, BTreeMap<u64, linked_components::Inputs>>,
+    // The executing PlayBg may temporarily belong to a worker or sit outside the queue.
+    component_property_writes: HashMap<(u64,u64,u64),linked_components::Inputs>,
     interaction_focus: Option<interaction::InteractionFocus>,
     /// Ephemeral Play-only 3D inspection; authoring remains in Inspect.gcs.
     inspect_session: Option<inspect::InspectSession>,
@@ -3215,6 +3222,9 @@ impl crate::behavior_graph::BgHost for World {
     ) -> Option<crate::behavior_graph::BgValue> {
         use crate::behavior_graph::BgValue;
         use crate::scene::GameplayValue;
+        if self.uses_linked_property(entity, component) {
+            return self.linked_property_get(entity, component, property);
+        }
         let value = self
             .instances
             .iter()
@@ -3248,6 +3258,9 @@ impl crate::behavior_graph::BgHost for World {
         }
         use crate::behavior_graph::BgValue;
         use crate::scene::GameplayValue;
+        if self.uses_linked_property(entity, component) {
+            return self.linked_property_set(entity, component, property, value);
+        }
         let fields = self
             .instances
             .iter_mut()

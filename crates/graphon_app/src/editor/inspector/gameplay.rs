@@ -4,7 +4,7 @@
 use super::*;
 use crate::scene::{GameplayPropertySchema, GameplaySchemaRegistry, GameplayValue};
 
-fn gameplay_value_row(
+pub(crate) fn gameplay_value_row(
     ui: &mut egui::Ui,
     world: &World,
     value: &mut GameplayValue,
@@ -118,6 +118,8 @@ fn gameplay_value_row(
                         min: None,
                         max: None,
                         element_default: None,
+                        tooltip: String::new(),
+                        formerly: Vec::new(),
                     };
                     dirty |= gameplay_value_row(ui, world, entry, &nested);
                 });
@@ -208,3 +210,10 @@ pub(super) fn gameplay_fields_ui(
         ui.colored_label(egui::Color32::YELLOW, error);
     }
 }
+
+#[cfg(test)]
+#[path = "generated_component_tests.rs"]
+mod generated_component_tests;
+
+#[path = "generated_component.rs"]
+pub(super) mod generated;

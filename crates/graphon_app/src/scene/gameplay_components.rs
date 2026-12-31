@@ -5,7 +5,8 @@
 use super::GesRef;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::Path;
+#[path = "linked_gameplay_schema.rs"]
+mod linked;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
@@ -107,6 +108,10 @@ pub fn remap_gameplay_entities(
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GameplayPropertySchema {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tooltip: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formerly: Vec<String>,
     #[serde(default)]
     pub label: String,
     pub default: GameplayValue,
@@ -146,8 +151,10 @@ impl GameplayPropertySchema {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct GameplaySchema {
+    #[serde(default)]
+    pub behavior: Option<GesRef>,
     pub name: String,
     #[serde(default)]
     pub label: String,
@@ -209,44 +216,23 @@ impl GameplaySchema {
 #[derive(Clone, Debug, Default)]
 pub struct GameplaySchemaRegistry {
     pub schemas: BTreeMap<String, GameplaySchema>,
+    pub profiles: super::GameplayProfileRegistry,
+    schema_refs: BTreeMap<String, GesRef>,
+    linked: linked::BoundGraphs,
+    diagnostics: BTreeMap<String, String>,
 }
 
 impl GameplaySchemaRegistry {
-    pub fn load_dir(dir: &Path) -> Result<Self, String> {
-        let mut registry = Self::default();
-        if !dir.is_dir() {
-            return Ok(registry);
-        }
-        let mut files = std::fs::read_dir(dir)
-            .map_err(|error| format!("{}: {error}", dir.display()))?
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        files.sort();
-        for path in files {
-            if path.extension().and_then(|part| part.to_str()) != Some("gcs") {
-                continue;
-            }
-            let source = std::fs::read_to_string(&path)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            let schema: GameplaySchema = serde_yaml_ng::from_str(&source)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            schema
-                .validate_definition()
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            if registry
-                .schemas
-                .insert(schema.name.clone(), schema)
-                .is_some()
-            {
-                return Err(format!("дублирующаяся схема в {}", path.display()));
-            }
-        }
-        Ok(registry)
-    }
-
     pub fn instantiate(&self, name: &str) -> Option<GameplayFields> {
-        self.schemas.get(name).map(GameplaySchema::defaults)
+        if self.diagnostic(name).is_some() {
+            return None;
+        }
+        let schema = self.schemas.get(name)?;
+        Some(if schema.behavior.is_some() {
+            GameplayFields::new()
+        } else {
+            schema.defaults()
+        })
     }
 }
 
@@ -326,12 +312,15 @@ properties:
     #[test]
     fn new_schema_field_does_not_invalidate_old_component() {
         let schema = GameplaySchema {
+            behavior: None,
             name: "Custom".into(),
             label: String::new(),
             description: String::new(),
             properties: BTreeMap::from([(
                 "new_field".into(),
                 GameplayPropertySchema {
+                    tooltip: String::new(),
+                    formerly: Vec::new(),
                     label: String::new(),
                     default: GameplayValue::Bool(true),
                     min: None,

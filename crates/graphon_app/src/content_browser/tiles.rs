@@ -444,6 +444,8 @@ pub(crate) fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::Material => "Материал",
         AssetKind::DecalMaterial => "Материал декали",
         AssetKind::BehaviorGraph => "Визуальный скрипт",
+        AssetKind::GameplaySchema => "Тип компонента",
+        AssetKind::GameplayProfile => "Профиль компонента",
         AssetKind::UiDocument => "Интерфейс",
         AssetKind::ShaderCode => "Шейдер (wgsl)",
         AssetKind::ShaderFunction => "Шейдер-функция",
@@ -637,7 +639,7 @@ fn entry_ui(
         AssetKind::DeformableAsset
         | AssetKind::DeformableMaterial
         | AssetKind::SdfCollider
-        | AssetKind::ColorLut => data_asset_tile(ui, world, session, e),
+        | AssetKind::GameplaySchema | AssetKind::GameplayProfile | AssetKind::ColorLut => data_asset_tile(ui, world, session, e),
         AssetKind::Folder => folder_tile(ui, world, session, e),
         AssetKind::Mesh => mesh_entry_tiles(ui, world, session, previews, e),
         AssetKind::Texture => texture_tile(ui, world, session, e),
@@ -1592,5 +1594,9 @@ fn data_asset_tile(
 ) {
     let rel = e.rel.clone();
     let resp = e.frame(ui, session, &e.name, |p, rect| paint_scene_big(p, rect));
+    if matches!(e.kind, AssetKind::GameplaySchema | AssetKind::GameplayProfile) && resp.double_clicked() {
+        let result = super::component_assets::open(ui.ctx(), world, session, e.kind, &rel);
+        if let Err(error) = result { session.add_toast(crate::toast::Kind::Warn, error); }
+    }
     tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }

@@ -1575,6 +1575,8 @@ fn reference_documents(root: &Path) -> Result<Vec<String>, String> {
                             | "gsf"
                             | "gsm"
                             | "geb"
+                            | "gcs"
+                            | "gcp"
                             | "gui"
                             | "guivm"
                             | "guit"

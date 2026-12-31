@@ -268,6 +268,7 @@ impl World {
         self.assets.rescan(root);
         self.asset_db = crate::asset_db::AssetDatabase::scan(root);
         self.reload_component_graphs_after_rescan(root);
+        self.refresh_linked_catalog(root);
         self.refresh_asset_consumers_in(root);
     }
 
@@ -312,6 +313,9 @@ impl World {
         }
         for path in &changes.removed {
             if path.to_ascii_lowercase().ends_with(".geb"){self.on_component_graph_removed(path);}
+        }
+        if changes.removed.iter().chain(&changes.upserted).any(|p|Self::linked_asset_extension(p)) {
+            self.refresh_linked_catalog(root);
         }
         Ok(changes)
     }
@@ -371,6 +375,17 @@ impl World {
         self.asset_db.remove_and_persist(root, rel);
         if rel.to_ascii_lowercase().ends_with(".geb"){self.on_component_graph_removed(rel);}
         self.assets.remove_record(rel);
+        if Self::linked_asset_extension(rel){self.refresh_linked_catalog(root);}
+    }
+
+    fn linked_asset_extension(path:&str)->bool{
+        std::path::Path::new(path).extension().and_then(|x|x.to_str())
+            .is_some_and(|ext| ["gcs","gcp","geb"].iter().any(|e|ext.eq_ignore_ascii_case(e)))
+    }
+    fn refresh_linked_catalog(&mut self,root:&std::path::Path){
+        if self.component_schemas.is_some(){
+            if let Err(e)=self.reload_component_schemas_in(root){log::warn!("Компоненты: {e}");}
+        }
     }
 
     /// Reimport a live filesystem change and synchronize the searchable index.
@@ -497,7 +512,16 @@ impl World {
         if rel.to_ascii_lowercase().ends_with(".geb"){
             let result=self.reimport_component_graph(root,rel);
             self.refresh_asset_record_in(root,rel);
+            if self.component_schemas.is_some() {
+                let catalog=self.reload_component_schemas_in(root);
+                return result.and(catalog);
+            }
             return result;
+        }
+        if Self::linked_asset_extension(rel) {
+            self.refresh_asset_record_in(root,rel);
+            if self.component_schemas.is_some(){self.reload_component_schemas_in(root)?;}
+            return Ok(());
         }
         if rel.ends_with(".gstyle") {
             return super::ui::reload_ui_style_if_active(self, rel);

@@ -418,7 +418,7 @@ impl KindFilters {
             AssetKind::Material | AssetKind::DecalMaterial | AssetKind::DeformableMaterial => {
                 &mut self.material
             }
-            AssetKind::BehaviorGraph => &mut self.behavior,
+            AssetKind::BehaviorGraph | AssetKind::GameplaySchema | AssetKind::GameplayProfile => &mut self.behavior,
             AssetKind::UiDocument => &mut self.ui,
             AssetKind::Curve => &mut self.curve,
             AssetKind::InputMap => &mut self.input_map,
@@ -519,6 +519,8 @@ pub enum AssetKind {
     /// Визуальный скрипт .geb (этап 23b): двойной клик — редактор скрипта,
     /// драг на выделенный объект — назначить сущности.
     BehaviorGraph,
+    GameplaySchema,
+    GameplayProfile,
     /// Игровой UI .gui (Этап 2, docs/ui.md): двойной клик — дизайнер
     /// «Интерфейс»; рантайм читает ссылку из настроек сцены (ui_doc).
     UiDocument,
@@ -721,6 +723,8 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gmat" => Some(AssetKind::Material),
         "gdm" => Some(AssetKind::DecalMaterial),
         "geb" => Some(AssetKind::BehaviorGraph),
+        "gcs" => Some(AssetKind::GameplaySchema),
+        "gcp" => Some(AssetKind::GameplayProfile),
         "gui" => Some(AssetKind::UiDocument),
         "wgsl" => Some(AssetKind::ShaderCode),
         "gsf" => Some(AssetKind::ShaderFunction),
@@ -754,6 +758,7 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
             "shader_graphs"
         }
         AssetKind::BehaviorGraph => "behaviors",
+        AssetKind::GameplaySchema | AssetKind::GameplayProfile => "gameplay_components",
         AssetKind::UiDocument => "ui",
         AssetKind::Curve => "curves",
         AssetKind::InputMap => "input",
@@ -896,6 +901,7 @@ fn last_seg(rel: &str) -> &str {
 
 // === этап R7: механический вынос без изменения логики ===
 pub(crate) mod asset_ops;
+pub(crate) mod component_assets;
 mod folder_ui;
 mod tree_navigation;
 use crate::tree_controls::{DropZone, SelectionMode, TreeAction, TreeFocus};
@@ -971,6 +977,7 @@ fn sg_canvas_surface(session: &EditorSession) -> Option<egui::Rect> {
 /// Состояние Content Browser (живёт в [`crate::editor::EditorSession`]).
 #[derive(Default)]
 pub struct Browser {
+    component_asset: Option<component_assets::AssetDraft>,
     /// Панель показана (Ctrl+B; F1 прячет весь UI — см. session.visible).
     pub open: bool,
     /// Прикреплена нижним доком (этап 29); false — плавающее окно.

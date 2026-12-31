@@ -199,11 +199,8 @@ impl BehaviorGraph {
                 continue;
             };
             for spec in def.params() {
-                let want = match spec.options {
-                    Some(BgParamOptions::GraphVarF32) => BgType::F32,
-                    Some(BgParamOptions::GraphVarBool) => BgType::Bool,
-                    Some(BgParamOptions::GraphVarVec3) => BgType::Vec3,
-                    _ => continue,
+                let Some(want) = spec.options.and_then(BgParamOptions::graph_var_type) else {
+                    continue;
                 };
                 let Some(BgParamValue::Str(var)) = n.params.get(spec.name) else {
                     continue; // обязательность/тип уже проверены

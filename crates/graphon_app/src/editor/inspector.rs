@@ -253,6 +253,7 @@ mod camera_post;
 mod camera_post_tests;
 mod deformable;
 mod gameplay;
+pub(crate) use gameplay::gameplay_value_row;
 mod inspect_camera;
 mod inspect_particles;
 mod inspect_world;

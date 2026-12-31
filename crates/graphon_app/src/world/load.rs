@@ -91,7 +91,10 @@ impl World {
     }
 
     /// Commit staged runtime without rerunning scene migrations or resetting audio.
-    pub(super) fn install_prepared_world(&mut self, prepared: Self) {
+    pub(super) fn install_prepared_world(&mut self, mut prepared: Self) {
+        if prepared.component_schemas.is_none() {
+            prepared.adopt_component_catalog(self);
+        }
         let render = self.render_prefs();
         let behavior_mt = self.behavior_multithreading;
         let behavior_threads = self.behavior_worker_threads;
@@ -667,6 +670,9 @@ impl World {
             player_control_epoch: 0,
             camera_control_enabled: true,
             component_ranges: Default::default(),
+            component_schemas: None,
+            component_inputs: Default::default(),
+            component_property_writes: Default::default(),
             interaction_focus: None,
             inspect_session: None,
             play_fixed_input_state: crate::input::InputState::default(),

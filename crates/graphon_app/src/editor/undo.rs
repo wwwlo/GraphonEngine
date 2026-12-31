@@ -1237,12 +1237,13 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ref after,
         } => {
             if world.simulation_behavior_assignment_locked(before.id)
-                && (before.behavior_graph!=after.behavior_graph || before.active_graph_slots()!=after.active_graph_slots()) {
+                && (before.behavior_graph!=after.behavior_graph || before.active_graph_slots()!=after.active_graph_slots()
+                        || world.linked_component_assignment_changed(before,after)) {
                 return Err("Назначение графа заблокировано переходом A-Life".into());
             }
             replace_at(&mut world.instances, idx, before, after, "индекс", undo)?;
             if world.playing && (before.behavior_graph != after.behavior_graph
-                || before.component_metadata != after.component_metadata
+                || before.component_metadata != after.component_metadata || before.gameplay != after.gameplay
                 || before.interactable != after.interactable) {
                 let owner=world.instances[idx].id;
                 world.sync_object_components(owner);

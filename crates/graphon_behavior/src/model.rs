@@ -330,9 +330,23 @@ pub enum BgParamOptions {
     GraphVarVec3,
     /// Имя логической переменной графа.
     GraphVarBool,
+    GraphVarEntity,
+    GraphVarStr,
 }
 
 impl BgParamOptions {
+    /// Variable-reference metadata shared by compilation, the node picker and rename.
+    pub const fn graph_var_type(self) -> Option<BgType> {
+        match self {
+            Self::GraphVarF32 => Some(BgType::F32),
+            Self::GraphVarBool => Some(BgType::Bool),
+            Self::GraphVarVec3 => Some(BgType::Vec3),
+            Self::GraphVarEntity => Some(BgType::Entity),
+            Self::GraphVarStr => Some(BgType::Str),
+            _ => None,
+        }
+    }
+
     /// Допустимые операции сравнения (serde-имена v1 CompareOp — паритет
     /// файлов: `op: Equal`).
     pub const ENUM_COMPARE: BgParamOptions = BgParamOptions::Enum(&["Less", "Greater", "Equal"]);
@@ -571,6 +585,23 @@ pub struct BgVar {
     pub value: BgValue,
 }
 
+/// Explicit per-instance inspector declaration. Type and default live in the variable.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BgComponentField {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tooltip: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f32>,
+    /// Former property keys in chronological order (old serialized overrides).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub formerly: Vec<String>,
+}
+
 /// Порт сигнатуры графа: вход/выход «вызова как функции». Имя порта —
 /// имя переменной графа (интерфейс над переменными): вызывающий пишет
 /// вход в переменную подграфа, выход читает из неё же.
@@ -617,6 +648,9 @@ pub struct BehaviorGraph {
     pub lod_interval: f32,
     #[serde(default)]
     pub vars: Vec<BgVar>,
+    /// Opt in by variable name. Absent for legacy graphs; locals stay private.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub component_fields: BTreeMap<String, BgComponentField>,
     /// Сигнатура: входы/выходы «вызова как функции» (имя = имя
     /// переменной). Пустая — граф не вызываемый по портам; старые файлы
     /// (без полей) читаются как пустая сигнатура, BG_VERSION не менялся.
@@ -640,11 +674,57 @@ impl BehaviorGraph {
             lod_distance: 0.0,
             lod_interval: 0.0,
             vars: Vec::new(),
+            component_fields: BTreeMap::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
             nodes: Vec::new(),
             edges: Vec::new(),
         }
+    }
+
+    pub fn validate_component_fields(&self) -> Result<(), String> {
+        if self.component_fields.is_empty() {
+            return Ok(());
+        }
+        let mut aliases = std::collections::BTreeSet::new();
+        for (name, field) in &self.component_fields {
+            let fail = |reason: &str| format!("поле компонента «{name}»: {reason}");
+            if name.trim().is_empty() || name.trim() != name {
+                return Err(fail("пустое имя или пробелы по краям"));
+            }
+            let mut vars = self.vars.iter().filter(|v| &v.name == name);
+            let value = &vars.next().ok_or_else(|| fail("нет переменной"))?.value;
+            if vars.next().is_some() {
+                return Err(fail("несколько переменных с таким именем"));
+            }
+            match value {
+                BgValue::F32(v) => {
+                    if !v.is_finite()
+                        || field.min.is_some_and(|min| !min.is_finite() || min > *v)
+                        || field.max.is_some_and(|max| !max.is_finite() || max < *v)
+                    {
+                        return Err(fail("неверный диапазон или значение по умолчанию"));
+                    }
+                }
+                _ if field.min.is_some() || field.max.is_some() => {
+                    return Err(fail("диапазон доступен только числовым полям"));
+                }
+                BgValue::Vec3(v) if !v.iter().all(|x| x.is_finite()) => {
+                    return Err(fail("вектор содержит нечисловое значение"));
+                }
+                _ => {}
+            }
+            for alias in &field.formerly {
+                if alias.trim().is_empty()
+                    || alias.trim() != alias
+                    || self.vars.iter().any(|v| v.name == *alias)
+                    || !aliases.insert(alias)
+                {
+                    return Err(fail("пустое или неоднозначное прежнее имя"));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Период тика с учётом дистанционного LOD.
@@ -717,6 +797,8 @@ impl BehaviorGraph {
     /// Каноническая запись .geb (узлы по id, рёбра по назначению) —
     /// byte-stable диффы в git, как у .ges/.gsg.
     pub fn to_geb_string(&self) -> Result<String, serde_yaml_ng::Error> {
+        self.validate_component_fields()
+            .map_err(<serde_yaml_ng::Error as serde::ser::Error>::custom)?;
         let mut g = self.clone();
         g.canonicalize();
         serde_yaml_ng::to_string(&g)
@@ -733,6 +815,7 @@ impl BehaviorGraph {
                 g.version, BG_VERSION
             ));
         }
+        g.validate_component_fields()?;
         g.tick_interval = normalize_tick_interval(g.tick_interval);
         g.lod_distance = normalize_lod_distance(g.lod_distance);
         g.lod_interval = normalize_tick_interval(g.lod_interval);
@@ -757,5 +840,70 @@ impl BehaviorGraph {
     /// Узел по id (линейный поиск; графы малы).
     pub fn node(&self, id: u64) -> Option<&BgNode> {
         self.nodes.iter().find(|n| n.id == id)
+    }
+}
+
+#[cfg(test)]
+mod component_field_tests {
+    use super::*;
+
+    fn sample() -> BehaviorGraph {
+        let mut g = BehaviorGraph::new("probe");
+        g.vars.push(BgVar {
+            name: "speed".into(),
+            value: BgValue::F32(4.0),
+        });
+        g
+    }
+
+    #[test]
+    fn legacy_exports_nothing_and_explicit_declarations_roundtrip() {
+        let mut g = sample();
+        let old = g.to_geb_string().unwrap();
+        assert!(!old.contains("component_fields:"));
+        assert_eq!(BehaviorGraph::from_geb_str(&old).unwrap(), g);
+        g.component_fields.insert(
+            "speed".into(),
+            BgComponentField {
+                label: "Speed".into(),
+                tooltip: "m/s".into(),
+                min: Some(0.0),
+                max: Some(20.0),
+                formerly: vec!["velocity".into()],
+            },
+        );
+        let saved = g.to_geb_string().unwrap();
+        assert_eq!(BehaviorGraph::from_geb_str(&saved).unwrap(), g);
+        assert!(saved.contains("component_fields:"));
+    }
+
+    #[test]
+    fn reject_invalid_or_ambiguous_declarations_on_load_and_save() {
+        let mut g = sample();
+        let old = g.to_geb_string().unwrap();
+        for invalid in [
+            "other: {}",
+            "speed: {min: 9}",
+            "speed: {max: .nan}",
+            "speed: {formerly: [speed]}",
+            "speed: {formerly: [old, old]}",
+        ] {
+            let raw = format!("{old}component_fields:\n  {invalid}\n");
+            assert!(BehaviorGraph::from_geb_str(&raw).is_err(), "{invalid}");
+        }
+        g.vars.push(BgVar {
+            name: "mode".into(),
+            value: BgValue::Bool(true),
+        });
+        for key in ["speed", "mode"] {
+            g.component_fields.insert(
+                key.into(),
+                BgComponentField {
+                    formerly: vec!["old".into()],
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(g.to_geb_string().is_err());
     }
 }

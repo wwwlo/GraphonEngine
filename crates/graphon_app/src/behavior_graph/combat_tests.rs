@@ -15,7 +15,21 @@ use std::sync::Arc;
 #[test]
 fn registry_core_plus_domain_count() {
     let core = graphon_behavior::core_registry();
-    assert_eq!(core.all().count(), 157, "состав реестра ядра");
+    assert_eq!(core.all().count(), 161, "состав реестра ядра");
+    // Four new typed component-field variable nodes are core nodes, not
+    // app-domain copies. Keep the exact count and ensure each ID is present.
+    for id in [
+        "get-var-entity",
+        "set-var-entity",
+        "get-var-str",
+        "set-var-str",
+    ] {
+        assert!(core.get(id).is_some(), "отсутствует узел ядра {id}");
+        assert!(
+            bg_registry().get(id).is_some(),
+            "отсутствует узел приложения {id}"
+        );
+    }
 
     let domain_count = [
         super::combat_defs(),

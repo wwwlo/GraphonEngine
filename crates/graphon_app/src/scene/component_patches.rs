@@ -152,6 +152,33 @@ pub(crate) fn component_diff(a: &SceneObject, b: &SceneObject, d: &mut Delta) {
         {
             graph_slots::diff(a, b, d);
         }
+        let names: BTreeSet<_> = a
+            .component_metadata
+            .profile_refs()
+            .chain(b.component_metadata.profile_refs())
+            .map(|(name, _)| name)
+            .collect();
+        for name in names {
+            let new = b.component_metadata.profile(name);
+            if a.component_metadata.profile(name) != new {
+                d.push((format!("component/profile/{}", escape(name)), yaml(new)));
+            }
+        }
+        let names: BTreeSet<_> = a
+            .component_metadata
+            .linked_schema_refs()
+            .chain(b.component_metadata.linked_schema_refs())
+            .map(|(name, _)| name)
+            .collect();
+        for name in names {
+            let new = b.component_metadata.linked_schema(name);
+            if a.component_metadata.linked_schema(name) != new {
+                d.push((
+                    format!("component/linked_schema/{}", escape(name)),
+                    yaml(new),
+                ));
+            }
+        }
         let before: BTreeSet<_> = a.component_metadata.prefab_disabled().collect();
         let after: BTreeSet<_> = b.component_metadata.prefab_disabled().collect();
         for id in before.symmetric_difference(&after) {
@@ -190,6 +217,10 @@ macro_rules! component_properties {
                 match family {
                     "graph_add" | "graph_remove" | "graph_set" => {
                         graph_field(&self.component_metadata, &self.behavior_graph, key)
+                    }
+                    "profile" => Some(yaml(self.component_metadata.profile(&unescape(key)?))),
+                    "linked_schema" => {
+                        Some(yaml(self.component_metadata.linked_schema(&unescape(key)?)))
                     }
                     "enabled" => Some(yaml(
                         self.component_metadata.prefab_enabled(key.parse().ok()?),
@@ -239,6 +270,18 @@ macro_rules! component_properties {
                             key,
                             v,
                         )
+                    }
+                    "profile" => {
+                        let profile = serde_yaml_ng::from_value(v.clone()).ok()?;
+                        self.component_metadata
+                            .set_profile(&unescape(key)?, profile);
+                        Some(())
+                    }
+                    "linked_schema" => {
+                        let linked_schema = serde_yaml_ng::from_value(v.clone()).ok()?;
+                        self.component_metadata
+                            .set_linked_schema(&unescape(key)?, linked_schema);
+                        Some(())
                     }
                     "enabled" => {
                         self.component_metadata

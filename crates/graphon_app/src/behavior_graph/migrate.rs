@@ -63,6 +63,7 @@ pub fn from_value(probe: serde_yaml_ng::Value) -> Result<BehaviorGraph, String> 
         lod_distance: 0.0,
         lod_interval: 0.0,
         vars: g.vars,
+        component_fields: Default::default(),
         inputs: Vec::new(),
         outputs: Vec::new(),
         nodes: g.nodes.into_iter().map(node_v2).collect(),

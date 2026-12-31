@@ -8,6 +8,8 @@ use graphon_simulation::{SubsystemCompletion, SubsystemKey, SubsystemOperation, 
 pub struct SuspendedBehavior {
     pub node_uid: u64,
     pub graph_uid: u64,
+    #[serde(default)]
+    component_id: u64,
     graph_definition: String,
     checkpoint: BgSuspensionCheckpoint,
     captured_at: f32,
@@ -44,18 +46,19 @@ pub(super) fn behavior_key(id: AgentId) -> SubsystemKey {
         channel: SimulationChannel::Behavior,
     }
 }
-fn assignment(world: &World, node: u64) -> Result<u64, String> {
+fn assignment(world: &World, node: u64) -> Result<crate::scene::ComponentGraphSlot, String> {
     let object = world
         .instances
         .iter()
         .find(|o| o.id == node)
         .ok_or("missing Behavior mesh")?;
-    let [uid] = object.behavior_graph.as_slice() else {
+    if object.behavior_graph.len()>1 {
         return Err("Behavior LOD requires one assigned graph".into());
-    };
-    if !object.active_graph_slots().iter().any(|slot|slot.uid==*uid){
-        return Err("Behavior component is disabled".into());
     }
+    let slots=world.authored_runtime_slots(object);
+    let [slot]=slots.as_slice() else {
+        return Err("Behavior LOD requires one enabled component graph".into());
+    };
     if !object.enabled
         || world
             .prefab_instances
@@ -64,10 +67,11 @@ fn assignment(world: &World, node: u64) -> Result<u64, String> {
     {
         return Err("Behavior LOD requires an enabled standalone mesh".into());
     }
-    Ok(*uid)
+    Ok(*slot)
 }
 fn capture(world: &World, node: u64) -> Result<SuspendedBehavior, String> {
-    let uid = assignment(world, node)?;
+    let slot = assignment(world, node)?;
+    let uid=slot.uid;
     let mut entries = world.play_bg.iter().filter(|p| p.entity == node);
     let entry = entries.next().ok_or("missing live Behavior graph")?;
     if entries.next().is_some()
@@ -101,6 +105,7 @@ fn capture(world: &World, node: u64) -> Result<SuspendedBehavior, String> {
     let state = SuspendedBehavior {
         node_uid: node,
         graph_uid: uid,
+        component_id: slot.id,
         graph_definition: serde_yaml_ng::to_string(graph).map_err(|e| e.to_string())?,
         checkpoint,
         captured_at: world.play_time_s,
@@ -111,7 +116,9 @@ fn capture(world: &World, node: u64) -> Result<SuspendedBehavior, String> {
 }
 fn recreate(world: &mut World, state: &SuspendedBehavior) -> Result<(), String> {
     let node = state.node_uid;
-    if assignment(world, node)? != state.graph_uid || world.play_bg.iter().any(|p| p.entity == node)
+    let slot=assignment(world,node)?;
+    if slot.uid != state.graph_uid || !crate::scene::object_components::matches_saved_component(slot.id,state.component_id)
+        || world.play_bg.iter().any(|p| p.entity == node)
     {
         return Err("Behavior assignment or live runtime conflict".into());
     }
@@ -139,7 +146,7 @@ fn recreate(world: &mut World, state: &SuspendedBehavior) -> Result<(), String> 
         rt.pending.push((shifted, id));
     }
     world.play_bg.push_back(PlayBg {
-        component_id: world.instances.iter().find(|o|o.id==node).and_then(|o|o.active_graph_slots().first().copied()).map_or(0,|s|s.id),
+        component_id: slot.id,
         entity: node,
         graph_uid: state.graph_uid,
         plan,
@@ -266,7 +273,7 @@ impl SimulationSession {
                 .object(id)
                 .ok_or("missing Behavior owner")?;
             if state.node_uid != owner.payload().node_uid
-                || assignment(world, state.node_uid)? != state.graph_uid
+                || { let slot=assignment(world,state.node_uid)?; slot.uid!=state.graph_uid || !crate::scene::object_components::matches_saved_component(slot.id,state.component_id) }
             {
                 return Err("suspended Behavior node mismatch".into());
             }

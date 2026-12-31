@@ -954,6 +954,7 @@ impl World {
             .map_err(|e| format!("контент сейва: {e}"))?;
         let was_playing = self.playing;
         let mut world = Self::from_scene_in(&scene, &self.assets);
+        world.adopt_component_catalog(self);
         world.project = self.project.clone();
         world.project_path = self.project_path.clone();
         world.scene_path = self.scene_path.clone();
@@ -1193,20 +1194,23 @@ impl World {
         if save.runtime.bg.is_empty() {
             return;
         }
+        use crate::scene::object_components::{is_schema_slot,matches_saved_component};
         let reg = crate::behavior_graph::bg_registry();
         let mut play_bg = std::mem::take(&mut self.play_bg);
         for inst in &save.runtime.bg {
             if let Some(idx)=self.vehicle_object_index(inst.entity) {
                 let o=&self.instances[idx];
-                if (inst.component_id!=0 || o.behavior_graph.contains(&inst.graph_uid))
-                    && !o.active_graph_slots().iter().any(|slot|slot.uid==inst.graph_uid
-                        && (inst.component_id==0 || slot.id==inst.component_id)) {
+                if (inst.component_id!=0 || o.behavior_graph.contains(&inst.graph_uid) || self.has_linked_graph(o,inst.graph_uid))
+                    && !self.authored_runtime_slots(o).iter().any(|slot|slot.uid==inst.graph_uid
+                        && matches_saved_component(slot.id,inst.component_id)) {
                     continue;
                 }
+            } else if is_schema_slot(inst.component_id) {
+                continue; // A camera/group may not adopt an old mesh component runtime.
             }
             if !play_bg
                 .iter()
-                .any(|p| p.entity == inst.entity && p.graph_uid == inst.graph_uid && (inst.component_id==0 || p.component_id==inst.component_id))
+                .any(|p| p.entity == inst.entity && p.graph_uid == inst.graph_uid && matches_saved_component(p.component_id,inst.component_id))
             {
                 if self.behavior_graphs.contains_key(&inst.graph_uid)
                     && self.entity_exists(inst.entity)
@@ -1235,7 +1239,7 @@ impl World {
             }
             let Some(p) = play_bg
                 .iter_mut()
-                .find(|p| p.entity == inst.entity && p.graph_uid == inst.graph_uid && (inst.component_id==0 || p.component_id==inst.component_id))
+                .find(|p| p.entity == inst.entity && p.graph_uid == inst.graph_uid && matches_saved_component(p.component_id,inst.component_id))
             else {
                 continue;
             };

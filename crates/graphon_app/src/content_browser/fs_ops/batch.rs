@@ -96,6 +96,11 @@ fn source_member(root: &Path, old: String, new: String, group: usize) -> Result<
     }
     let source = root.join(&old);
     let kind = asset_ids::meta_kind_of(last_seg(&old));
+    if matches!(kind, Some(MetaKind::GameplaySchema | MetaKind::GameplayProfile))
+        && (asset_ids::meta_kind_of(last_seg(&new)) != kind
+            || !new.split('/').next().is_some_and(|p| p.eq_ignore_ascii_case("gameplay_components"))) {
+        return Err(format!("{new}: типы и профили компонентов должны оставаться в gameplay_components с исходным расширением"));
+    }
     let meta = asset_ids::meta_path_of(&source);
     let old_uid = if kind.is_some() {
         if metadata_if_exists(&meta)?.is_some() {
@@ -666,6 +671,17 @@ fn reference_plan(
                 .into(),
         );
     }
+    // A copied schema must not shadow the original type in the global catalog.
+    // Its declared name, not its filename, is the legacy key in scene data.
+    let mut cloned_types = HashMap::new();
+    if copy {
+        for m in refs.plan.members.iter().filter(|m| m.kind == Some(MetaKind::GameplaySchema)) {
+            let bytes=fs::read(root.join(&m.old)).map_err(|e|e.to_string())?;
+            let s:crate::scene::GameplaySchema=serde_yaml_ng::from_slice(&bytes).map_err(|e|e.to_string())?;
+            let new=format!("{}_copy_{:016x}",s.name,m.new_uid.ok_or("Копия .gcs без UID")?);
+            if cloned_types.insert(s.name,new).is_some(){return Err("Неоднозначный тип .gcs при копировании".into());}
+        }
+    }
     let mut result = Vec::new();
     for rel in reference_documents(root)? {
         if copy && refs.member(&rel).is_none() {
@@ -693,6 +709,22 @@ fn reference_plan(
             .unwrap_or_default()
             .to_ascii_lowercase();
         let mut handled_external = false;
+        let mut renamed_type=false;
+        if copy && !cloned_types.is_empty() {
+            if extension == "gcs" {
+                let name=yaml["name"].as_str().ok_or("Схема .gcs без имени")?;
+                if let Some(new)=cloned_types.get(name){yaml["name"]=Value::String(new.clone());renamed_type=true;}
+            } else if extension == "gcp" && yaml["schema"]["uid"].as_u64().and_then(|u|refs.by_uid.get(&u)).is_some_and(|m|m.kind==Some(MetaKind::GameplaySchema)) {
+                let name=yaml["component"].as_str().ok_or("Профиль без типа")?;
+                let new=cloned_types.get(name).ok_or("Профиль ссылается на другой тип")?;
+                yaml["component"]=Value::String(new.clone());renamed_type=true;
+            } else if matches!(extension.as_str(),"ges"|"gesp") && index.uses_of(&rel).iter()
+                .filter_map(|dep|refs.member(dep)).any(|m|m.kind==Some(MetaKind::GameplaySchema)) {
+                // Refuse to guess how a script, prefab patch or opaque extension
+                // addresses an old component name inside a duplicated scene.
+                return Err(format!("{rel}: скопируйте тип отдельно и назначьте новый тип экземпляру"));
+            }
+        }
         let changed = rewrite_yaml(
             &mut yaml,
             refs,
@@ -702,7 +734,7 @@ fn reference_plan(
             &mut handled_external,
         )
         .map_err(|e| format!("{rel}: {e}"))?;
-        if changed {
+        if changed || renamed_type {
             if !copy
                 && open_users
                     .iter()
@@ -714,7 +746,10 @@ fn reference_plan(
             }
             let after = serde_yaml_ng::to_string(&yaml).map_err(|e| format!("{rel}: {e}"))?;
             result.push(RefRewrite { rel, before, after });
-        } else if known_user && !handled_external {
+        } else if known_user && !handled_external && !(matches!(extension.as_str(),"ges"|"gesp") && index.uses_of(&rel).iter()
+            .filter(|dep| refs.under_group(dep)).all(|dep|dep.to_ascii_lowercase().ends_with(".gcs"))) {
+            // Moving a schema preserves its declared type. No scene rewrite is
+            // required for the implicit component-name edge.
             return Err(format!(
                 "{rel}: ссылка есть в индексе, но безопасный ретаргет не найден"
             ));

@@ -60,6 +60,8 @@ impl ComponentMetadata {
         self.prefab_disabled().eq(other.prefab_disabled())
             && self.prefab_surface_present() == other.prefab_surface_present()
             && self.graph_slots(uids) == other.graph_slots(uids)
+            && self.profile_refs().eq(other.profile_refs())
+            && self.linked_schema_refs().eq(other.linked_schema_refs())
             && self
                 .0
                 .as_deref()

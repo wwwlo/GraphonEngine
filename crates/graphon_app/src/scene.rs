@@ -50,6 +50,8 @@ pub use fog_medium::{
 };
 mod demo;
 mod gameplay_components;
+mod gameplay_profiles;
+pub use gameplay_profiles::*;
 pub mod gei;
 mod inventory;
 mod local_post_profile;

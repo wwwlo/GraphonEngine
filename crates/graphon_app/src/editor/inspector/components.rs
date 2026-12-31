@@ -41,6 +41,21 @@ fn schemas(s: &EditorSession) -> Option<&Schemas> {
     s.gameplay_schemas.as_ref().and_then(|r| r.as_ref().ok())
 }
 
+use super::gameplay::generated::Edit as GeneratedEdit;
+use crate::scene::{GameplayFields, GesRef};
+
+fn registry<'a>(world: &'a World, session: &'a EditorSession) -> Option<&'a Schemas> {
+    world
+        .component_schemas
+        .as_deref()
+        .or_else(|| schemas(session))
+}
+
+fn requires_assignment_guard(kind: &Kind, schemas: Option<&Schemas>) -> bool {
+    // When the declaration is missing, never assume a suspended component was data-only.
+    matches!(kind, Kind::GameplaySchema(name) if !schemas.and_then(|r|r.schemas.get(name)).is_some_and(|s|s.behavior.is_none()))
+}
+
 pub(super) fn add_ui(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -105,14 +120,15 @@ fn add_to_slots(
         let q = query.trim().to_lowercase();
         ui.data_mut(|d| d.insert_temp(qid, query));
         let fallback = Schemas::default();
-        let registry = schemas(session).unwrap_or(&fallback);
+        let registry = registry(world, session).unwrap_or(&fallback);
         egui::ScrollArea::vertical().id_salt(id.with("results")).max_height(165.).show(ui,|ui|{
             let mut found=false;
             for desc in ComponentRegistry::catalog(registry) {
                 let name=label(&desc.kind,Some(registry));
                 if !in_filter(&desc.kind,category) || !(q.is_empty() || name.to_lowercase().contains(&q) || desc.label.to_lowercase().contains(&q) || format!("{:?}",desc.kind).to_lowercase().contains(&q)) {continue;}
                 found=true;
-                let available=desc.multiple || slots.iter().any(|slot|matches!(slot,EntitySlot::Object(i) if !world.instances[*i].component_rows().iter().any(|r| r.kind==desc.kind)));
+                let assignment_locked=(desc.kind==Kind::BehaviorGraph || requires_assignment_guard(&desc.kind,Some(registry))) && slots.iter().any(|slot|matches!(slot,EntitySlot::Object(i) if world.simulation_behavior_assignment_locked(world.instances[*i].id)));
+                let available=!assignment_locked && (desc.multiple || slots.iter().any(|slot|matches!(slot,EntitySlot::Object(i) if !world.instances[*i].component_rows().iter().any(|r| r.kind==desc.kind))));
                 if ui.add_enabled(available,egui::Button::selectable(false,name)).clicked(){
                     choice=Some(desc.kind);
                 }
@@ -120,6 +136,11 @@ fn add_to_slots(
             if !found{ui.weak("Нет совпадений");}
         });
         if ui.small_button("Обновить схемы .gcs").clicked() {
+            if let Err(error) = world
+                .reload_component_schemas_in(std::path::Path::new(crate::asset_ids::ASSETS_ROOT))
+            {
+                session.add_toast(crate::toast::Kind::Error, error);
+            }
             session.gameplay_schemas = None;
             ui.ctx().request_repaint();
         }
@@ -241,7 +262,8 @@ fn checked_owners(
             return Err("Можно добавлять только на объекты".into());
         };
         let object = world.instances.get(i).ok_or("Объект удалён")?;
-        if kind == &Kind::BehaviorGraph {
+        if kind == &Kind::BehaviorGraph || requires_assignment_guard(kind, registry(world, session))
+        {
             graph_assignment_available(world, object.id)?;
         }
         if session.locked.contains(&object.id) {
@@ -315,7 +337,7 @@ fn add_batch(
     }
     // Stage all changes before writing any live object (atomic validation for multi-select).
     let empty = Schemas::default();
-    let registry = schemas(session).unwrap_or(&empty);
+    let registry = registry(world, session).unwrap_or(&empty);
     let mut changed = Vec::new();
     for i in owners {
         let obj = &world.instances[i];
@@ -349,7 +371,7 @@ enum Values {
     Interaction(crate::scene::Interactable),
     Surface(crate::scene::SurfaceBindings),
     Footsteps(crate::scene::FootstepRig),
-    Gameplay(String, crate::scene::GameplayFields),
+    Gameplay(String, GameplayFields, Option<GesRef>, Option<GesRef>),
     Graph(u64, BTreeMap<String, BgValue>),
 }
 #[derive(Clone)]
@@ -388,10 +410,14 @@ fn values(world: &World, obj: &WorldObject, row: &ComponentRow) -> Option<Values
         Kind::Interactable => obj.interactable.clone().map(Values::Interaction),
         Kind::SurfaceBinding => Some(Values::Surface(obj.sound_surfaces.clone())),
         Kind::FootstepEmitter => obj.footsteps.clone().map(Values::Footsteps),
-        Kind::GameplaySchema(name) => obj
-            .gameplay
-            .get(name)
-            .map(|v| Values::Gameplay(name.clone(), v.clone())),
+        Kind::GameplaySchema(name) => obj.gameplay.get(name).map(|v| {
+            Values::Gameplay(
+                name.clone(),
+                v.clone(),
+                obj.component_metadata.profile(name).cloned(),
+                obj.component_metadata.linked_schema(name).cloned(),
+            )
+        }),
         Kind::BehaviorGraph => {
             let uid = row.graph_uid?;
             Some(Values::Graph(
@@ -414,7 +440,25 @@ fn defaults(obj: &WorldObject, row: &ComponentRow, registry: Option<&Schemas>) -
         Kind::SurfaceBinding => Some(Values::Surface(Default::default())),
         Kind::FootstepEmitter => Some(Values::Footsteps(Default::default())),
         Kind::GameplaySchema(name) => {
-            Some(Values::Gameplay(name.clone(), registry?.instantiate(name)?))
+            let registry = registry?;
+            let mut fields = registry.instantiate(name)?;
+            if registry.is_linked(name) {
+                let schema = registry.schemas.get(name)?;
+                // Unknown/hidden payload remains intact; reset only the declared overrides.
+                fields = obj.gameplay.get(name)?.clone();
+                for (key, prop) in &schema.properties {
+                    fields.remove(key);
+                    for alias in &prop.formerly {
+                        fields.remove(alias);
+                    }
+                }
+            }
+            Some(Values::Gameplay(
+                name.clone(),
+                fields,
+                obj.component_metadata.profile(name).cloned(),
+                obj.component_metadata.linked_schema(name).cloned(),
+            ))
         }
         Kind::BehaviorGraph => Some(Values::Graph(row.graph_uid?, Default::default())),
         Kind::AudioSource => None,
@@ -425,13 +469,14 @@ enum Action {
     Remove,
     Reset,
     Paste(Copied),
+    Generated(GeneratedEdit),
 }
 fn contains_entity(v: &Values) -> bool {
     match v {
         Values::Graph(_, vs) => vs
             .values()
             .any(|v| matches!(v,BgValue::Entity(id) if *id!=0)),
-        Values::Gameplay(_, vs) => {
+        Values::Gameplay(_, vs, _, _) => {
             let mut found = false;
             for v in vs.values() {
                 v.visit_references(&mut |v| {
@@ -456,7 +501,13 @@ fn write_values(
         }
         (Kind::SurfaceBinding, Values::Surface(val)) => obj.sound_surfaces = val,
         (Kind::FootstepEmitter, Values::Footsteps(val)) => obj.footsteps = Some(val),
-        (Kind::GameplaySchema(n), Values::Gameplay(src, val)) if n == &src => {
+        (Kind::GameplaySchema(n), Values::Gameplay(src, val, profile, schema)) if n == &src => {
+            if obj.component_metadata.linked_schema(n).map(|r| r.uid)
+                != schema.as_ref().map(|r| r.uid)
+            {
+                return Err("UID схем компонентов не совпадает".into());
+            }
+            obj.component_metadata.set_profile(n, profile);
             obj.gameplay.insert(n.clone(), val);
         }
         (Kind::BehaviorGraph, Values::Graph(uid, vs)) if Some(uid) == row.graph_uid => {
@@ -472,6 +523,39 @@ fn write_values(
     }
     Ok(())
 }
+/// Preserve hidden/newer profile fields; an edited renamed field replaces only its own aliases.
+fn merge_profile_values(
+    schema: &crate::scene::GameplaySchema,
+    base: &GameplayFields,
+    overrides: GameplayFields,
+) -> GameplayFields {
+    let mut result = base.clone();
+    for (key, value) in overrides {
+        if let Some(field) = schema.properties.get(&key) {
+            for alias in &field.formerly {
+                result.remove(alias);
+            }
+            result.insert(key, value);
+        }
+    }
+    result
+}
+fn attachment_error(obj: &WorldObject, kind: &Kind, registry: Option<&Schemas>) -> Option<String> {
+    let Kind::GameplaySchema(name) = kind else {
+        return None;
+    };
+    let identity = obj.component_metadata.linked_schema(name);
+    match registry {
+        Some(r) => r.validate_attachment(name, identity).err(),
+        None if identity.is_some() => Some("Схема .gcs недоступна".into()),
+        _ => None,
+    }
+}
+
+fn saved_attachment(obj: &WorldObject, kind: &Kind) -> bool {
+    matches!(kind,Kind::GameplaySchema(name) if obj.component_metadata.linked_schema(name).is_some())
+}
+
 fn apply(
     world: &mut World,
     session: &mut EditorSession,
@@ -488,11 +572,120 @@ fn apply(
         .into_iter()
         .find(|r| r.key == key)
         .ok_or("Компонент уже удалён")?;
-    if row.kind == Kind::BehaviorGraph && matches!(&action, Action::Enable(_) | Action::Remove) {
+    if saved_attachment(obj, &row.kind)
+        || requires_assignment_guard(&row.kind, registry(world, session))
+        || (row.kind == Kind::BehaviorGraph
+            && matches!(&action, Action::Enable(_) | Action::Remove))
+    {
         graph_assignment_available(world, obj.id)?;
+    }
+    if session
+        .scene_of_entity(obj.id)
+        .is_some_and(|scene| scene != session.active_scene())
+    {
+        return Err("Сначала сделайте сцену активной".into());
+    }
+    if matches!(
+        &action,
+        Action::Generated(_) | Action::Reset | Action::Paste(_)
+    ) {
+        if let Some(reason) = attachment_error(obj, &row.kind, registry(world, session)) {
+            return Err(reason);
+        }
     }
     let mut next = obj.clone();
     match action {
+        Action::Generated(edit) => {
+            let Kind::GameplaySchema(ref name) = row.kind else {
+                return Err("Не игровой компонент".into());
+            };
+            let schemas = registry(world, session).ok_or("Схемы недоступны")?;
+            if !schemas.is_linked(name) {
+                return Err("Нет связанного графа".into());
+            }
+            if let Some(reason) = schemas.diagnostic(name) {
+                return Err(reason.to_owned());
+            }
+            match edit {
+                GeneratedEdit::OpenGraph(path) => {
+                    session.behavior_editing = Some(path);
+                    session.behavior_editor_open = true;
+                    return Ok(());
+                }
+                GeneratedEdit::Field { key, value } => {
+                    let field = schemas
+                        .schemas
+                        .get(name)
+                        .and_then(|schema| schema.properties.get(&key))
+                        .ok_or("Свойство больше не экспортируется")?;
+                    let fields = next.gameplay.get_mut(name).ok_or("Компонент удалён")?;
+                    if let Some(v) = value.as_ref() {
+                        field.validate(v)?;
+                    }
+                    for alias in &field.formerly {
+                        fields.remove(alias);
+                    }
+                    match value {
+                        Some(v) => {
+                            fields.insert(key, v);
+                        }
+                        None => {
+                            fields.remove(&key);
+                        }
+                    }
+                }
+                GeneratedEdit::Profile(profile) => {
+                    if let Some(r) = profile.as_ref() {
+                        schemas.profile_values(name, r)?;
+                    }
+                    next.component_metadata.set_profile(name, profile);
+                }
+                GeneratedEdit::PublishProfile => {
+                    if world.playing {
+                        return Err("Профиль можно изменять только вне Play".into());
+                    }
+                    let profile = obj
+                        .component_metadata
+                        .profile(name)
+                        .ok_or("Профиль не назначен")?;
+                    let raw = schemas.profile_values(name, profile)?;
+                    let published = schemas.resolved_overrides(
+                        name,
+                        obj.gameplay.get(name).ok_or("Компонент удалён")?,
+                    )?;
+                    if published.is_empty() {
+                        return Err("Нет экспортированных локальных значений".into());
+                    }
+                    let schema = schemas.schemas.get(name).ok_or("Схема недоступна")?;
+                    let values = merge_profile_values(schema, raw, published);
+                    if &values != raw {
+                        let root = std::path::Path::new(crate::asset_ids::ASSETS_ROOT);
+                        schemas.save_profile(
+                            &root.join("gameplay_components"),
+                            profile,
+                            name,
+                            &values,
+                        )?;
+                        world.reload_component_schemas_in(root)?;
+                    }
+                    return Ok(());
+                }
+                GeneratedEdit::Create(stem) => {
+                    let root = std::path::Path::new(crate::asset_ids::ASSETS_ROOT);
+                    let profile = schemas.create_profile(
+                        &root.join("gameplay_components"),
+                        &stem,
+                        name,
+                        &GameplayFields::new(),
+                    )?;
+                    world.reload_component_schemas_in(root)?;
+                    next.component_metadata.set_profile(name, Some(profile));
+                }
+            }
+            if values(world, &world.instances[idx], &row) == values(world, &next, &row) {
+                return Ok(());
+            }
+        }
         Action::Enable(b) => {
             if !next.set_component_enabled(key, b) {
                 return Ok(());
@@ -505,14 +698,37 @@ fn apply(
         }
         action => {
             let v = match action {
-                Action::Reset => defaults(obj, &row, schemas(session)).ok_or("Схема недоступна")?,
+                Action::Reset => {
+                    defaults(obj, &row, registry(world, session)).ok_or("Схема недоступна")?
+                }
                 Action::Paste(c) => {
                     if contains_entity(&c.values)
                         && (world.scene_serial != c.scene || row.key.owner_id != c.owner)
                     {
                         return Err("Поля содержат ссылки на сущности другого владельца".into());
                     }
-                    c.values
+                    let mut values = c.values;
+                    if let Values::Gameplay(name, fields, profile, schema) = &mut values {
+                        if let Some(reg) = registry(world, session).filter(|r| r.is_linked(name)) {
+                            reg.validate_attachment(name, schema.as_ref())?;
+                            reg.effective_fields(name, fields, profile.as_ref())?;
+                            // Pasting live settings must not drop payload belonging to a newer
+                            // editor, or replace dormant fields when they happen to share a key.
+                            if let Some(schema) = reg.schemas.get(name) {
+                                for (key, value) in obj.gameplay.get(name).into_iter().flatten() {
+                                    if !schema.properties.contains_key(key)
+                                        && !schema
+                                            .properties
+                                            .values()
+                                            .any(|f| f.formerly.contains(key))
+                                    {
+                                        fields.insert(key.clone(), value.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    values
                 }
                 _ => unreachable!(),
             };
@@ -520,9 +736,16 @@ fn apply(
                 .graph_uid
                 .map(|uid| graph_field_names(world, obj, uid))
                 .unwrap_or_default();
-            if let Values::Gameplay(name, fields) = &v {
-                if let Some(schema) = schemas(session).and_then(|s| s.schemas.get(name)) {
-                    schema.validate(fields)?;
+            if let Values::Gameplay(name, fields, profile, schema_ref) = &v {
+                if let Some(reg) = registry(world, session) {
+                    reg.validate_attachment(name, schema_ref.as_ref())?;
+                    if reg.is_linked(name) {
+                        if let Some(r) = profile.as_ref() {
+                            reg.profile_values(name, r)?;
+                        }
+                    } else if let Some(schema) = reg.schemas.get(name) {
+                        schema.validate(fields)?;
+                    }
                 }
             }
             write_values(&mut next, &row, v, &names)?;
@@ -604,10 +827,23 @@ pub(super) fn cards_ui(
         ui.push_id(
             ("object_component", owner, &row.kind, row.key.local_id),
             |ui| {
-                if readonly {
+                if readonly
+                    || ((saved_attachment(&world.instances[idx], &row.kind)
+                        || requires_assignment_guard(&row.kind, registry(world, session)))
+                        && world.simulation_behavior_assignment_locked(owner))
+                {
                     ui.disable();
                 }
-                let name = label(&row.kind, schemas(session));
+                let attachment_error =
+                    attachment_error(&world.instances[idx], &row.kind, registry(world, session));
+                let name = label(
+                    &row.kind,
+                    if attachment_error.is_some() {
+                        None
+                    } else {
+                        registry(world, session)
+                    },
+                );
                 let metric = match &row.kind {
                     Kind::GameplaySchema(_) => "obj_gameplay",
                     Kind::BehaviorGraph => "obj_script",
@@ -640,9 +876,10 @@ pub(super) fn cards_ui(
                                 }
                                 ui.close();
                             }
-                            let can_paste = ui.data(|d| {
-                                d.get_temp::<std::sync::Arc<Copied>>(clipboard).is_some()
-                            });
+                            let can_paste = attachment_error.is_none()
+                                && ui.data(|d| {
+                                    d.get_temp::<std::sync::Arc<Copied>>(clipboard).is_some()
+                                });
                             if ui
                                 .add_enabled(can_paste, egui::Button::new("Вставить значения"))
                                 .clicked()
@@ -654,7 +891,13 @@ pub(super) fn cards_ui(
                                 }
                                 ui.close();
                             }
-                            if ui.button("Сбросить значения").clicked() {
+                            if ui
+                                .add_enabled(
+                                    attachment_error.is_none(),
+                                    egui::Button::new("Сбросить значения"),
+                                )
+                                .clicked()
+                            {
                                 command = Some((row.key, Action::Reset));
                                 ui.close();
                             }
@@ -664,6 +907,18 @@ pub(super) fn cards_ui(
                             }
                         });
                     });
+                    if let Some(reason) = attachment_error.as_ref() {
+                        ui.colored_label(egui::Color32::YELLOW, reason);
+                        if let Kind::GameplaySchema(name) = &row.kind {
+                            let object = &world.instances[idx];
+                            if let Some(link) = object.component_metadata.linked_schema(name) {
+                                ui.weak(format!("UID исходной схемы: {}", link.uid))
+                                    .on_hover_text(&link.path);
+                            }
+                            ui.weak("Сохранённые значения не изменены.");
+                        }
+                        return;
+                    }
                     match &row.kind {
                         Kind::Interactable => {
                             super::object::interactable_fields(ui, world, idx, draft)
@@ -674,14 +929,25 @@ pub(super) fn cards_ui(
                         Kind::FootstepEmitter => {
                             super::object::footstep_fields(ui, world, idx, draft)
                         }
-                        Kind::GameplaySchema(name) => super::gameplay::gameplay_fields_ui(
-                            ui,
-                            world,
-                            idx,
-                            name,
-                            draft,
-                            schemas(session),
-                        ),
+                        Kind::GameplaySchema(name) => {
+                            let registry = registry(world, session);
+                            if let Some((r, schema)) = registry.and_then(|r| {
+                                r.schemas
+                                    .get(name)
+                                    .filter(|s| s.behavior.is_some())
+                                    .map(|s| (r, s))
+                            }) {
+                                if let Some(edit) =
+                                    super::gameplay::generated::show(ui, world, idx, r, schema)
+                                {
+                                    command = Some((row.key, Action::Generated(edit)));
+                                }
+                            } else {
+                                super::gameplay::gameplay_fields_ui(
+                                    ui, world, idx, name, draft, registry,
+                                );
+                            }
+                        }
                         Kind::BehaviorGraph => {
                             if let Some(uid) = row.graph_uid {
                                 super::object_material::graph_component_fields(
@@ -747,6 +1013,29 @@ mod tests {
             .find(|r| r.kind == Kind::BehaviorGraph)
             .unwrap()
             .key;
+        let g = crate::behavior_graph::BehaviorGraph::new("Linked");
+        let schema = crate::scene::GameplaySchema::from_behavior_graph(
+            "Linked",
+            GesRef {
+                uid,
+                path: "linked.geb".into(),
+            },
+            &g,
+        )
+        .unwrap();
+        let mut registry = Schemas::default();
+        registry.schemas.insert(schema.name.clone(), schema);
+        w.component_schemas = Some(std::sync::Arc::new(registry));
+        w.instances[1]
+            .gameplay
+            .insert("Linked".into(), GameplayFields::new());
+        let kind = Kind::GameplaySchema("Linked".into());
+        let linked_key = w.instances[1]
+            .component_rows()
+            .into_iter()
+            .find(|r| r.kind == kind)
+            .unwrap()
+            .key;
         w.start_play();
         let entity = w
             .simulation_register_entity(
@@ -786,6 +1075,29 @@ mod tests {
             assert!(apply(&mut w, &mut s, 1, key, Action::Remove).is_err());
             assert!(w.instances[0].behavior_graph.is_empty());
             assert_eq!(w.instances[1].behavior_graph, vec![uid]);
+            assert!(add_batch(
+                &mut w,
+                &mut s,
+                &[EntitySlot::Object(0), EntitySlot::Object(1)],
+                &kind,
+                None,
+                None
+            )
+            .unwrap_err()
+            .contains("A-Life"));
+            assert!(!w.instances[0].gameplay.contains_key("Linked"));
+            for action in [
+                Action::Reset,
+                Action::Remove,
+                Action::Enable(false),
+                Action::Generated(GeneratedEdit::Profile(None)),
+                Action::Generated(GeneratedEdit::Create("should-not-be-written".into())),
+            ] {
+                assert!(apply(&mut w, &mut s, 1, linked_key, action)
+                    .unwrap_err()
+                    .contains("A-Life"));
+            }
+            assert!(w.instances[1].gameplay.contains_key("Linked"));
             assert!(s.undo.is_empty());
         }
         w.stop_play();

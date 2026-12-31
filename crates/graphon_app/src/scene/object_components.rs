@@ -79,8 +79,12 @@ pub(crate) fn component_name_id(s: &str) -> u64 {
         (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
     })
 }
-fn schema_id(name: &str) -> u64 {
+pub(crate) fn schema_id(name: &str) -> u64 {
     SCHEMA | (component_name_id(name) & DOMAIN_MASK)
+}
+pub(crate) fn is_schema_slot(id:u64)->bool { id & !DOMAIN_MASK == SCHEMA }
+pub(crate) fn matches_saved_component(live:u64,saved:u64)->bool {
+    live==saved || (saved==0 && !is_schema_slot(live))
 }
 fn singular_id(kind: &ComponentKind) -> Option<u64> {
     match kind {
@@ -101,6 +105,10 @@ pub struct ComponentGraphSlot {
 struct StoredMetadata {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     graph_slots: Vec<ComponentGraphSlot>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    profiles: BTreeMap<String, super::GesRef>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    linked_schemas: BTreeMap<String, super::GesRef>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     disabled: BTreeSet<u64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -122,6 +130,50 @@ impl ComponentMetadata {
     pub fn is_empty(&self) -> bool {
         self.0.is_none()
     }
+    /// Shared project profile; effective fields are never stored on a scene object.
+    pub fn profile(&self, name: &str) -> Option<&super::GesRef> {
+        self.0.as_ref()?.profiles.get(name)
+    }
+    pub fn profile_refs(&self) -> impl Iterator<Item = (&str, &super::GesRef)> {
+        self.0
+            .iter()
+            .flat_map(|m| m.profiles.iter().map(|(k, v)| (k.as_str(), v)))
+    }
+    pub fn set_profile(&mut self, name: &str, profile: Option<super::GesRef>) -> bool {
+        if self.profile(name) == profile.as_ref() {
+            return false;
+        }
+        if let Some(profile) = profile {
+            self.edit().profiles.insert(name.to_owned(), profile);
+        } else if let Some(m) = self.0.as_mut() {
+            m.profiles.remove(name);
+            self.prune();
+        }
+        true
+    }
+    /// Authoritative identity for a graph-backed component, independent of any profile.
+    pub fn linked_schema(&self, name: &str) -> Option<&super::GesRef> {
+        self.0.as_ref()?.linked_schemas.get(name)
+    }
+    pub fn linked_schema_refs(&self) -> impl Iterator<Item = (&str, &super::GesRef)> {
+        self.0
+            .iter()
+            .flat_map(|m| m.linked_schemas.iter().map(|(k, v)| (k.as_str(), v)))
+    }
+    pub fn set_linked_schema(&mut self, name: &str, linked_schema: Option<super::GesRef>) -> bool {
+        if self.linked_schema(name) == linked_schema.as_ref() {
+            return false;
+        }
+        if let Some(linked_schema) = linked_schema {
+            self.edit()
+                .linked_schemas
+                .insert(name.to_owned(), linked_schema);
+        } else if let Some(m) = self.0.as_mut() {
+            m.linked_schemas.remove(name);
+            self.prune();
+        }
+        true
+    }
     fn edit(&mut self) -> &mut StoredMetadata {
         self.0.get_or_insert_with(Default::default)
     }
@@ -129,6 +181,8 @@ impl ComponentMetadata {
         if self.0.as_deref().is_some_and(|m| {
             m.graph_slots.is_empty()
                 && m.disabled.is_empty()
+                && m.profiles.is_empty()
+                && m.linked_schemas.is_empty()
                 && !m.surface_binding
                 && m.next_id == 0
                 && m.unknown.is_empty()
@@ -348,6 +402,12 @@ impl WorldObject {
                     SurfaceBinding => self.component_metadata.edit().surface_binding = true,
                     GameplaySchema(name) => {
                         let fields = schemas.instantiate(name).ok_or("Схема .gcs не найдена")?;
+                        if schemas.is_linked(name) {
+                            let link = schemas.schema_ref(name);
+                            schemas.validate_attachment(name, link)?;
+                            self.component_metadata
+                                .set_linked_schema(name, link.cloned());
+                        }
                         self.gameplay.insert(name.clone(), fields);
                     }
                     _ => unreachable!(),
@@ -395,6 +455,8 @@ impl WorldObject {
             }
             ComponentKind::GameplaySchema(s) => {
                 self.gameplay.remove(&s);
+                self.component_metadata.set_profile(&s, None);
+                self.component_metadata.set_linked_schema(&s, None);
             }
             ComponentKind::BehaviorGraph => {
                 let mut slots = self.component_metadata.graph_slots(&self.behavior_graph);

@@ -233,13 +233,18 @@ impl World {
     pub fn set_entity(&mut self, slot: EntitySlot, value: EntityValue) {
         match (slot, value) {
             (EntitySlot::Object(i), EntityValue::Object(v)) => {
+                if self.instances.get(i).is_some_and(|old| self.simulation_behavior_assignment_locked(old.id)
+                    && self.linked_component_assignment_changed(old,&v)) {
+                    log::warn!("Назначение компонента заблокировано переходом A-Life");
+                    return;
+                }
                 if let Some(s) = self.instances.get_mut(i) {
                     let identity_changed = s.id != v.id;
                     let binding_changed = s.instance.mesh != v.instance.mesh || identity_changed;
                     let id=v.id;
                     let old_id=s.id;
                     let components_changed=self.playing && (identity_changed || s.component_metadata!=v.component_metadata
-                        || s.behavior_graph!=v.behavior_graph || s.interactable!=v.interactable);
+                        || s.behavior_graph!=v.behavior_graph || s.gameplay!=v.gameplay || s.interactable!=v.interactable);
                     *s = v;
                     if binding_changed {
                         if identity_changed {
@@ -415,6 +420,7 @@ impl World {
     /// по текущему индексу в instances его уже нет.
     pub(crate) fn note_instance_removed(&mut self, idx: usize, removed_id: u64) {
         if self.playing {
+            self.component_inputs.remove(&removed_id);
             self.component_ranges.update(removed_id, 0.);
             // Legacy ad-hoc (unassigned) runtimes expose their final variables
             // until the next scheduler pass; its owner check then drops them

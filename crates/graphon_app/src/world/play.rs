@@ -2511,12 +2511,9 @@ impl World {
         self.nav_paths_processed = 0;
         self.bg_spatial.clear();
         self.bg_spatial_stamp = f32::NEG_INFINITY;
-        let assigned: Vec<_> = self.instances.iter()
-            .filter(|o|!o.behavior_graph.is_empty())
-            .map(|o|(o.id,o.active_graph_slots(),o.script_params.clone())).collect();
-        for (id,slots,params) in assigned {
-            for slot in slots { self.start_component_graph(id,slot.uid,slot.id,&params); }
-        }
+        // Build once at Play entry. Do not reconcile N owners against an already
+        // populated scheduler (quadratic), and never scan schemas in frame ticks.
+        self.start_object_component_graphs();
         // Скрипты камер (35b): у камер нет enabled — назначенный .geb живёт
         // всегда; поза активной камеры пишется обратно в ноду (write-through).
         let cam_assigned: Vec<(
@@ -2674,6 +2671,8 @@ impl World {
         self.alife_region_ui.clear();
         self.audio_source_transport.clear();
         self.playing = false;
+        self.component_inputs.clear();
+        self.component_property_writes.clear();
         self.weather_runtime = self.weather.runtime();
         self.weather_preview = false;
         self.reset_time_of_day_preview();
@@ -3300,6 +3299,8 @@ impl World {
         events: &mut Vec<GameEvent>,
         bg_events: &mut Vec<crate::behavior_graph::BgEvent>,
     ) -> bool {
+        // An external gameplay-property edit must be visible to the very next event.
+        self.flush_component_property_writes();
         // Нет графов этого расписания — не строим карты сущностей зря
         // (fixed-проход вызывается каждый физический подшаг).
         if !self.play_bg.iter().any(|p| p.plan.schedule == schedule) {
@@ -3565,6 +3566,7 @@ impl World {
         self.play_bg_flush_local_batch(&mut local_batch);
         self.behavior_batch_cache = local_batch;
         self.behavior_meta_cache = meta;
+        self.flush_component_property_writes();
         // Пропустившие кадр графы получают всю шину прохода, включая
         // события, опубликованные графами ПОЗЖЕ их слота.
         for entry in &mut self.play_bg {

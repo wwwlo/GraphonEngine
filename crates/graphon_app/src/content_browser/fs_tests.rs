@@ -1976,3 +1976,30 @@ fn import_publish_never_replaces_meta_created_during_staging() {
     );
     assert_eq!(std::fs::read_dir(&t.0).unwrap().count(), 1);
 }
+
+#[test]
+fn copying_component_type_and_profile_mints_distinct_type_and_retargets_uid() {
+    let t=TempRoot::new("copy_component_assets"); let root=&t.0;
+    let src="gameplay_components/src";
+    let dest="gameplay_components/dest";
+    std::fs::create_dir_all(root.join(src)).unwrap();
+    std::fs::create_dir_all(root.join(dest)).unwrap();
+    let schema=format!("{src}/door.gcs");
+    let profile=format!("{src}/preset.gcp");
+    std::fs::write(root.join(&schema),"name: Door\nbehavior: {uid: 52, path: behaviors/Door.geb}\n").unwrap();
+    let uid=asset_ids::ensure_uid(&root.join(&schema),MetaKind::GameplaySchema).unwrap();
+    std::fs::write(root.join(&profile),format!("schema: {{uid: {uid}, path: {schema}}}\ncomponent: Door\nvalues: {{}}\n")).unwrap();
+    let original=std::fs::read(root.join(&profile)).unwrap();
+    let result=transfer_files(root,&[src.into()],dest,true);
+    assert!(result.errors.is_empty(),"{result:?}");
+    let target=format!("{dest}/src/door.gcs");
+    let new_uid=asset_ids::read_meta(&root.join(&target)).unwrap().uid;
+    assert_ne!(uid,new_uid);
+    let cloned:crate::scene::GameplaySchema=serde_yaml_ng::from_slice(&std::fs::read(root.join(&target)).unwrap()).unwrap();
+    let shared:crate::scene::GameplayProfile=serde_yaml_ng::from_slice(&std::fs::read(root.join(dest).join("src/preset.gcp")).unwrap()).unwrap();
+    assert_ne!(cloned.name,"Door");
+    assert_eq!(shared.component,cloned.name);
+    assert_eq!(shared.schema.uid,new_uid);
+    assert_eq!(shared.schema.path,target);
+    assert_eq!(std::fs::read(root.join(&profile)).unwrap(),original);
+}
