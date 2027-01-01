@@ -76,7 +76,7 @@ impl ShadowPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
 
@@ -114,7 +114,7 @@ impl ShadowPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
 
@@ -149,7 +149,7 @@ impl ShadowPipelines {
             }),
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Скин-вариант граней (JOINTS/WEIGHTS второй записью).
@@ -183,7 +183,7 @@ impl ShadowPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             });
 
         // Мягкие тени Tiny Glade (фаза 5b): марч по атласу и накопление.
@@ -212,7 +212,7 @@ impl ShadowPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let shadow_taa_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -232,7 +232,7 @@ impl ShadowPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Blur поля видимости теней: сепарабельный H/V над R8 (vis/tmp).
@@ -254,7 +254,7 @@ impl ShadowPipelines {
                 depth_stencil: None,
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             })
         };
 
@@ -304,7 +304,7 @@ impl ShadowPipelines {
                     }),
                     multisample: MultisampleState::default(),
                     multiview_mask: None,
-                    cache: None,
+                    cache: shaders.graphics_cache.get(),
                 },
             )
         };

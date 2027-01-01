@@ -334,7 +334,7 @@ impl GeometryPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
 
@@ -370,7 +370,7 @@ impl GeometryPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
 
@@ -408,7 +408,7 @@ impl GeometryPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
         let prepass_skinned_pipeline = PbrCullPipeline::new(
@@ -441,7 +441,7 @@ impl GeometryPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
         let occlusion_prepass_pipeline = PbrCullPipeline::new(
@@ -474,7 +474,7 @@ impl GeometryPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
         let occlusion_prepass_skinned_pipeline = PbrCullPipeline::new(
@@ -507,7 +507,7 @@ impl GeometryPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
         // инстансы render_path=Forward рисуются здесь вторым проходом того же
@@ -551,7 +551,7 @@ impl GeometryPipelines {
                 depth_stencil: Some(fill_depth()),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
         let gbuffer_fill_skinned_pipeline = PbrCullPipeline::shaded(
@@ -578,7 +578,7 @@ impl GeometryPipelines {
                 depth_stencil: Some(fill_depth()),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
 
@@ -628,7 +628,7 @@ impl GeometryPipelines {
                 depth_stencil: Some(fwd_depth.clone()),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
         let forward_lit_skinned_pipeline = PbrCullPipeline::shaded(
@@ -660,7 +660,7 @@ impl GeometryPipelines {
                 depth_stencil: Some(fwd_depth),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
 
@@ -714,7 +714,7 @@ impl GeometryPipelines {
                 depth_stencil: Some(mk_planar_depth()),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
         let planar_lit_skinned_pipeline = PbrCullPipeline::shaded(
@@ -745,7 +745,7 @@ impl GeometryPipelines {
                 depth_stencil: Some(mk_planar_depth()),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
 
@@ -787,7 +787,7 @@ impl GeometryPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
 
@@ -821,7 +821,7 @@ impl GeometryPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
 
@@ -873,7 +873,7 @@ impl GeometryPipelines {
             depth_stencil: Some(wireframe_depth()),
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Overdraw-хитмапы (этап 34e): те же дро, аддитивный блендинг 1/32
@@ -921,7 +921,7 @@ impl GeometryPipelines {
                 depth_stencil: None,
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
 
@@ -949,7 +949,7 @@ impl GeometryPipelines {
                 depth_stencil: None,
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             },
         );
 
@@ -983,7 +983,7 @@ impl GeometryPipelines {
                 depth_stencil: Some(wireframe_depth()),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             });
 
         // Декали (50a): blend выключен — шейдер читает копии GBuffer и лерпит
@@ -1047,7 +1047,7 @@ impl GeometryPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             })
         };
 
@@ -1105,7 +1105,7 @@ impl GeometryPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             })
         };
         let glass_motion_pipeline = make_glass_motion("vs_glass");
@@ -1143,7 +1143,7 @@ impl GeometryPipelines {
             }),
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Частицы: квад из статичного вершинного буфера, инстансы — записи

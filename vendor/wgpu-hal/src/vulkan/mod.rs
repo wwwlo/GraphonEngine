@@ -32,6 +32,7 @@ mod device;
 mod drm;
 mod instance;
 mod sampler;
+mod stage_cache;
 mod semaphore_list;
 mod swapchain;
 
@@ -596,6 +597,7 @@ pub struct Device {
     desc_allocator: Mutex<descriptor::DescriptorAllocator>,
     valid_ash_memory_types: u32,
     naga_options: naga::back::spv::Options<'static>,
+    stage_cache_bytes: core::sync::atomic::AtomicUsize,
     #[cfg(feature = "renderdoc")]
     render_doc: crate::auxil::renderdoc::RenderDoc,
     counters: Arc<wgt::HalCounters>,
@@ -1202,6 +1204,7 @@ pub enum ShaderModule {
     Intermediate {
         naga_shader: crate::NagaShader,
         runtime_checks: wgt::ShaderRuntimeChecks,
+        stages: Mutex<stage_cache::StageCache>,
     },
 }
 

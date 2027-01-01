@@ -65,23 +65,37 @@ impl SignalSpatial {
     ) -> Self {
         let rt = &resources.rt;
         let shared = mode == AO && graphon_gfx::device_has_async_compute(device);
-        let scratch = std::array::from_fn(|_| {
-            rt_texture_with_sharing(
+        // These are compute-written and sampled only. A render-attachment
+        // usage would force graphics-only lazy clears on native async AO.
+        let target = |label, format, size: (u32, u32)| {
+            let texture = graphon_gfx::create_texture_with_sharing(
                 device,
-                "signal atrous scratch",
-                FORMAT,
-                size,
-                TextureUsages::STORAGE_BINDING,
+                &TextureDescriptor {
+                    label: Some(label),
+                    size: Extent3d {
+                        width: size.0.max(1),
+                        height: size.1.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format,
+                    usage: TextureUsages::STORAGE_BINDING
+                        | TextureUsages::TEXTURE_BINDING
+                        | TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
                 shared,
-            )
-        });
-        let budget = rt_texture_with_sharing(
-            device,
+            );
+            let view = texture.create_view(&Default::default());
+            (texture, view)
+        };
+        let scratch = std::array::from_fn(|_| target("signal atrous scratch", FORMAT, size));
+        let budget = target(
             "signal atrous budget",
             TextureFormat::R32Uint,
             (size.0.div_ceil(8), size.1.div_ceil(8)),
-            TextureUsages::STORAGE_BINDING,
-            shared,
         );
         let module = shader(
             device,

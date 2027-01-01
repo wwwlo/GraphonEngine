@@ -558,13 +558,25 @@ impl Clouds {
 }
 
 pub(crate) fn shadow_texture(d: &Device) -> TextureView {
-    storage_tex(
-        d,
-        "cloud solar transmission",
-        [SHADOW_SIDE, SHADOW_SIDE, 1],
-        TextureFormat::Rgba16Float,
-        false,
-    )
+    graphon_gfx::create_texture_with_sharing(d, &TextureDescriptor {
+        label: Some("cloud solar transmission"),
+        size: Extent3d {
+            width: SHADOW_SIDE,
+            height: SHADOW_SIDE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba16Float,
+        // The global frame group can be read on a compute-only queue before
+        // the first shadow dispatch. Start with full transmission on graphics.
+        usage: TextureUsages::STORAGE_BINDING
+            | TextureUsages::TEXTURE_BINDING
+            | TextureUsages::COPY_SRC
+            | TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    }, graphon_gfx::device_has_async_compute(d))
     .create_view(&Default::default())
 }
 pub(crate) struct Shadow {

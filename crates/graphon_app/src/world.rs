@@ -4965,6 +4965,11 @@ impl World {
     /// Мир по умолчанию: реестр ассетов + сцена из файла (`GRAPHON_SCENE`
     /// или assets/scenes/demo.ges); при ошибке — встроенная демо-сцена.
     pub fn new() -> Self {
+        Self::new_with_startup_source(None).0
+    }
+
+    /// The caller can move the same parsed source into the active scene session.
+    pub(crate) fn new_with_startup_source(restored: Option<&str>) -> (Self, SceneData) {
         // uids.map (Б6): карта плеера — реестр одним файлом, скан с
         // backfill .meta не нужен (read-only установка, писать в билд
         // нельзя). Битая карта — фолбэк на скан (редактор так живёт
@@ -5020,20 +5025,12 @@ impl World {
                 crate::mods::project_path().unwrap_or_else(crate::project::default_project_path)
             });
         let (project, project_error) = crate::project::ProjectSettings::load(&project_path);
-        let path = std::env::var("GRAPHON_SCENE")
-            .ok()
-            .filter(|p| !p.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_SCENE_PATH.to_string());
-        let (mut world, load_error) = Self::load_initial(&path, &assets);
-        // Битая сцена не становится путём сохранения: Ctrl+S после такого
-        // старта пишет в дефолтный scene.ges, а не затирает файл
-        // демо-контентом (путь ведёт редактор).
-        world.scene_path = if load_error.is_some() {
-            String::new()
-        } else {
-            path
-        };
-        world.scene_load_error = load_error;
+        let explicit = std::env::var("GRAPHON_SCENE").ok();
+        let selection = crate::startup_scene::select(
+            explicit.as_deref(), restored, DEFAULT_SCENE_PATH,
+            |path| SceneData::load(path, &assets),
+        );
+        let (mut world, source) = Self::hydrate_initial(selection, &assets);
         world.project = project;
         world.project_load_error = project_error;
         world.project_path = project_path;
@@ -5047,7 +5044,7 @@ impl World {
         world.apply_compute_graph_env();
         world.apply_sg_pass_env();
         world.apply_sg_compute_env();
-        world
+        (world, source)
     }
 
     /// Скан ассет-баз редактора (реестр + база отпечатков, с backfill .meta).
@@ -5069,31 +5066,28 @@ impl World {
     /// Загрузка начальной сцены по пути; при ошибке — встроенная демо и
     /// текст ошибки вызывающему. Env сюда не заходит — чистая точка для
     /// тестов (env-тесты параллелятся плохо).
+    #[cfg(test)]
     fn load_initial(path: &str, assets: &AssetRegistry) -> (World, Option<String>) {
-        match SceneData::load(path, assets) {
-            Ok(scene) => {
-                log::info!(
-                    "Сцена «{}» из {path}: {} объектов, {} огней, {} декалей",
-                    scene.name,
-                    scene.objects.len(),
-                    scene.lights.len(),
-                    scene.decals.len()
-                );
-                let mut world = Self::from_scene_in(&scene, assets);
-                // Миграция inline-кривых частиц → .gecv: только файловая
-                // загрузка редактора (фолбэк пустой сцены оценивает legacy inline).
-                world.migrate_particle_curves();
-                (world, None)
-            }
-            Err(e) => {
-                let error = format!("{path}: {e}");
-                log::warn!("{error} — откат на пустую сцену");
-                (
-                    Self::from_scene_in(&SceneData::empty(), assets),
-                    Some(error),
-                )
-            }
+        let selection = crate::startup_scene::select(Some(path), None, DEFAULT_SCENE_PATH,
+            |file| SceneData::load(file, assets));
+        let (world, _) = Self::hydrate_initial(selection, assets);
+        let error = world.scene_load_error.clone();
+        (world, error)
+    }
+
+    fn hydrate_initial(selection: crate::startup_scene::Selected<SceneData>, assets: &AssetRegistry) -> (World, SceneData) {
+        if let Some(error) = &selection.error { log::warn!("Стартовая сцена: {error}"); }
+        let loaded = selection.source.is_some();
+        let source = selection.source.unwrap_or_else(SceneData::empty);
+        if loaded {
+            log::info!("Сцена «{}» из {}: {} объектов, {} огней, {} декалей",
+                source.name, selection.path, source.objects.len(), source.lights.len(), source.decals.len());
         }
+        let mut world = Self::from_scene_in(&source, assets);
+        if loaded { world.migrate_particle_curves(); }
+        world.scene_path = selection.path;
+        world.scene_load_error = selection.error;
+        (world, source)
     }
 
     /// Регистрация мутации контента (двигание/добавление/удаление). Этап 3

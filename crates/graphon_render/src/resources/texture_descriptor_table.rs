@@ -382,14 +382,18 @@ fn compact_fallback_records(records: &mut [GpuTextureDescriptor]) -> u32 {
 }
 
 fn make_buffer(device: &Device, name: &'static str, capacity: usize) -> Buffer {
-    device.create_buffer(&BufferDescriptor {
-        label: Some(name),
-        // Keep the existing 16-byte address ABI. The tail packs two u64
-        // generations per descriptor-sized word, indexed by logical ID.
-        size: capacity.max(2) as u64 * (DESC_BYTES + GENERATION_BYTES),
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
+    graphon_gfx::create_buffer_with_sharing(
+        device,
+        &BufferDescriptor {
+            label: Some(name),
+            // Keep the existing 16-byte address ABI. The tail packs two u64
+            // generations per descriptor-sized word, indexed by logical ID.
+            size: capacity.max(2) as u64 * (DESC_BYTES + GENERATION_BYTES),
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        },
+        graphon_gfx::device_has_async_compute(device),
+    )
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -513,7 +517,8 @@ pub struct GpuTextureDescriptorTable {
     data_fallback_count: usize,
     layout: Option<BindGroupLayout>,
     group: Option<BindGroup>,
-    _dummy_texture: Option<Texture>,
+    dummy_texture: Option<Texture>,
+    dummy_initialized: bool,
     dummy_view: Option<TextureView>,
     indexed: [IndexedPool; 2],
 }
@@ -560,7 +565,7 @@ impl GpuTextureDescriptorTable {
                     ],
                 })
             });
-            let texture = device.create_texture(&TextureDescriptor {
+            let texture = graphon_gfx::create_texture_with_sharing(device, &TextureDescriptor {
                 label: Some("GPU descriptor vacant native slot"),
                 size: wgpu::Extent3d {
                     width: 4,
@@ -571,9 +576,11 @@ impl GpuTextureDescriptorTable {
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsages::TEXTURE_BINDING,
+                // COPY_DST also prevents the backend from picking an implicit
+                // graphics-only render-pass clear for this sampled resource.
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 view_formats: &[],
-            });
+            }, graphon_gfx::device_has_async_compute(device));
             let view = texture.create_view(&TextureViewDescriptor {
                 dimension: Some(TextureViewDimension::D2Array),
                 ..Default::default()
@@ -612,13 +619,37 @@ impl GpuTextureDescriptorTable {
             data_fallback_count: 0,
             layout,
             group: None,
-            _dummy_texture: texture,
+            dummy_texture: texture,
+            dummy_initialized: false,
             dummy_view: view,
             indexed: [
                 IndexedPool::new(TextureRole::Color),
                 IndexedPool::new(TextureRole::Data),
             ],
         }
+    }
+
+    /// Vacant slots also participate in compute bind groups even when no
+    /// material textures exist. Publish the exact WebGPU zero-initialized
+    /// value on the graphics queue before any consumers (including C0).
+    /// The immutable placeholder has allocation lifetime, not RT generation.
+    pub(crate) fn initialize_vacant_slot(&mut self, queue: &Queue) {
+        if self.dummy_initialized {
+            return;
+        }
+        if let Some(texture) = &self.dummy_texture {
+            queue.write_texture(
+                texture.as_image_copy(),
+                &[0; 4 * 4 * 4],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * 4),
+                    rows_per_image: Some(4),
+                },
+                texture.size(),
+            );
+        }
+        self.dummy_initialized = true;
     }
     pub(super) fn indexed_pool(&self, role: TextureRole) -> &IndexedPool {
         &self.indexed[role as usize]
@@ -820,6 +851,7 @@ impl GpuTextureDescriptorTable {
         data_count: usize,
         sampler: &wgpu::Sampler,
     ) -> DescriptorSyncStats {
+        self.initialize_vacant_slot(queue);
         let mut stats = DescriptorSyncStats::default();
         let (color_membership, color_coverage) =
             collect_pool_membership(pools, TextureRole::Color, colors_count);
@@ -964,6 +996,7 @@ impl GpuTextureDescriptorTable {
         data_ids: &[usize],
         sampler: &wgpu::Sampler,
     ) -> DescriptorSyncStats {
+        self.initialize_vacant_slot(queue);
         // A dirty companion may invalidate its primary even if that pool still
         // has the same slot. Republish both records in the same table update.
         if pools.grass_dirty(TextureRole::Color, color_ids)

@@ -98,6 +98,11 @@ impl EditorSession {
     /// Заменить реестр одной сценой (Open/New/загрузка при старте):
     /// сет id собирается из живого мира — единая точка учёта.
     pub fn reset_scenes(&mut self, path: String, source: &crate::scene::SceneData, world: &World) {
+        self.reset_scenes_owned(path, source.clone(), world);
+    }
+
+    /// The startup loader transfers its parsed document instead of cloning or rereading it.
+    pub(crate) fn reset_scenes_owned(&mut self, path: String, source: crate::scene::SceneData, world: &World) {
         self.grass_drags.clear();
         self.scenes.clear();
         self.selected_scatter_field = None;
@@ -112,7 +117,7 @@ impl EditorSession {
             name: source.name.clone(),
             dirty: false,
             entity_ids: world_entity_ids(world),
-            source: source.clone(),
+            source,
         });
         self.scene_path = path;
     }

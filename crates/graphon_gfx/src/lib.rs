@@ -435,7 +435,7 @@ impl Gfx {
         // Opt-in native async compute: только явный флаг и реальная
         // dedicated compute-семья. Без флага — прежний request_device и
         // побайтно прежнее устройство; глобального backend-переключателя нет.
-        if RuntimeKey::RtCache.enabled() {
+        if RuntimeKey::RtCache.enabled() || RuntimeKey::ShaderPipelineCache.enabled() {
             required_features |= adapter.features() & wgpu::Features::PIPELINE_CACHE;
         }
         // Optional deformable compute tiers; FP32 remains available on every device.

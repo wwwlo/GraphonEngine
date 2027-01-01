@@ -96,6 +96,7 @@ pub mod ui_panel;
 pub mod watcher;
 pub mod waveform;
 pub mod window_mode;
+mod startup_scene;
 pub mod world;
 
 pub mod simulation_config_files;

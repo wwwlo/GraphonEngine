@@ -67,7 +67,7 @@ impl TracePipelines {
                 module: &depth_pyramid_shader,
                 entry_point: Some("cs_seed"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             });
 
         let depth_pyramid_down_pipeline =
@@ -77,7 +77,7 @@ impl TracePipelines {
                 module: &depth_pyramid_shader,
                 entry_point: Some("cs_downsample"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             });
 
         let ssr_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -112,7 +112,7 @@ impl TracePipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Темпоральный накопитель SSR (Этап 3 плана «аналог HDRP»):
@@ -147,7 +147,7 @@ impl TracePipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // BVH fallback consumes the compacted SSR queue.
@@ -198,7 +198,7 @@ impl TracePipelines {
                 module: pt_shader.filter_module(),
                 entry_point: Some("cs_resolve"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             });
 
         // Пространственный денойз свежего сэмпла (à-trous, порядок Unigine
@@ -212,7 +212,7 @@ impl TracePipelines {
             module: pt_shader.filter_module(),
             entry_point: Some("cs_filter"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let pt_post_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -224,7 +224,7 @@ impl TracePipelines {
             module: pt_shader.filter_module(),
             entry_point: Some("cs_filter_display"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Куллинг (фаза 5): фрустум-компакция. Счётчики обнуляет CPU
@@ -239,7 +239,7 @@ impl TracePipelines {
             module: &cull_shader,
             entry_point: Some("cs_cull_early"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let cull_late_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -251,7 +251,7 @@ impl TracePipelines {
             module: &cull_shader,
             entry_point: Some("cs_cull_late"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let make_graph = |entry| {
@@ -264,7 +264,7 @@ impl TracePipelines {
                 module: &cull_shader,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             })
         };
         let graph_early_pipeline = make_graph("cs_graph_early");
@@ -296,7 +296,7 @@ impl TracePipelines {
                 module: &shadow_cull_shader,
                 entry_point: Some("cs_shadow_cull"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             });
 
         Self {

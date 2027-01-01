@@ -32,7 +32,6 @@ use crate::editor::{GuardAction, PendingGuard};
 use crate::render_thread::{Job, RenderThread};
 use crate::world::World;
 use winit::{
-    application::ApplicationHandler,
     dpi::PhysicalPosition,
     event::{DeviceEvent, ElementState, KeyEvent, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
@@ -41,6 +40,7 @@ use winit::{
 };
 
 mod hotkeys;
+mod startup;
 
 /// Конфиг плеера (Б5): data/player.cfg рядом с project.gproj. Fail-safe:
 /// файла нет/битый — дефолты (borderless fullscreen, vsync, без лимита FPS).
@@ -162,8 +162,8 @@ pub enum Mode {
 /// Точка входа главного цикла. Логгер ставит вызывающий бинарник
 /// (редактор — консольный композитный, плеер — ещё и в файл рядом с exe).
 pub fn run(mode: Mode) {
-    let event_loop = EventLoop::new().expect("не удалось создать event loop");
-    let mut app = App::new(mode);
+    let event_loop = EventLoop::<startup::Event>::with_user_event().build().expect("не удалось создать event loop");
+    let mut app = startup::Bootstrap::new(mode, event_loop.create_proxy());
     event_loop.run_app(&mut app).expect("ошибка event loop");
 }
 
@@ -253,6 +253,7 @@ pub(crate) enum Grab {
 }
 
 struct App {
+    startup_scene: Option<crate::scene::SceneData>,
     window: Option<Arc<Window>>,
     render: Option<RenderThread>,
     /// Отчёт последнего кадра (RG-a): пишет рендер-поток, читает панель
@@ -362,48 +363,15 @@ struct App {
 }
 
 impl App {
-    fn new(mode: Mode) -> Self {
-        // Последняя сцена (этап 27): GRAPHON_SCENE сильнее настроек; файла
-        // на диске нет — штатный фолбэк на demo.ges внутри World::new уже
-        // сработал. Реестр — тот же, что у Ctrl+O (uid-ссылки резолвятся
-        // при спавне).
-        let settings = if mode == Mode::Editor {
-            crate::editor_settings::EditorSettings::load()
-        } else {
-            // Плеер: настроек редактора нет (синхронизация выключена) —
-            // дефолтная геометрия окна и вывода.
-            crate::editor_settings::EditorSettings::default()
-        };
-        if mode == Mode::Editor {
-            graphon_runtime_config::install_editor(&settings.runtime);
-            crate::blend::set_editor_path(&settings.blender_path);
-        }
-        let mut world = World::new();
-        // Восстановление последней сцены — редакторская фича; плеер стартует
-        // из стартовой сцены проекта (load_start_scene ниже).
-        if mode == Mode::Editor && std::env::var("GRAPHON_SCENE").is_err() {
-            if let Some(last) = settings.last_scene.as_deref() {
-                // world.scene_path совпадает — World::new уже загрузил её
-                // (дефолт demo.ges), повторная загрузка не нужна.
-                if last != world.scene_path && std::path::Path::new(last).is_file() {
-                    match crate::scene::SceneData::load(last, &world.assets) {
-                        Ok(scene) => {
-                            // Рендер-тоглы и ассет-база переживают замену
-                            // (иначе база пустая до ручного рескана).
-                            world.replace_with_scene(&scene);
-                            world.scene_path = last.to_string();
-                            log::info!("восстановлена последняя сцена: {last}");
-                        }
-                        Err(e) => {
-                            world.scene_load_error = Some(format!("{last}: {e}"));
-                            log::warn!("последняя сцена: {e}");
-                        }
-                    }
-                } else {
-                    log::warn!("последняя сцена не найдена: {last}");
-                }
-            }
-        }
+    fn new(mode: Mode, settings: crate::editor_settings::EditorSettings) -> Self {
+        let restored = (mode == Mode::Editor).then_some(settings.last_scene.as_deref()).flatten()
+            .filter(|path| {
+                let exists = std::path::Path::new(path).is_file();
+                if !exists { log::warn!("последняя сцена не найдена: {path}"); }
+                exists
+            });
+        let (mut world, source) = World::new_with_startup_source(restored);
+        let startup_scene = (mode == Mode::Editor).then_some(source);
         // Стресс-тест фазы 5: GRAPHON_ROCKS=N — поле из N «камней»
         // (GPU-driven indirect-батчи + BVH GI-прокси).
         if let Ok(n) = std::env::var("GRAPHON_ROCKS") {
@@ -451,6 +419,7 @@ impl App {
             settings.window.mode
         };
         let mut app = Self {
+            startup_scene,
             window: None,
             render: None,
             report_slot: graphon_render::render_graph::report_slot(),
@@ -1704,105 +1673,113 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
+fn create_startup_window(
+    event_loop: &ActiveEventLoop,
+    mode: Mode,
+    settings: &crate::editor_settings::EditorSettings,
+    window_mode: &mut crate::window_mode::WindowMode,
+    player_cfg: &PlayerCfg,
+    title: &str,
+) -> Arc<Window> {
+    // Геометрия окна (этап 27): физический размер/позиция из настроек,
+    // при первом запуске — дефолт 1280×720 и позиция на усмотрение ОС.
+    // Плеер (Б5): режим из player.cfg (окно/без рамки/полный экран/
+    // эксклюзивный) или базовое разрешение окна.
+    let win_size = settings.window.size;
+    let mut attrs = Window::default_attributes()
+        .with_title(title)
+        .with_visible(!(cfg!(windows) && mode == Mode::Editor))
+        .with_inner_size(winit::dpi::PhysicalSize::new(win_size[0], win_size[1]))
+        .with_window_icon(window_icon());
+    // winit разделяет ICON_SMALL окна и ICON_BIG панели задач: без второго
+    // вызова Windows показывает на панели системную иконку.
+    #[cfg(target_os = "windows")]
+    {
+        use winit::platform::windows::WindowAttributesExtWindows as _;
+        attrs = attrs.with_taskbar_icon(window_icon());
+    }
+    // Рамлесс-режимы (borderless/эксклюзивный тоже без рамки — она
+    // скрывается полным экраном, декорации снимаем сразу).
+    let borderless = match *window_mode {
+        crate::window_mode::WindowMode::Windowed => false,
+        crate::window_mode::WindowMode::Borderless => true,
+        crate::window_mode::WindowMode::Fullscreen => {
+            attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+            false
         }
-
-        // Геометрия окна (этап 27): физический размер/позиция из настроек,
-        // при первом запуске — дефолт 1280×720 и позиция на усмотрение ОС.
-        // Плеер (Б5): режим из player.cfg (окно/без рамки/полный экран/
-        // эксклюзивный) или базовое разрешение окна.
-        let win_size = self.settings.window.size;
-        let mut attrs = Window::default_attributes()
-            .with_title(self.title_string(false))
-            .with_inner_size(winit::dpi::PhysicalSize::new(win_size[0], win_size[1]))
-            .with_window_icon(window_icon());
-        // winit разделяет ICON_SMALL окна и ICON_BIG панели задач: без второго
-        // вызова Windows показывает на панели системную иконку.
-        #[cfg(target_os = "windows")]
-        {
-            use winit::platform::windows::WindowAttributesExtWindows as _;
-            attrs = attrs.with_taskbar_icon(window_icon());
-        }
-        // Рамлесс-режимы (borderless/эксклюзивный тоже без рамки — она
-        // скрывается полным экраном, декорации снимаем сразу).
-        let borderless = match self.window_mode {
-            crate::window_mode::WindowMode::Windowed => false,
-            crate::window_mode::WindowMode::Borderless => true,
-            crate::window_mode::WindowMode::Fullscreen => {
-                attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
-                false
-            }
-            crate::window_mode::WindowMode::Exclusive => {
-                let sel = if self.mode == Mode::Player {
-                    self.player_cfg.video_mode
-                } else {
-                    self.settings.window.video_mode
-                };
-                let picked = event_loop
-                    .primary_monitor()
-                    .or_else(|| event_loop.available_monitors().next())
-                    .and_then(|m| crate::window_mode::pick_video_mode(m.video_modes(), sel));
-                match picked {
-                    Some(vm) => {
-                        attrs =
-                            attrs.with_fullscreen(Some(winit::window::Fullscreen::Exclusive(vm)));
-                    }
-                    None => {
-                        log::warn!("эксклюзивный режим: видеорежим {sel:?} не найден — borderless");
-                        attrs = attrs
-                            .with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
-                        self.window_mode = crate::window_mode::WindowMode::Fullscreen;
-                    }
+        crate::window_mode::WindowMode::Exclusive => {
+            let sel = if mode == Mode::Player {
+                player_cfg.video_mode
+            } else {
+                settings.window.video_mode
+            };
+            let picked = event_loop
+                .primary_monitor()
+                .or_else(|| event_loop.available_monitors().next())
+                .and_then(|m| crate::window_mode::pick_video_mode(m.video_modes(), sel));
+            match picked {
+                Some(vm) => {
+                    attrs =
+                        attrs.with_fullscreen(Some(winit::window::Fullscreen::Exclusive(vm)));
                 }
-                false
+                None => {
+                    log::warn!("эксклюзивный режим: видеорежим {sel:?} не найден — borderless");
+                    attrs = attrs
+                        .with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+                    *window_mode = crate::window_mode::WindowMode::Fullscreen;
+                }
             }
-        };
-        // Кастомный кэпшен (рамлесс + строка заголовка в ленте):
-        // рамку и кнопки ОС рисует egui; native_frame в YAML — откат.
-        // Нативная рамка для плеера принудительно: игровое окно без
-        // кастомного кэпшена и грипсов редактора.
-        let undecorated = if self.mode == Mode::Editor {
-            borderless || !self.settings.window.native_frame
-        } else {
-            borderless
-        };
-        if undecorated {
-            attrs = attrs.with_decorations(false);
+            false
         }
-        // Оконный плеер берёт базовое разрешение из player.cfg.
-        if self.mode == Mode::Player
-            && matches!(
-                self.window_mode,
-                crate::window_mode::WindowMode::Windowed
-                    | crate::window_mode::WindowMode::Borderless
-            )
-        {
-            attrs = attrs.with_inner_size(winit::dpi::PhysicalSize::new(
-                self.player_cfg.width.max(640),
-                self.player_cfg.height.max(480),
-            ));
-        }
-        if let Some([x, y]) = self.settings.window.pos {
-            attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
-        }
-        if self.settings.window.maximized {
-            attrs = attrs.with_maximized(true);
-        }
-        let window = Arc::new(
-            event_loop
-                .create_window(attrs)
-                .expect("не удалось создать окно"),
-        );
-        // Рамлесс без тени выглядит парящей плашкой: DWM-тень (и
-        // скругление углов Win11) для окна без рамки.
-        #[cfg(target_os = "windows")]
-        if undecorated {
-            use winit::platform::windows::WindowExtWindows as _;
-            window.set_undecorated_shadow(true);
-        }
+    };
+    // Кастомный кэпшен (рамлесс + строка заголовка в ленте):
+    // рамку и кнопки ОС рисует egui; native_frame в YAML — откат.
+    // Нативная рамка для плеера принудительно: игровое окно без
+    // кастомного кэпшена и грипсов редактора.
+    let undecorated = if mode == Mode::Editor {
+        borderless || !settings.window.native_frame
+    } else {
+        borderless
+    };
+    if undecorated {
+        attrs = attrs.with_decorations(false);
+    }
+    // Оконный плеер берёт базовое разрешение из player.cfg.
+    if mode == Mode::Player
+        && matches!(
+            *window_mode,
+            crate::window_mode::WindowMode::Windowed
+                | crate::window_mode::WindowMode::Borderless
+        )
+    {
+        attrs = attrs.with_inner_size(winit::dpi::PhysicalSize::new(
+            player_cfg.width.max(640),
+            player_cfg.height.max(480),
+        ));
+    }
+    if let Some([x, y]) = settings.window.pos {
+        attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
+    }
+    if settings.window.maximized {
+        attrs = attrs.with_maximized(true);
+    }
+    let window = Arc::new(
+        event_loop
+            .create_window(attrs)
+            .expect("не удалось создать окно"),
+    );
+    // Рамлесс без тени выглядит парящей плашкой: DWM-тень (и
+    // скругление углов Win11) для окна без рамки.
+    #[cfg(target_os = "windows")]
+    if undecorated {
+        use winit::platform::windows::WindowExtWindows as _;
+        window.set_undecorated_shadow(true);
+    }
+    window
+}
+
+impl App {
+    fn attach_window(&mut self, event_loop: &ActiveEventLoop, window: Arc<Window>, gpu: startup::Graphics) {
         // Стартовый fullscreen помечен для переприменения по первой
         // активации: MarkFullscreenWindow на свежесозданном НЕактивном окне
         // не опускает панель задач (чёрная полоса поверх окна). Повторный
@@ -1813,34 +1790,9 @@ impl ApplicationHandler for App {
             crate::window_mode::WindowMode::Fullscreen | crate::window_mode::WindowMode::Exclusive
         );
 
-        // Стартовый масштаб кадра (RenderPrefs; дальше — живой, через
-        // snapshot). Env бьёт преф: дебаг/бисект без правки настроек.
-        let render_scale = RuntimeKey::RenderScale
-            .external()
-            .and_then(|value| match value {
-                graphon_runtime_config::Value::Float(value) => Some(value),
-                _ => None,
-            })
-            .unwrap_or(self.settings.render.render_scale);
-        // Surface обязан родиться на главном потоке (raw-хендлы окна).
-        let (instance, surface) = graphon_gfx::Gfx::create_surface(window.clone());
-        // Готовые 3D-превью мешей (этап 9c): общее хранилище редактора и
-        // рендер-потока.
-        let previews: crate::content_browser::PreviewStore = Default::default();
-        // Миниатюры ресурсов (RG-d): рендер-поток пишет, панель читает.
-        let rt_preview = Arc::new(crate::rt_preview::RtPreview::new());
-        let render = RenderThread::spawn(
-            surface,
-            instance,
-            window.clone(),
-            (win_size[0], win_size[1]),
-            render_scale,
-            Arc::clone(&previews),
-            self.report_slot.clone(),
-            self.occlusion_slot.clone(),
-            Arc::clone(&rt_preview),
-        );
-
+        let startup::Graphics { render, previews, rt_preview, report, occlusion } = gpu;
+        self.report_slot = report;
+        self.occlusion_slot = occlusion;
         if self.mode == Mode::Editor {
             self.editor = Some(crate::editor::EditorUi::new(
                 &window,
@@ -1865,14 +1817,11 @@ impl ApplicationHandler for App {
             } else {
                 self.world.scene_path.clone()
             };
-            // Реестр мультисцены засеивается стартовой сценой: исходные
-            // данные перечитываются с диска (мир уже собран, предупреждения
-            // парсера не дублируем — load_error/warnings выше/ниже).
+            // The session owns the same document the world was hydrated from.
             let path = editor.session.scene_path.clone();
-            let source = crate::scene::SceneData::load(&path, &self.world.assets)
-                .unwrap_or_else(|_| crate::scene::SceneData::empty());
+            let source = self.startup_scene.take().expect("initial scene transferred once");
             let world = &self.world;
-            editor.session.reset_scenes(path, &source, world);
+            editor.session.reset_scenes_owned(path, source, world);
             // Мультисцена (МС-5): восстановление аддитивного набора
             // прошлой сессии (активная восстановлена выше/World::new).
             if self.mode == Mode::Editor {

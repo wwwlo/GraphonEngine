@@ -1,5 +1,102 @@
 use super::*;
 
+/// Run the first frame directly on the two physical queues. In particular,
+/// do not allow the application's retry-on-graphics path to mask a rejection.
+#[test]
+#[ignore = "requires hardware Vulkan with a dedicated compute queue"]
+fn cloud_first_async_submit_and_cached_shadow_after_resize_gpu() {
+    use crate::atmosphere::{AtmosphereSnapshot, CloudMode};
+    use crate::snapshot::{DirectionalSnapshot, SkySource};
+    let inst = Instance::new(InstanceDescriptor {
+        backends: Backends::VULKAN,
+        ..InstanceDescriptor::new_without_display_handle()
+    });
+    let ad = pollster::block_on(inst.request_adapter(&RequestAdapterOptions {
+        power_preference: PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .unwrap();
+    assert!(ad.async_compute_supported());
+    let required_features = ad.features()
+        & (Features::TEXTURE_BINDING_ARRAY
+            | Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+            | Features::TEXTURE_COMPRESSION_BC);
+    let (d, q) = pollster::block_on(ad.request_device_async_compute(&DeviceDescriptor {
+        required_features,
+        required_limits: graphon_gfx::desktop_limits(&ad),
+        ..Default::default()
+    }))
+    .unwrap();
+    let cq = d.compute_queue().expect("physical compute queue");
+    assert!(crate::resources::texture_descriptor_table::supports_native_material_sampling(&d));
+    let mut h = Harness::with_device(d, q);
+    let mut s = snap_with(
+        std::sync::Arc::new(MeshLibrary::procedural()),
+        MeshId::CUBE,
+        Mat4::IDENTITY,
+    );
+    s.debug_view = crate::DebugView::Final;
+    s.sky_source = SkySource::Procedural;
+    s.sun = Some(DirectionalSnapshot {
+        dir_to_light: Vec3::Y,
+        color: Vec3::ONE,
+        intensity: 1.,
+        sun_size: 0.,
+    });
+    let submit = |h: &mut Harness, s: &RenderSnapshot| {
+        let frame = h.r.render_batched_split_async(
+            &h.d,
+            &h.q,
+            s,
+            &h.target,
+            (96, 64),
+            false,
+            Some(&cq),
+        );
+        let submitted = frame
+            .submit(&h.q, Some(&cq))
+            .expect("native submission, no retry");
+        assert!(submitted.native, "must test the physical compute queue");
+        h.d.poll(PollType::wait_indefinitely()).unwrap();
+    };
+    let samples = |h: &Harness| {
+        super::cloud_thickness_map_gpu::pixels(h, h.r.resources.cloud_shadow_view.texture())
+    };
+    submit(&mut h, &s);
+    assert!(
+        samples(&h).iter().all(|p| *p == [1.; 4]),
+        "no clouds = full transmission"
+    );
+    let mut a = AtmosphereSnapshot::default();
+    a.clouds.mode = CloudMode::Static;
+    a.clouds.coverage = 0.85;
+    a.clouds.density = 1.;
+    s.sky_source = SkySource::Atmosphere(a);
+    submit(&mut h, &s);
+    let active = samples(&h);
+    assert!(active.iter().any(|p| p[0] < 0.95), "real cloud attenuation");
+    let generation = h.r.resources.rt_shared_generation();
+    s.render_scale = 0.5;
+    submit(&mut h, &s);
+    assert_ne!(h.r.resources.rt_shared_generation(), generation);
+    assert_eq!(
+        samples(&h), active,
+        "RT resize must not reset the independent solar texture"
+    );
+    // A brand new set of FrameResources with active clouds on frame zero
+    // must publish the real attenuation, not the clear or an old allocation.
+    let (d, q) = (h.d.clone(), h.q.clone());
+    drop(h);
+    let mut fresh = Harness::with_device(d, q);
+    s.render_scale = 1.;
+    submit(&mut fresh, &s);
+    assert_eq!(samples(&fresh), active, "cloud-active first native frame");
+    // Disabling clouds uses projection metadata, not a destructive clear.
+    s.sky_source = SkySource::Procedural;
+    submit(&mut fresh, &s);
+    assert_eq!(read_projection(&fresh), [0.; 4]);
+}
+
 fn read_projection(h: &Harness) -> [f32; 4] {
     use crate::resources::{CLOUD_PROJECTION_BYTES, LIGHTS_UNIFORM_SIZE};
     assert_eq!((LIGHTS_UNIFORM_SIZE, CLOUD_PROJECTION_BYTES), (2048, 16));

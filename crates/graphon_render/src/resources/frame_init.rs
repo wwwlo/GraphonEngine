@@ -259,7 +259,13 @@ impl FrameResources {
             view_formats: &[],
         });
         let brdf_lut_view = brdf_lut_tex.create_view(&TextureViewDescriptor::default());
-        let shaders = Self::create_shaders(device);
+        let shader_start = std::time::Instant::now();
+        let shaders = Self::create_shaders(
+            device,
+            super::ray_cache::GraphicsPipelineCache::open(device),
+        );
+        let shader_ms = shader_start.elapsed().as_secs_f64() * 1000.;
+        let pipelines_start = std::time::Instant::now();
         let ssr_indirect = RuntimeKey::SsrIndirect.enabled();
         log::debug!(
             "SSR BVH fallback dispatch: {}",
@@ -273,6 +279,12 @@ impl FrameResources {
             normals_mode,
             ssr_indirect,
         );
+        if RuntimeKey::CullProfileDetail.enabled() {
+            log::info!(
+                "shader_setup eager modules_ms={shader_ms:.3} pipelines_ms={:.3}",
+                pipelines_start.elapsed().as_secs_f64() * 1000.
+            );
+        }
         let buffers = Self::create_buffers(
             device,
             &layouts,
@@ -1531,6 +1543,7 @@ impl FrameResources {
             material_targets: HashMap::new(),
             material_pass_draws: Vec::new(),
             particle_variants: Vec::new(),
+            graphics_cache: shaders.graphics_cache.clone(),
             variant_hashes: HashMap::new(),
             graph_draws: Vec::new(),
             glass_graph_draws: Vec::new(),
@@ -2071,7 +2084,10 @@ impl FrameResources {
 
     /// Модули шейдеров кадра: WGSL грузится include_str! и компилируется
     /// разом на старте — ошибки валидации видны до первого кадра.
-    pub(crate) fn create_shaders(device: &Device) -> FrameShaders {
+    pub(crate) fn create_shaders(
+        device: &Device,
+        graphics_cache: super::ray_cache::GraphicsPipelineCache,
+    ) -> FrameShaders {
         let mesh_shader = shader(
             device,
             "mesh.wgsl",
@@ -2352,6 +2368,7 @@ impl FrameResources {
             include_str!("../../../../shaders/tessellate.wgsl"),
         );
         FrameShaders {
+            graphics_cache,
             blit_shader,
             ui_shader,
             bloom_shader,
@@ -2413,12 +2430,24 @@ impl FrameResources {
         normals_mode: crate::passes::gbuffer::NormalsMode,
         ssr_indirect: bool,
     ) -> FramePipelines {
-        let shadow = ShadowPipelines::create(device, layouts, shaders);
-        let geometry = GeometryPipelines::create(device, layouts, shaders, normals_mode);
-        let editor = EditorPipelines::create(device, layouts, shaders);
-        let light = LightPipelines::create(device, layouts, shaders);
-        let post = PostPipelines::create(device, layouts, shaders, target_format);
-        let trace = TracePipelines::create(device, layouts, shaders, ssr_indirect);
+        let shadow = || ShadowPipelines::create(device, layouts, shaders);
+        let geometry = || GeometryPipelines::create(device, layouts, shaders, normals_mode);
+        let editor = || EditorPipelines::create(device, layouts, shaders);
+        let light = || LightPipelines::create(device, layouts, shaders);
+        let post = || PostPipelines::create(device, layouts, shaders, target_format);
+        let trace = || TracePipelines::create(device, layouts, shaders, ssr_indirect);
+        let (shadow, geometry, editor, light, post, trace) =
+            if let Some(pool) = super::startup_compile::pool(device) {
+                pool.install(|| {
+                    let ((geometry, (shadow, editor)), (light, (post, trace))) = rayon::join(
+                        || rayon::join(geometry, || rayon::join(shadow, editor)),
+                        || rayon::join(light, || rayon::join(post, trace)),
+                    );
+                    (shadow, geometry, editor, light, post, trace)
+                })
+            } else {
+                (shadow(), geometry(), editor(), light(), post(), trace())
+            };
         // Тесселяция (compute): один диспетч на меш, группа с буферами меша.
         let tessellate_pipeline_layout = pipeline_layout(device, &[Some(&layouts.bgl_tessellate)]);
         let tessellate_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -2427,7 +2456,7 @@ impl FrameResources {
             module: &shaders.tessellate_shader,
             entry_point: Some("cs_tessellate"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
         // Игровой UI (Этап 1, docs/ui.md): квады из атласа (глифы/заливки)
         // с tint; premultiply в fs_ui, бленд ONE/ONE_MINUS_SRC_ALPHA.
@@ -2499,7 +2528,7 @@ impl FrameResources {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
         FramePipelines {
             shadow_pipeline: shadow.shadow_pipeline,
@@ -2673,12 +2702,16 @@ impl FrameResources {
         });
         exposure_buffer_mapped_init(&exposure_buffer);
         let light_cluster_buffer = |label| {
-            device.create_buffer(&BufferDescriptor {
-                label: Some(label),
-                size: CLUSTER_BUFFER_SIZE,
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
+            graphon_gfx::create_buffer_with_sharing(
+                device,
+                &BufferDescriptor {
+                    label: Some(label),
+                    size: CLUSTER_BUFFER_SIZE,
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+                async_shared,
+            )
         };
         let cluster_buffer = light_cluster_buffer("light clusters");
         let planar_cluster_buffer = cluster_buffer.clone(); // inactive binding; never written by a mirror pass

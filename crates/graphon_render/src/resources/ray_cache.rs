@@ -18,6 +18,7 @@ pub(super) struct PersistentRayCache {
     pub cache: PipelineCache,
     path: PathBuf,
     key: u64,
+    label: &'static str,
     saved: Mutex<Option<u64>>,
 }
 
@@ -58,7 +59,7 @@ fn read_cache(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_DATA + HEADER_SIZE).then_some(bytes)
 }
 
-fn cache_dir() -> Option<PathBuf> {
+fn cache_dir(namespace: &str) -> Option<PathBuf> {
     // Do not fall back to the project directory (untrusted assets).
     #[cfg(target_os = "windows")]
     let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
@@ -66,7 +67,7 @@ fn cache_dir() -> Option<PathBuf> {
     let root = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(root.join("GraphonEngine").join("rt-cache-v1"))
+    Some(root.join("GraphonEngine").join(namespace))
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -90,9 +91,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 impl PersistentRayCache {
     pub(super) fn open(device: &Device, shader_hash: u64) -> Option<Self> {
-        if !RuntimeKey::RtCache.enabled()
-            || !device.features().contains(wgpu::Features::PIPELINE_CACHE)
-        {
+        Self::open_named(device, shader_hash, RuntimeKey::RtCache, "rt-cache-v1")
+    }
+
+    fn open_named(
+        device: &Device,
+        shader_hash: u64,
+        setting: RuntimeKey,
+        namespace: &'static str,
+    ) -> Option<Self> {
+        if !setting.enabled() || !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
             return None;
         }
         let adapter = device.adapter_info();
@@ -106,16 +114,21 @@ impl PersistentRayCache {
             env!("CARGO_PKG_VERSION")
         );
         let key = crate::hash::fnv1a(identity.as_bytes());
-        let dir = cache_dir()?;
+        let dir = cache_dir(namespace)?;
         if let Err(error) = std::fs::create_dir_all(&dir) {
-            log::warn!("RT pipeline cache unavailable: {error}");
+            log::warn!("{namespace}: pipeline cache unavailable: {error}");
             return None;
         }
         let path = dir.join(format!("{adapter_key}_{key:016x}.bin"));
+        let label = if namespace == "rt-cache-v1" {
+            "RT cache"
+        } else {
+            "graphics PSO cache"
+        };
         let bytes = read_cache(&path);
         let data = bytes.as_deref().and_then(|bytes| unpack(bytes, key));
         log::info!(
-            "RT cache {} shader={shader_hash:016x}, {} bytes",
+            "{label} {} shader={shader_hash:016x}, {} bytes",
             if data.is_some() { "load" } else { "miss" },
             data.map_or(0, |data| data.len())
         );
@@ -126,7 +139,7 @@ impl PersistentRayCache {
         // remain trusted; a checksum is not an authentication mechanism.
         let cache = unsafe {
             device.create_pipeline_cache(&PipelineCacheDescriptor {
-                label: Some("Graphon RT pipeline cache"),
+                label: Some(namespace),
                 data,
                 fallback: true,
             })
@@ -135,11 +148,13 @@ impl PersistentRayCache {
             cache,
             path,
             key,
+            label,
             saved: Mutex::new(data.map(crate::hash::fnv1a)),
         })
     }
 
     pub(super) fn save(&self) {
+        let started = std::time::Instant::now();
         let mut saved = self.saved.lock().unwrap_or_else(|error| error.into_inner());
         let Some(data) = self.cache.get_data() else {
             return;
@@ -154,9 +169,61 @@ impl PersistentRayCache {
         match write_atomic(&self.path, &pack(&data, self.key)) {
             Ok(()) => {
                 *saved = Some(hash);
-                log::info!("RT cache saved {} bytes", data.len());
+                log::info!(
+                    "{} saved {} bytes in {:.2} ms",
+                    self.label,
+                    data.len(),
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
             }
-            Err(error) => log::warn!("RT cache write failed: {error}"),
+            Err(error) => log::warn!("pipeline cache write failed: {error}"),
+        }
+    }
+}
+
+/// Native pipeline caches are hints, not a way to load shaders. On every hit the
+/// complete current shader modules, entry points, layout, state and specialization
+/// still go through wgpu validation and the driver. Its pipeline key includes
+/// those inputs; the file key just scopes *compatible collections* of PSOs.
+#[derive(Clone, Default)]
+pub(crate) struct GraphicsPipelineCache(Option<std::sync::Arc<SaveGraphicsCache>>);
+
+struct SaveGraphicsCache {
+    inner: PersistentRayCache,
+    uses: AtomicU64,
+}
+
+impl GraphicsPipelineCache {
+    pub(super) fn open(device: &Device) -> Self {
+        let abi = crate::hash::fnv1a(b"Graphon.graphics-pso.v1/wgpu-30.0.1/naga-30");
+        Self(
+            PersistentRayCache::open_named(
+                device,
+                abi,
+                RuntimeKey::ShaderPipelineCache,
+                "graphics-cache-v1",
+            )
+            .map(|inner| {
+                std::sync::Arc::new(SaveGraphicsCache {
+                    inner,
+                    uses: 0.into(),
+                })
+            }),
+        )
+    }
+    pub(super) fn get(&self) -> Option<&PipelineCache> {
+        self.0.as_ref().map(|cache| {
+            cache.uses.fetch_add(1, Ordering::Relaxed);
+            &cache.inner.cache
+        })
+    }
+}
+impl Drop for SaveGraphicsCache {
+    fn drop(&mut self) {
+        let uses = self.uses.load(Ordering::Relaxed);
+        if uses != 0 {
+            log::debug!("graphics PSO cache: {uses} pipeline requests");
+            self.inner.save();
         }
     }
 }

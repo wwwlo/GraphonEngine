@@ -1591,7 +1591,7 @@ impl FrameResources {
         // одним блоком — берём нужные семь, остальное выбрасываем: их таргеты
         // от режима не зависят).
         let layouts = Self::create_layouts(device);
-        let shaders = Self::create_shaders(device);
+        let shaders = Self::create_shaders(device, self.graphics_cache.clone());
         let geoms = super::frame_init::GeometryPipelines::create(device, &layouts, &shaders, mode);
         self.gbuffer_pipeline = geoms.gbuffer_pipeline;
         self.gbuffer_skinned_pipeline = geoms.gbuffer_skinned_pipeline;
@@ -1624,7 +1624,9 @@ impl FrameResources {
         custom: &crate::shader_graph::SgCustomParams,
     ) {
         let fn_source = FrameFnSource(fns);
-        for fg in frames {
+        let mut jobs = Vec::new();
+        let mut pending = std::collections::HashMap::new();
+        for &fg in frames {
             if matches!(
                 fg.graph.kind,
                 SgKind::Particle | SgKind::MaterialPass | SgKind::Volume | SgKind::Decal
@@ -1653,29 +1655,78 @@ impl FrameResources {
                 }
             };
             let cache_key = (fg.uid, static_key);
-            if self.variant_hashes.get(&cache_key) == Some(&hash) {
+            if pending
+                .get(&cache_key)
+                .or_else(|| self.variant_hashes.get(&cache_key))
+                == Some(&hash)
+            {
                 continue;
             }
-            let variant = match &fg.code {
-                Some(code) => self.compile_raw_variant(device, fg.uid, fg.graph.kind, code),
-                None => self.compile_surface_variant(
-                    device,
-                    fg.uid,
-                    &fg.graph,
-                    &fg.statics,
-                    &fn_source,
-                    custom,
-                ),
-            };
-            match self.surface_variant_of.get(&cache_key).copied() {
-                Some(i) => self.surface_variants[i] = variant,
-                None => {
-                    let index = self.surface_variants.len();
-                    self.surface_variants.push(variant);
-                    self.surface_variant_of.insert(cache_key, index);
+            pending.insert(cache_key, hash);
+            jobs.push((cache_key, hash, fg));
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        let detail = RuntimeKey::CullProfileDetail.enabled();
+        let batch_start = std::time::Instant::now();
+        let pool = (jobs.len() > 1)
+            .then(|| super::startup_compile::pool(device))
+            .flatten();
+        let threads = pool.map_or(1, rayon::ThreadPool::current_num_threads);
+        // Keep only one replacement per worker alive before publishing. A hot
+        // reload of many graphs must not double the scene's pipeline residency.
+        for batch in jobs.chunks(threads) {
+            let compile = |(cache_key, hash, fg): &((u64, u64), u64, &SgFrameGraph)| {
+                let start = detail.then(std::time::Instant::now);
+                let variant = match &fg.code {
+                    Some(code) => self.compile_raw_variant(device, fg.uid, fg.graph.kind, code),
+                    None => self.compile_surface_variant(
+                        device,
+                        fg.uid,
+                        &fg.graph,
+                        &fg.statics,
+                        &fn_source,
+                        custom,
+                    ),
+                };
+                if let Some(start) = start {
+                    log::info!(
+                        "shader_setup variant uid={:016x} static={:016x} kind={:?} ms={:.3}",
+                        fg.uid,
+                        cache_key.1,
+                        fg.graph.kind,
+                        start.elapsed().as_secs_f64() * 1000.0
+                    );
                 }
+                (*cache_key, *hash, variant)
+            };
+            let results: Vec<_> = if let Some(pool) = pool {
+                use rayon::prelude::*;
+                pool.install(|| batch.par_iter().map(compile).collect())
+            } else {
+                batch.iter().map(compile).collect()
+            };
+            // Indexed collection preserves input order and existing slot identities.
+            for (cache_key, hash, variant) in results {
+                match self.surface_variant_of.get(&cache_key).copied() {
+                    Some(i) => self.surface_variants[i] = variant,
+                    None => {
+                        let index = self.surface_variants.len();
+                        self.surface_variants.push(variant);
+                        self.surface_variant_of.insert(cache_key, index);
+                    }
+                }
+                self.variant_hashes.insert(cache_key, hash);
             }
-            self.variant_hashes.insert(cache_key, hash);
+        }
+        if detail {
+            log::info!(
+                "shader_setup batch jobs={} threads={} ms={:.3}",
+                jobs.len(),
+                threads,
+                batch_start.elapsed().as_secs_f64() * 1000.0
+            );
         }
     }
 
@@ -2085,7 +2136,7 @@ impl FrameResources {
                 depth_stencil: None,
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: self.graphics_cache.get(),
             });
             if let Some(e) = captured_validation_error(device, guard) {
                 log::error!("free light: пайплайн не собрался: {e}");
@@ -2359,7 +2410,7 @@ impl FrameResources {
                     module: &module,
                     entry_point: Some(&fc.graph.entry),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: self.graphics_cache.get(),
                 });
                 if let Some(e) = captured_validation_error(device, guard) {
                     log::error!("free compute[{i}]: пайплайн не собрался: {e}");
@@ -3734,7 +3785,7 @@ impl FrameResources {
                             ..Default::default()
                         },
                         multiview_mask: None,
-                        cache: None,
+                        cache: self.graphics_cache.get(),
                     })
                 };
                 (make("vs_mesh", false), Some(make("vs_mesh_skinned", true)))
@@ -3765,7 +3816,7 @@ impl FrameResources {
                         ..Default::default()
                     },
                     multiview_mask: None,
-                    cache: None,
+                    cache: self.graphics_cache.get(),
                 });
                 (pipe, None)
             }
@@ -4697,7 +4748,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: self.graphics_cache.get(),
             })
         };
         let pair = (make("vs_mesh", false), make("vs_mesh_skinned", true));
@@ -4764,7 +4815,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: self.graphics_cache.get(),
             })
         };
         (make("vs_mesh", false), make("vs_mesh_skinned", true))
@@ -4834,7 +4885,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: self.graphics_cache.get(),
             })
         };
         crate::resources::SurfaceLatePipes {
@@ -4928,7 +4979,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 depth_stencil: Some(depth),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: self.graphics_cache.get(),
             })
         };
         let fill_depth = DepthStencilState {
@@ -5129,7 +5180,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: self.graphics_cache.get(),
             })
         };
         crate::resources::SurfaceLatePipes {
@@ -5515,7 +5566,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 depth_stencil: Some(depth.clone()),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: self.graphics_cache.get(),
             })
         };
         crate::resources::SurfacePlanarPipes {
@@ -5593,7 +5644,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: self.graphics_cache.get(),
             })
         };
         (
@@ -5663,7 +5714,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             }),
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: self.graphics_cache.get(),
         })
     }
 
@@ -5729,7 +5780,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             }),
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: self.graphics_cache.get(),
         })
     }
 
@@ -5826,7 +5877,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             }),
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: self.graphics_cache.get(),
         }))
     }
 
@@ -5875,7 +5926,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             }),
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: self.graphics_cache.get(),
         })
     }
 
@@ -5928,7 +5979,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: self.graphics_cache.get(),
         })
     }
 
@@ -5972,7 +6023,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: self.graphics_cache.get(),
         })
     }
 
@@ -5994,7 +6045,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             module,
             entry_point: Some("cs_main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: self.graphics_cache.get(),
         })
     }
 

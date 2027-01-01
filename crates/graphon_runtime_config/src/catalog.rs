@@ -42,6 +42,8 @@ const fn text(value: &'static str) -> Value {
 }
 
 catalog! {
+    PipelineCompileThreads => ("GRAPHON_PIPELINE_COMPILE_THREADS", Cpu, Restart, integer(1, 4), Value::Integer(4), "Потоки компиляции шейдеров", "Число потоков для подготовки независимых пайплайнов и вариантов Shader Graph. По умолчанию до 4 потоков, не больше доступных CPU. 1 = последовательная компиляция."),
+    ShaderPipelineCache => ("GRAPHON_SHADER_PIPELINE_CACHE", Device, Restart, SWITCH, Value::Bool(true), "Кэш графических пайплайнов", "Сохраняет локальный кэш драйвера для пайплайнов Shader Graph между запусками; не отключает проверку шейдеров."),
     EncodeThreads => ("GRAPHON_ENCODE_THREADS", Cpu, Hot, integer(1, 8), Value::Integer(1), "Диапазоны кодирования GPU", "Число последовательных диапазонов GPU-команд, от 1 до 8. С параллельной записью это верхняя граница числа воркеров."),
     ParallelEncode => ("GRAPHON_PARALLEL_ENCODE", Cpu, Hot, SWITCH, Value::Bool(false), "Параллельное кодирование команд", "Записывает независимые диапазоны на CPU; при одном диапазоне остаётся последовательная запись. Порядок отправки команд сохраняется."),
     EguiRayon => ("GRAPHON_EGUI_RAYON", Cpu, Hot, SWITCH, Value::Bool(false), "Тесселяция egui через Rayon", "Готовая геометрия больших кадров интерфейса строится пакетами на 2–4 потоках. Малые кадры остаются однопоточными. Раскладка и ввод всегда на основном потоке."),

@@ -623,6 +623,16 @@ pub struct CoreSurfaceOutputDetail {
     error_sink: ErrorSink,
 }
 
+impl CoreDevice {
+    pub(crate) fn caller_error_scopes_empty(&self) -> bool {
+        self.error_sink
+            .lock()
+            .scopes
+            .get(&thread_id::ThreadId::current())
+            .is_none_or(Vec::is_empty)
+    }
+}
+
 type ErrorSink = Arc<Mutex<ErrorSinkRaw>>;
 
 struct ErrorScope {
@@ -2303,12 +2313,19 @@ impl dispatch::QueueInterface for CoreQueue {
     }
 
     fn present(&self, detail: &dispatch::DispatchSurfaceOutputDetail) {
+        let _ = self.present_with_status(detail);
+    }
+}
+
+impl CoreQueue {
+    pub(crate) fn present_with_status(&self, detail: &dispatch::DispatchSurfaceOutputDetail) -> crate::SurfaceStatus {
         let detail = detail.as_core();
         match self.context.0.surface_present(detail.surface_id) {
-            Ok(_status) => (),
+            Ok(status) => status,
             Err(err) => {
                 self.context
                     .handle_error_nolabel(&self.error_sink, err, "Queue::present");
+                crate::SurfaceStatus::Validation
             }
         }
     }

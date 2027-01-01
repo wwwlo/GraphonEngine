@@ -161,7 +161,7 @@ impl LightPipelines {
                 }),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             })
         };
         let sky_pipeline = make_sky(false);
@@ -178,7 +178,7 @@ impl LightPipelines {
             module: &env_spec_shader,
             entry_point: Some("cs_env_spec"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
         let env_spec_brdf_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
             label: Some("env spec brdf lut"),
@@ -186,7 +186,7 @@ impl LightPipelines {
             module: &env_spec_shader,
             entry_point: Some("cs_brdf_lut"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // GTAO (XeGTAO-подобный, compute): интеграл + две итерации денойза.
@@ -214,7 +214,7 @@ impl LightPipelines {
             module: gtao_shader.filter_module(),
             entry_point: Some("cs_denoise"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let gtao_denoise_final_pipeline =
@@ -227,7 +227,7 @@ impl LightPipelines {
                 module: gtao_shader.filter_module(),
                 entry_point: Some("cs_denoise_final"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             });
 
         // SAO (второй AO, порт GShade AO_SAO): расчёт + сепарабельный блюр.
@@ -255,7 +255,7 @@ impl LightPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let sao_blur_v_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -270,7 +270,7 @@ impl LightPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let sao_blur_h_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -285,7 +285,7 @@ impl LightPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let fog_scatter_pipeline =
@@ -298,7 +298,7 @@ impl LightPipelines {
                 module: &fog_scatter_shader,
                 entry_point: Some("cs_froxel"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             });
 
         let fog_apply_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -333,7 +333,7 @@ impl LightPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Непрямое освещение (фаза 5e): аддитивное применение накопленного
@@ -359,7 +359,7 @@ impl LightPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // HDR-копия fogged → scene_color для стекла: только linear passthrough.
@@ -386,7 +386,7 @@ impl LightPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Даунсэмпл мип-цепочек экранных текстур (scene_color/gi_applied):
@@ -415,7 +415,7 @@ impl LightPipelines {
                 depth_stencil: None,
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: shaders.graphics_cache.get(),
             })
         };
         let main_hdr_format = gbuffer_spec::light_buffer_format();
@@ -485,7 +485,7 @@ impl LightPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         Self {

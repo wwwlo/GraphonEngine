@@ -977,6 +977,7 @@ pub struct FrameResources {
     pub(crate) material_pass_draws: Vec<MaterialPassDraw>,
     /// Particle host вариантов; ошибка/отсутствие pipeline → built-in fallback.
     pub(crate) particle_variants: Vec<ParticleVariant>,
+    pub(crate) graphics_cache: super::ray_cache::GraphicsPipelineCache,
     pub(crate) variant_hashes: HashMap<(u64, u64), u64>,
     /// Дро-бакеты граф-инстансов текущего кадра (вариант × меш).
     pub(crate) graph_draws: Vec<GraphDraw>,
@@ -1421,6 +1422,7 @@ pub(crate) struct FrameLayouts {
 /// Модули шейдеров кадра (см. `FrameResources::create_shaders`).
 #[derive(Clone)]
 pub(crate) struct FrameShaders {
+    pub(crate) graphics_cache: super::ray_cache::GraphicsPipelineCache,
     pub(crate) blit_shader: wgpu::ShaderModule,
     pub(crate) ui_shader: wgpu::ShaderModule,
     pub(crate) bloom_shader: wgpu::ShaderModule,

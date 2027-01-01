@@ -379,6 +379,21 @@ impl Queue {
         self.inner.present(&surface_texture.detail);
     }
 
+    /// Present like [Self::present], but expose the native backend status.
+    /// A backend without a status API performs the normal presentation and
+    /// returns None; a reported validation error results in Validation if the
+    /// configured error handler returns normally. Good/Suboptimal mean that
+    /// presentation was accepted, not that display scan-out has completed.
+    pub fn present_checked(&self, mut surface_texture: SurfaceTexture) -> Option<crate::SurfaceStatus> {
+        surface_texture.presented = true;
+        #[cfg(wgpu_core)]
+        if let Some(queue) = self.inner.as_core_opt() {
+            return Some(queue.present_with_status(&surface_texture.detail));
+        }
+        self.inner.present(&surface_texture.detail);
+        None
+    }
+
     /// Compact a BLAS, it must have had [`Blas::prepare_compaction_async`] called on it and had the
     /// callback provided called.
     ///

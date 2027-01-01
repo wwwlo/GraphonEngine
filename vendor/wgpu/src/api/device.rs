@@ -728,6 +728,16 @@ impl Device {
         unsafe { device.context.device_as_hal::<A>(device) }
     }
 
+    /// Whether native pipeline compilation can move to another thread without
+    /// escaping the caller's error scope. Unknown (web/custom) backends fail closed.
+    pub fn allows_parallel_pipeline_compilation(&self) -> bool {
+        #[cfg(wgpu_core)]
+        if let Some(device) = self.inner.as_core_opt() {
+            return device.caller_error_scopes_empty();
+        }
+        false
+    }
+
     /// Destroy this device.
     pub fn destroy(&self) {
         self.inner.destroy()

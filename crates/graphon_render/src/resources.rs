@@ -98,6 +98,7 @@ pub use physical_texture_pools::{PhysicalTextureLocation, TextureRole};
 use texture_descriptor_table::GpuTextureDescriptorTable;
 pub use texture_descriptor_table::{DescriptorSyncStats, GpuTextureDescriptor};
 mod ray_cache;
+mod startup_compile;
 mod ray_pipeline;
 mod render_targets;
 pub(crate) mod sh_adaptive;

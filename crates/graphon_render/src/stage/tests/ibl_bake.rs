@@ -115,6 +115,10 @@ impl Harness {
             ..Default::default()
         }))
         .unwrap();
+        Self::with_device(d, q)
+    }
+
+    fn with_device(d: Device, q: Queue) -> Self {
         let fmt = TextureFormat::Rgba8UnormSrgb;
         let r = Renderer::new(&d, fmt, (96, 64), 1.0);
         let target = d

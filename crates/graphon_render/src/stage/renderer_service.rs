@@ -217,6 +217,9 @@ pub struct Renderer {
     /// Смена поколения (resize, в т.ч. через `overlay_view`, или normal-режим)
     /// требует повторной инициализации.
     pub(crate) shared_ready_generation: Option<u64>,
+    /// The solar map is independent of viewport render targets. Never clear a
+    /// cached cloud shadow on resize, normal-mode changes or sync/async switches.
+    initialized_cloud_shadow: Option<TextureView>,
     /// Поколение размера RT прошлого кадра: resize через `overlay_view`
     /// пересоздаёт таргеты до encode, поэтому смотрим счётчик, а не возврат
     /// `ensure_size`.
@@ -689,6 +692,7 @@ impl Renderer {
             prev_camera_fwd: None,
             pyramid_valid: false,
             shared_ready_generation: None,
+            initialized_cloud_shadow: None,
             last_size_generation: 0,
             prev_csm: None,
             pt_prev_key: None,
@@ -2288,12 +2292,35 @@ impl Renderer {
         // init-action и core требует graphics render-pass clear. Поколение
         // ловит и resize через overlay_view, и смену normal-режима.
         self.execution_pre_scene.clear();
+        // A frame may bind vacant material slots before any asset revision
+        // triggers a descriptor sync. Pending graphics writes are submitted
+        // before D0; the native C0 semaphore orders their visibility.
+        self.resources
+            .gpu_texture_descriptors
+            .initialize_vacant_slot(queue);
         let shared_generation = self.resources.rt_shared_generation();
-        if compute.is_some() && self.shared_ready_generation != Some(shared_generation) {
-            super::renderer_encode::init_shared_targets(device, queue, &self.resources.rt);
-            if snapshot.capture_frame_execution {
-                self.execution_pre_scene.push("async shared targets initialization");
+        let init_rt = compute.is_some() && self.shared_ready_generation != Some(shared_generation);
+        let solar = &self.resources.cloud_shadow_view;
+        let init_solar = self.initialized_cloud_shadow.as_ref() != Some(solar);
+        if init_rt || init_solar {
+            super::renderer_encode::init_shared_targets(
+                device,
+                queue,
+                init_rt.then_some(&self.resources.rt),
+                init_solar.then_some(solar),
+            );
+            if init_solar {
+                self.initialized_cloud_shadow = Some(solar.clone());
             }
+            if snapshot.capture_frame_execution {
+                self.execution_pre_scene.push(if init_rt {
+                    "async shared targets initialization"
+                } else {
+                    "cloud solar transmission initialization"
+                });
+            }
+        }
+        if init_rt {
             self.shared_ready_generation = Some(shared_generation);
             // init зануляет depth_pyramid (BufferCopy) — прежняя пирамида
             // невалидна до пересборки стадией depth_pyramid в этом кадре.

@@ -105,6 +105,7 @@ impl RenderThread {
         report_slot: graphon_render::ReportSlot,
         occlusion_slot: graphon_render::render_graph::OcclusionSlot,
         rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
+        on_first_present: Option<Box<dyn FnOnce(crate::startup_scene::FirstFrameOutcome) + Send>>,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
         let (navigation_tx, navigation_rx) = std::sync::mpsc::sync_channel(1);
@@ -128,6 +129,7 @@ impl RenderThread {
                     report_slot,
                     occlusion_slot,
                     rt_preview,
+                    crate::startup_scene::FirstFrameSignal::new(on_first_present),
                 )
             })
             .expect("не удалось запустить рендер-поток");
@@ -812,6 +814,7 @@ fn run(
     report_slot: graphon_render::ReportSlot,
     occlusion_slot: graphon_render::render_graph::OcclusionSlot,
     rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
+    mut on_first_present: crate::startup_scene::FirstFrameSignal,
 ) {
     // Surface создан на главном потоке; адаптер/устройство — уже здесь.
     let _timer_resolution = TimerResolution::raise();
@@ -1481,8 +1484,26 @@ fn run(
         // минимизации в начале цикла.
         let t_present = Instant::now();
         let present_interval_ms = if submit_ok && window.is_minimized() != Some(true) {
-            gfx.queue.present(frame);
-            pacing.on_present()
+            if on_first_present.pending() {
+                match gfx.queue.present_checked(frame) {
+                    Some(wgpu::SurfaceStatus::Good | wgpu::SurfaceStatus::Suboptimal) => {
+                        on_first_present.presented(true);
+                        pacing.on_present()
+                    }
+                    Some(status) => {
+                        log::debug!("startup: first scene present not accepted: {status:?}");
+                        None
+                    }
+                    None => {
+                        // Custom/web backends do not expose the native status.
+                        on_first_present.presented(false);
+                        pacing.on_present()
+                    }
+                }
+            } else {
+                gfx.queue.present(frame);
+                pacing.on_present()
+            }
         } else {
             None
         };

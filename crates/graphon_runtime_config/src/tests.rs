@@ -10,6 +10,24 @@ fn state(prefs: &Overrides, overrides: &[(&str, &str)]) -> RuntimeConfig {
 }
 
 #[test]
+fn pipeline_compile_threads_defaults_to_four_and_offers_serial_after_restart() {
+    let mut prefs = Overrides::default();
+    let config = state(&prefs, &[]);
+    let key = Key::PipelineCompileThreads;
+    assert_eq!(config.current(key).value, Value::Integer(4));
+    prefs.set(key, Value::Integer(1)).unwrap();
+    assert!(config.is_pending(key, &prefs));
+    assert!(!config.apply_live(key, &prefs));
+    assert_eq!(state(&prefs, &[]).current(key).value, Value::Integer(1));
+    assert_eq!(
+        state(&prefs, &[("GRAPHON_PIPELINE_COMPILE_THREADS", "2")])
+            .current(key)
+            .value,
+        Value::Integer(2)
+    );
+}
+
+#[test]
 fn encoding_changes_at_frame_boundary_and_persists_but_device_changes_wait() {
     let mut prefs = Overrides::default();
     let config = state(&prefs, &[]);
@@ -291,7 +309,10 @@ fn planar_capture_settings_are_hot_validated_and_persisted() {
 #[test]
 fn ssr_ray_distance_is_hot_validated_and_persisted() {
     let env = "GRAPHON_SSR_RAY_DISTANCE";
-    let key = Key::ALL.iter().copied().find(|k| k.spec().env == env)
+    let key = Key::ALL
+        .iter()
+        .copied()
+        .find(|k| k.spec().env == env)
         .expect("SSR geometric ray range must be a configurable setting");
     let mut prefs = Overrides::default();
     let running = state(&prefs, &[]);

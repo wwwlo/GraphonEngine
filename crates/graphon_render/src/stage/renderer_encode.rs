@@ -767,11 +767,38 @@ fn frame_pass_keys(
 pub(crate) fn init_shared_targets(
     device: &Device,
     queue: &Queue,
-    rt: &crate::resources::RenderTargets,
+    rt: Option<&crate::resources::RenderTargets>,
+    solar: Option<&TextureView>,
 ) {
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("graphon async shared init"),
     });
+    if let Some(view) = solar {
+        let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("initialize cloud solar transmission"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            ..Default::default()
+        });
+    }
+    if let Some(rt) = rt {
+        encode_async_target_clears(device, &mut encoder, rt);
+    }
+    queue.submit([encoder.finish()]);
+}
+
+fn encode_async_target_clears(
+    device: &Device,
+    encoder: &mut wgpu::CommandEncoder,
+    rt: &crate::resources::RenderTargets,
+) {
     for view in [
         &rt.gbuffer1,
         &rt.velocity,
@@ -860,7 +887,6 @@ pub(crate) fn init_shared_targets(
             },
         );
     }
-    queue.submit([encoder.finish()]);
 }
 
 fn stabilize_shared_read_layouts<E: ComputeEncoder>(

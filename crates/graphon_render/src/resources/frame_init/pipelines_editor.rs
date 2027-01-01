@@ -69,7 +69,7 @@ impl EditorPipelines {
             }),
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Шаг 2: fullscreen поиск края маски (крест Робертса) — оранжевый
@@ -92,7 +92,7 @@ impl EditorPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Сетка земли редактора (этап 24a): CPU-линии одним LineList-дро.
@@ -145,7 +145,7 @@ impl EditorPipelines {
             }),
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let grid_vertex_capacity: u64 = 256 * 1024; // f32 (1 МиБ)
@@ -209,7 +209,7 @@ impl EditorPipelines {
             }),
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let surface_flash_vertex_capacity: u64 = 256 * 1024; // f32 (1 МиБ)

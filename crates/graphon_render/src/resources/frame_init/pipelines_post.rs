@@ -92,7 +92,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let blit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -116,7 +116,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let taa_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -140,7 +140,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Bloom (Beautify): bright-pass + даунсемпл и прогрессивный апсемпл.
@@ -171,7 +171,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let bloom_down_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -186,7 +186,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let bloom_up_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -201,7 +201,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Автоэкспозиция (Beautify): compute-редукция средней яркости.
@@ -214,7 +214,7 @@ impl PostPipelines {
             module: &exposure_shader,
             entry_point: Some("cs_exposure"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // DoF v1 (Beautify «Blur»): CoC-размытие выхода TAA.
@@ -239,7 +239,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // DLAA (порт GShade DLAA.fx): edge пишет копию с силой края в
@@ -266,7 +266,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let dlaa_fuse_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -290,7 +290,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // SMAA 1x (порт SMAA.h v2.8): luma edge detection → smaa_edges
@@ -319,7 +319,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let smaa_weights_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -343,7 +343,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let smaa_blend_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -367,7 +367,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // Lens flares (Beautify): anamorphic + sun ghosts/galo, ¼-res.
@@ -392,7 +392,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let cas_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -416,7 +416,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // FSR 1.0 (фаза 5): EASU (sharpened → upscaled) и RCAS (upscaled →
@@ -442,7 +442,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         let rcas_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -466,7 +466,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         // SSAA resolve (render_scale > 1): та же раскладка/группа, что у EASU
@@ -492,7 +492,7 @@ impl PostPipelines {
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: shaders.graphics_cache.get(),
         });
 
         Self {
