@@ -8767,3 +8767,36 @@ fn escape_external_condition_reads_named_graph_and_rejects_broken_references() {
 
 #[path = "missing_prefab_tests.rs"]
 mod missing_prefab_tests;
+
+#[test]
+fn editor_camera_takeover_preserves_camera_node_and_bookmark() {
+    let mut w=World::from_scene(&scene_with_camera());
+    w.cameras[0].transform=super::camera::camera_basis_roll(glam::vec3(3.0,4.0,5.0),0.4,-0.6,0.3);
+    w.view_camera=Some(100);
+    let params=w.view_params(); let (_,v,p)=w.camera(1.7,params.0,params.1,params.2);
+    let (a,b)=w.screen_ray((328.,124.),(850,500),params.0,params.1,params.2);
+    w.begin_editor_navigation();
+    assert_eq!(w.view_params(),params);
+    let (_,fv,fp)=w.camera(1.7,params.0,params.1,params.2);
+    assert!(v.abs_diff_eq(fv,1e-5) && p.abs_diff_eq(fp,1e-5));
+    let (ax,bx)=w.screen_ray((328.,124.),(850,500),params.0,params.1,params.2);
+    assert!(ax.abs_diff_eq(a,1e-5) && bx.abs_diff_eq(b,1e-5));
+    let pref=w.editor_camera_prefs(); w.reset_camera_view(); w.apply_editor_camera_prefs(&pref);
+    assert_eq!(w.view_params(),params);
+    assert!(v.abs_diff_eq(w.camera(1.7,params.0,params.1,params.2).1,1e-5));
+    w.sync_editor_clip(0.5, 245.); assert_eq!(w.view_params(),(params.0,0.5,245.));
+}
+#[test]
+fn editor_camera_cut_once_for_discrete_views_never_for_drag() {
+    let mut w=World::from_scene(&SceneData::demo());
+    let snap=|w:&World| {let (f,n,z)=w.view_params();w.extract(1.6,f,n,z).reset_history};
+    let _=snap(&w); assert!(!snap(&w));
+    w.editor_axis_view(glam::Vec3::Y); assert!(snap(&w)); assert!(!snap(&w));
+    w.orbit_editor(0.2,0.1); w.pan_editor_pixels(12.,9.,600.); w.dolly_editor(-0.2);
+    assert!(!snap(&w));
+    let old=w.camera(1.6,50.,0.1,80.); w.reset_editor_focus();
+    assert_eq!(w.camera(1.6,50.,0.1,80.),old); assert!(!snap(&w));
+    w.set_editor_projection(false); assert!(snap(&w)); assert!(!snap(&w));
+    w.focus_camera_on(glam::Vec3::ZERO,1.); assert!(snap(&w)); assert!(!snap(&w));
+    let view=w.editor_camera_prefs(); w.apply_editor_camera_prefs(&view); assert!(snap(&w)); assert!(!snap(&w));
+}

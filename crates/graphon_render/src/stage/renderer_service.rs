@@ -394,6 +394,8 @@ pub struct Renderer {
     /// TIMESTAMP_QUERY; пассы пишут таймстампы, только когда галка
     /// «Профайлера» включена (graphon_render::gpu_timer::gpu_timing_enabled).
     pub(crate) gpu_timer: Option<crate::gpu_timer::GpuTimer>,
+    /// Observed GPU work outside the numbered scene stages (per encoder frame).
+    pub(crate) execution_pre_scene: Vec<&'static str>,
     pub(crate) gpu_prep_pairs: crate::render_graph::PassPairKeys,
     /// Кольцо крупных staging-uploads для render_batched. Включено по умолчанию;
     /// `GRAPHON_UPLOAD_BELT=0` сохраняет direct-write для A/B и отката.
@@ -720,6 +722,7 @@ impl Renderer {
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY)
                 .then(|| crate::gpu_timer::GpuTimer::new(device)),
+            execution_pre_scene: Vec::new(),
             gpu_prep_pairs: Vec::new(),
             upload_belt: (RuntimeKey::UploadBelt.text() != "0")
                 .then(|| wgpu::util::StagingBelt::new(device.clone(), UPLOAD_BELT_CHUNK_BYTES)),
@@ -1709,6 +1712,7 @@ impl Renderer {
                 sectioned: false,
                 object_id: 0,
                 lod_override: None,
+                lod_fade: 0.,
                 morph_weights: Vec::new(),
             }]
             .into(),
@@ -1785,6 +1789,7 @@ impl Renderer {
             sky_env_intensity: 1.0,
             scene_version: 0,
             scene_serial: 0,
+            capture_frame_execution: false,
             selected: Vec::new(),
             editor_grid: None,
             surface_flash: None,
@@ -2282,9 +2287,13 @@ impl Renderer {
         // инициализированы ДО энкода compute CB, иначе compute-submit несёт
         // init-action и core требует graphics render-pass clear. Поколение
         // ловит и resize через overlay_view, и смену normal-режима.
+        self.execution_pre_scene.clear();
         let shared_generation = self.resources.rt_shared_generation();
         if compute.is_some() && self.shared_ready_generation != Some(shared_generation) {
             super::renderer_encode::init_shared_targets(device, queue, &self.resources.rt);
+            if snapshot.capture_frame_execution {
+                self.execution_pre_scene.push("async shared targets initialization");
+            }
             self.shared_ready_generation = Some(shared_generation);
             // init зануляет depth_pyramid (BufferCopy) — прежняя пирамида
             // невалидна до пересборки стадией depth_pyramid в этом кадре.
@@ -2408,12 +2417,11 @@ impl Renderer {
                     .any(|segment| segment.label == "compute_dither")
             })
         {
-            self.resources
-                .rt
-                .dither_camera
-                .as_mut()
-                .expect("strict dither camera")
-                .init_native(device, queue);
+            let initialized = self.resources.rt.dither_camera.as_mut()
+                .expect("strict dither camera").init_native(device, queue);
+            if initialized && snapshot.capture_frame_execution {
+                self.execution_pre_scene.push("async dither targets initialization");
+            }
         }
         crate::resources::signal_spatial::SignalFilters::prepare(
             &mut self.resources,
@@ -2554,9 +2562,10 @@ impl Renderer {
             snapshot,
         );
         if compute.is_some() && RuntimeKey::ContactAsync.enabled() {
-            self.resources
-                .contact_shadows
-                .init_async_targets(device, queue);
+            let initialized = self.resources.contact_shadows.init_async_targets(device, queue);
+            if initialized && snapshot.capture_frame_execution {
+                self.execution_pre_scene.push("async contact targets initialization");
+            }
         }
         self.last_encode_breakdown.prepare_uniforms_ms =
             prepare_start.elapsed().as_secs_f32() * 1000.0;
@@ -2615,6 +2624,9 @@ impl Renderer {
             let generated = generation.finish();
             if pending_settle || metrics.scatter_generation_dispatches != 0 {
                 queue.submit([generated]);
+                if snapshot.capture_frame_execution {
+                    self.execution_pre_scene.push("scatter generation / settle");
+                }
                 scatter.begin_telemetry_map();
             }
             // Camera visibility shares the frame's existing ordered submit:
@@ -2708,6 +2720,13 @@ impl Renderer {
         let commands = encoded.graphics;
         let compute_cb = encoded.compute;
         if let Some(report) = self.pending_report.as_mut() {
+            if snapshot.capture_frame_execution && upload_command.is_some() {
+                self.execution_pre_scene.push("GPU uploads / preparation");
+            }
+            if snapshot.capture_frame_execution && scatter_camera_commands.is_some() {
+                self.execution_pre_scene.push("scatter camera visibility");
+            }
+            report.execution.pre_scene = std::mem::take(&mut self.execution_pre_scene);
             report.upload_belt_writes = upload_stats.belt_writes;
             report.upload_belt_bytes = upload_stats.belt_bytes;
             report.upload_direct_writes = upload_stats.direct_writes;

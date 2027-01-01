@@ -358,19 +358,30 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         .default_open(true)
         .show(ui, |ui| {
             // Рабочая копия в сессии: на диск сливает sync_settings при выходе.
-            ui.add(
-                egui::DragValue::new(&mut session.editor_cam.speed)
-                    .speed(0.1)
-                    .range(0.5..=50.0)
-                    .prefix("Скорость: ")
-                    .suffix(" м/с"),
-            )
-            .on_hover_text("Свободная камера редактора: полёт на WASD");
-            ui.add(
-                egui::Slider::new(&mut session.editor_cam.mouse_sens, 0.0005..=0.01)
-                    .text("Чувствительность мыши"),
-            )
-            .on_hover_text("Взгляд свободной камеры: радиан на пиксель мыши");
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::DragValue::new(&mut session.editor_cam.speed)
+                    .speed(0.1).range(0.05..=1000.0).prefix("Скорость: ").suffix(" м/с"))
+                    .on_hover_text("Свободный полёт при удержании ПКМ");
+                ui.menu_button("Параметры полёта…", |ui| {
+                    let cam = &mut session.editor_cam;
+                    ui.checkbox(&mut cam.fly_easing, "Плавный полёт");
+                    if cam.fly_easing {
+                        ui.add(egui::DragValue::new(&mut cam.acceleration_time)
+                            .range(0.005..=2.0).speed(0.01).prefix("Разгон: ").suffix(" с"));
+                        ui.add(egui::DragValue::new(&mut cam.braking_time)
+                            .range(0.005..=2.0).speed(0.01).prefix("Торможение: ").suffix(" с"));
+                    }
+                    ui.add(egui::DragValue::new(&mut cam.boost)
+                        .range(1.0..=32.0).speed(0.1).prefix("Множитель Shift: "));
+                    for (i,speed) in cam.speed_presets.iter_mut().enumerate() {
+                        ui.add(egui::DragValue::new(speed).range(0.05..=1000.0)
+                            .speed(0.1).prefix(format!("Пресет {}: ",i+1)).suffix(" м/с"));
+                    }
+                });
+            });
+            ui.add(egui::Slider::new(&mut session.editor_cam.mouse_sens, 0.0005..=0.01)
+                .text("Чувствительность мыши"))
+                .on_hover_text("Взгляд свободной камеры: радиан на пиксель мыши");
         });
     egui::CollapsingHeader::new("Горячие клавиши")
         .id_salt("settings_hotkeys_section")
@@ -489,6 +500,7 @@ mod tests {
     struct Frame {
         places: Vec<(String, egui::Rect)>,
         diagonals: Vec<egui::Rect>,
+        visible_texts: Vec<String>,
     }
 
     fn run(
@@ -518,12 +530,14 @@ mod tests {
         full.textures_delta.clear();
         let mut places = Vec::new();
         let mut diagonals = Vec::new();
+        let mut visible_texts = Vec::new();
         for c in &full.shapes {
             match &c.shape {
-                egui::epaint::Shape::Text(t) => places.push((
-                    t.galley.job.text.clone(),
-                    egui::Rect::from_min_size(t.pos, t.galley.size()),
-                )),
+                egui::epaint::Shape::Text(t) => {
+                    let rect = egui::Rect::from_min_size(t.pos,t.galley.size());
+                    if c.clip_rect.contains_rect(rect) { visible_texts.push(t.galley.job.text.clone()); }
+                    places.push((t.galley.job.text.clone(),rect));
+                },
                 egui::epaint::Shape::LineSegment { points, .. } => {
                     let d = (points[1] - points[0]).abs();
                     // Крестик: две одинаковые диагонали ~12 px; рельсы
@@ -535,7 +549,7 @@ mod tests {
                 _ => {}
             }
         }
-        Frame { places, diagonals }
+        Frame { places, diagonals, visible_texts }
     }
 
     /// Клик ЛКМ по центру подписи из пробы кадра (хит-тест egui 0.36 идёт
@@ -569,6 +583,22 @@ mod tests {
     /// подписи — снизу предполагаемого сгиба («Локальные оси гизмо»,
     /// «Каскады теней»): регресс режет хвост, верхняя секция его не поймает.
     #[test]
+    fn editor_camera_flight_settings_popup_keeps_controls_visible() {
+        let ctx=egui::Context::default();
+        let mut session=crate::editor::test_session(); session.settings_open=true;
+        session.editor_cam.fly_easing=true;
+        let mut world=World::new();
+        run_sized(&ctx,&mut world,&mut session,vec![],1280.,720.);
+        let f=run_sized(&ctx,&mut world,&mut session,vec![],1280.,720.);
+        let click=click_at(&f.places,"Параметры полёта…");
+        run_sized(&ctx,&mut world,&mut session,click,1280.,720.);
+        let f=run_sized(&ctx,&mut world,&mut session,vec![],1280.,720.);
+        for label in ["Плавный полёт","Разгон:","Торможение:","Множитель Shift:","Пресет 1:","Пресет 3:"] {
+            assert!(f.visible_texts.iter().any(|t| t.contains(label)),"missing {label}: {:?}",f.visible_texts);
+        }
+    }
+
+    #[test]
     fn settings_window_visible_headless() {
         let ctx = egui::Context::default();
         let mut session = crate::editor::test_session();
@@ -587,6 +617,7 @@ mod tests {
             "Обзор…",
             "Режим окна",
             "Скорость",
+            "Параметры полёта…",
             "Локальные оси гизмо",
             "Цвет навмеша",
             "Панели",

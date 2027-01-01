@@ -1452,7 +1452,7 @@ fn run(
         // map/decode подбираются следующими кадрами без блокировки. На
         // неполном кадре таргеты неполные — пропускаем.
         if submit_ok {
-            crate::rt_preview::service(&gfx, &renderer, &rt_preview);
+            crate::rt_preview::service(&gfx, &renderer, &rt_preview, snapshot.scene_serial);
         }
         // Фото — копия показанного кадра (финальный композит с CAS).
         // Копия обязана уйти в очередь до present: после present

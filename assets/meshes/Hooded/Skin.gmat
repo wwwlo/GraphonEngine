@@ -1,0 +1,13 @@
+version: 1
+name: Hooded Skin
+roughness: 1.0
+metalness: 1.0
+texture:
+  path: meshes/Hooded/Skin_alb.png
+  uid: 5801467105670100660
+texture_normal:
+  path: meshes/Hooded/Skin_Normal.png
+  uid: 10783541417915722639
+texture_mr:
+  path: meshes/Hooded/Skin_mr.png
+  uid: 17020397917000494033

@@ -230,6 +230,13 @@ impl World {
         // применение после — play_machine_anim берёт &mut self.
         let mut machine_pending: Vec<super::MachineEnded> = Vec::new();
         for animator in &mut self.animators {
+            if !self
+                .instances
+                .get(animator.instance)
+                .is_some_and(|o| o.enabled)
+            {
+                continue;
+            }
             // Скраб превью секвенции (Э11): затронутые аниматоры не тикают —
             // позу задаёт seek панели, а не время/шины. Play их будит.
             if !self.playing
@@ -274,7 +281,7 @@ impl World {
                     let inst = &self.instances[animator.instance];
                     let d = inst.instance.transform.w_axis.truncate()
                         - inst.instance.prev_transform.w_axis.truncate();
-                    (d.x * d.x + d.z * d.z).sqrt()
+                    (d.x * d.x + d.z * d.z).sqrt() / dt
                 } else {
                     0.0
                 };
@@ -405,6 +412,9 @@ impl World {
                     .unwrap_or(0);
                 let mut merged: Vec<f32> = Vec::new();
                 for layer in animator.controller.layers() {
+                    if morph_count == 0 {
+                        break;
+                    }
                     if layer.weight <= 1e-4 {
                         continue;
                     }
@@ -444,8 +454,9 @@ impl World {
                 // машины глушит применение (источник корня мапится в запись
                 // по имени клипа/спейса базового слоя; чужой контент —
                 // как раньше).
-                if animator.controller.root_delta != Vec3::ZERO
-                    || animator.controller.root_yaw_delta.abs() > 1e-6
+                if self.playing
+                    && (animator.controller.root_delta != Vec3::ZERO
+                        || animator.controller.root_yaw_delta.abs() > 1e-6)
                 {
                     let suppressed = animator
                         .controller
@@ -603,6 +614,7 @@ impl World {
             &self.machines,
             &self.meshes,
             &mut self.animators,
+            &self.instances,
             dt,
             &self.sync_groups,
         ) {
@@ -924,7 +936,7 @@ impl World {
             let Some(skin) = meshes.skin_of(animator.mesh) else {
                 continue;
             };
-            if animator.controller.foot_placement.is_empty() {
+            if !actor.enabled || animator.controller.foot_placement.is_empty() {
                 continue;
             }
             let skel = super::anim::pick_skeleton(
@@ -2391,10 +2403,25 @@ impl World {
         self.vehicle_resources.clear();
         self.vehicle_drivetrain_commands.clear();
         self.vehicle_advanced = Default::default();
-        // Edit-only skeleton drafts must never leak into gameplay poses.
+        // Preview time and events belong to the editor snapshot restored by Stop.
+        self.sync_groups = Default::default();
+        self.anim_events.clear();
+        self.anim_curves.clear();
         for animator in &mut self.animators {
-            animator.controller.pose_preview = None;
-            animator.controller.foot_targets = vec![None; animator.controller.foot_placement.len()];
+            animator.controller.restart_playback();
+            if let Some(nla) = &mut animator.nla {
+                nla.time = 0.;
+                nla.prev_pose = None;
+                nla.bone_speeds.clear();
+                nla.pins.clear();
+            }
+            let mut playback = animator.machine.as_mut();
+            while let Some(machine) = playback {
+                machine.auto_fired.clear();
+                machine.exit_seen.clear();
+                machine.marker_seen.clear();
+                playback = machine.child.as_deref_mut();
+            }
         }
         self.reset_play_controls();
         self.rebuild_component_ranges();
@@ -5548,6 +5575,7 @@ impl World {
             inactive_planar_bindings: self.inactive_planar_bindings.clone(),
             post_volumes: self.post_volumes.clone(),
             animators: self.animators.clone(),
+            sync_groups: self.sync_groups.clone(),
             fog_volume_nodes: self.fog_volume_nodes.clone(),
             reflection_probe_nodes: self.reflection_probe_nodes.clone(),
             weather: self.weather,
@@ -5602,6 +5630,9 @@ impl World {
         self.inactive_planar_bindings = s.inactive_planar_bindings;
         self.post_volumes = s.post_volumes;
         self.animators = s.animators;
+        self.sync_groups = s.sync_groups;
+        self.anim_events.clear();
+        self.anim_curves.clear();
         self.fog_volume_nodes = s.fog_volume_nodes;
         self.reflection_probe_nodes = s.reflection_probe_nodes;
         // Свет/окружение/пост/туман секвенция пишет как свойства кадра —

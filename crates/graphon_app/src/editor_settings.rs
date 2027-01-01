@@ -782,6 +782,12 @@ pub struct EditorCamPrefs {
     pub speed: f32,
     /// Чувствительность мыши, rad/px.
     pub mouse_sens: f32,
+    pub fly_easing: bool,
+    /// Response time in seconds; smaller values track the requested velocity faster.
+    pub acceleration_time: f32,
+    pub braking_time: f32,
+    pub speed_presets: [f32; 3],
+    pub boost: f32,
     /// Ближняя клип-плоскость редакторской камеры, м (лента, таб «Вид»).
     pub near: f32,
     /// Дальняя клип-плоскость редакторской камеры, м.
@@ -795,10 +801,27 @@ impl Default for EditorCamPrefs {
         Self {
             speed: DEFAULT_EDITOR_CAM_SPEED,
             mouse_sens: DEFAULT_EDITOR_MOUSE_SENS,
+            fly_easing: false,
+            acceleration_time: 0.18,
+            braking_time: 0.09,
+            speed_presets: [1.0, DEFAULT_EDITOR_CAM_SPEED, 20.0],
+            boost: 4.0,
             near: DEFAULT_EDITOR_CAM_NEAR,
             far: DEFAULT_EDITOR_CAM_FAR,
         }
     }
+}
+
+/// Optional extension for new bookmarks. Old files have no navigation block.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct EditorNavigationPrefs {
+    pub distance: f32,
+    pub ortho_half_height: f32,
+    /// Taken from a viewed CameraNode; absence keeps the editor defaults.
+    pub inherited_fov: Option<f32>,
+    pub inherited_clip: Option<[f32; 2]>,
+    pub roll: f32,
 }
 
 /// Снимок камеры редактора для одной сцены: орбита (радиус, высота, цель,
@@ -830,6 +853,10 @@ pub struct SceneCameraPrefs {
     /// Орбита: азимут (радианы).
     #[serde(default)]
     pub orbit_yaw: f32,
+    /// Editor-only orbit, lens and roll; never changes the authored scene camera.
+    /// Old bookmarks have no extension and keep the original perspective pose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation: Option<EditorNavigationPrefs>,
 }
 
 /// Existing Behavior Runtime controls persist without a second advanced value.
@@ -1466,7 +1493,7 @@ mod tests {
         expected.last_scene = Some(scene.clone());
         expected.scene_cameras.insert(scene, SceneCameraPrefs {
             free_cam: true, pos: [1.0, 3.0, 7.0], yaw: 0.3, pitch: -0.5,
-            orbit_radius: 9.0, orbit_height: 2.0, orbit_target: [0.0; 3], orbit_yaw: 0.1,
+            orbit_radius: 9.0, orbit_height: 2.0, orbit_target: [0.0; 3], orbit_yaw: 0.1, navigation: None,
         });
         let mut yaml = serde_yaml_ng::to_value(&expected).unwrap();
         yaml["ui"]["wire_routing"] = "future-routing".into();
@@ -1840,6 +1867,7 @@ mod tests {
                 orbit_height: 5.0,
                 orbit_target: [0.5, 1.0, 2.0],
                 orbit_yaw: 0.75,
+                navigation: None,
             },
         );
         // Закладки камеры: слот 1 занят, остальные пусты — раунд файлом.
@@ -1852,6 +1880,7 @@ mod tests {
             orbit_height: 4.0,
             orbit_target: [1.0; 3],
             orbit_yaw: 1.0,
+            navigation: None,
         };
         s.scene_bookmarks.insert(
             "assets/scenes/my.ges".into(),

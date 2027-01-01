@@ -1549,6 +1549,23 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         {
             world.reset_camera_view();
         }
+        ui.add_enabled_ui(!world.playing, |ui| {
+            ui.menu_button("Проекция", |ui| {
+                for (ortho, name) in [(false,"Перспектива"),(true,"Ортография")] {
+                    if ui.selectable_label(world.is_editor_orthographic() == ortho, name).clicked() {
+                        world.set_editor_projection(ortho); ui.close();
+                    }
+                }
+                if let Some(label) = world.editor_lens_label() { ui.label(label); }
+                if ui.button("Сбросить фокус").clicked() { world.reset_editor_focus(); ui.close(); }
+                ui.separator();
+                use glam::Vec3;
+                for (name, dir) in [("Спереди",Vec3::NEG_Z),("Сзади",Vec3::Z),("Слева",Vec3::X),
+                    ("Справа",Vec3::NEG_X),("Сверху",Vec3::NEG_Y),("Снизу",Vec3::Y)] {
+                    if ui.button(name).clicked() { world.editor_axis_view(dir); ui.close(); }
+                }
+            });
+        });
         // Клип-плоскости редакторской камеры: пишем рабочую копию в сессии
         // (App синкает её в мир до extract). Диапазоны — sanity-границы;
         // связку near < far добирает синк в App (far.max(near + 0.1)).
@@ -3611,6 +3628,24 @@ mod tests {
 
     /// Попап закладок (таб «Вид»): занятый слот ставит pending_bookmark_jump,
     /// пустой неактивен, в Play доступ закрыт.
+    #[test]
+    fn editor_camera_projection_menu_axes_visible_and_clickable() {
+        let ctx=egui::Context::default();
+        let mut s=crate::editor::test_session(); let mut w=World::new();
+        s.ribbon.tab=RibbonTab::View;
+        run(&ctx,&mut w,&mut s,vec![]);
+        let f=run(&ctx,&mut w,&mut s,vec![]);
+        run(&ctx,&mut w,&mut s,click_events(&f,"Проекция"));
+        let f=run(&ctx,&mut w,&mut s,vec![]);
+        for label in ["Перспектива","Ортография","Сбросить фокус","Спереди","Сзади","Слева","Справа","Сверху","Снизу"] {
+            assert!(f.texts.iter().any(|t| t.contains(label)),"missing {label}: {:?}",f.texts);
+        }
+        run(&ctx,&mut w,&mut s,click_events(&f,"Сверху"));
+        assert!(w.is_editor_orthographic());
+        let (_,v,_) = w.camera(1.6,50.0,0.1,80.);
+        assert!((-v.row(2).truncate()).dot(glam::Vec3::NEG_Y)>0.99999);
+    }
+
     #[test]
     fn ribbon_bookmarks_popup_jump_gate() {
         let ctx = egui::Context::default();

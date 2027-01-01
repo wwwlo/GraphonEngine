@@ -249,6 +249,7 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
         }
     }
 
+    if (!skin_lod_keep(object.params4.z, in.pos.xy)) { discard; }
     // gbuffer1 (Э2 v2): нормаль листвы для GTAO, normal-offset марша теней
     // и TAA-валидации. Формат записи бит-в-бит mesh.wgsl fs_gbuffer
     // (pack_gbuffer1: кодировка + дизер ±½LSB по режиму frame.normals.x).

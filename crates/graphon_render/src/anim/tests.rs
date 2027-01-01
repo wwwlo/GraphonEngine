@@ -2252,6 +2252,57 @@ fn animation_lod_skips_far_pose_but_full_rate_invalidates_cache() {
 }
 
 #[test]
+fn restart_playback_rewinds_blend_space_fade_and_drops_outgoing_space() {
+    let clips = space_clips();
+    let spaces = [space_1d(), space_1d()];
+    let mut animator = LayeredAnimator::new(two_joint_skeleton().rest_local);
+    let layer = animator.layer_mut(0).unwrap();
+    layer.controller.play_space(0, 0.);
+    layer.controller.play_space(1, 0.5);
+    animator.update(&clips, &spaces, 0.6, &SyncGroups::default());
+    animator.layer_mut(0).unwrap().controller.stop_space(0, 1.);
+    animator.restart_playback();
+    let active = animator.layers()[0].controller.active_spaces();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].space, 1);
+    assert_eq!((active[0].phase, active[0].weight), (0., 0.));
+    assert!(active[0].sample_weights.is_empty());
+    animator.update(&clips, &spaces, 0.25, &SyncGroups::default());
+    let space = &animator.layers()[0].controller.active_spaces()[0];
+    assert!((space.weight - 0.5).abs() < TOL);
+}
+
+#[test]
+fn skeleton_lod_blends_branches_and_holds_the_cut_on_return() {
+    let skel = std::sync::Arc::new(two_joint_skeleton());
+    let clips = [tip_wave_clip()];
+    for (rule, distance) in [(BranchLod::Lod1, 20_f32), (BranchLod::Lod2, 50_f32)] {
+        let mut animator = LayeredAnimator::new(skel.rest_local.clone());
+        animator.play_on(0, 0, 0.);
+        animator.layer_mut(0).unwrap().controller.set_time(0, 1.);
+        animator.set_skeleton_lod([("Tip".into(), rule)].into());
+        let sample = |fraction: f32| {
+            let selection = AnimationLodSelection::Distance {
+                metres: distance * fraction,
+                near: 20.,
+                mid: 50.,
+            };
+            let pose = animator.visual_pose_lod_shared(&clips, &[], &skel, selection, 1);
+            (quat_angle_z(pose.local[1].r), pose.has_compact_palette())
+        };
+        assert!((sample(0.8).0 - FRAC_PI_2).abs() < TOL);
+        assert!((sample(0.9).0 - FRAC_PI_2 * 0.5).abs() < TOL);
+        assert_eq!(sample(0.99), (0., false));
+        assert_eq!(sample(1.01), (0., true));
+        assert_eq!(sample(0.99), (0., true));
+        let (angle, compact) = sample(0.9);
+        assert!(!compact);
+        assert!((angle - FRAC_PI_2 * 0.5).abs() < TOL);
+        assert!((sample(0.8).0 - FRAC_PI_2).abs() < TOL);
+    }
+}
+
+#[test]
 fn skeleton_lod_collapses_subtrees_and_refreshes_on_switch() {
     let mut skel = two_joint_skeleton();
     skel.names.extend(["Leaf".into(), "Other".into()]);

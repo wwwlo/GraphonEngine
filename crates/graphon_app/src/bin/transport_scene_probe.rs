@@ -198,6 +198,7 @@ fn main() {
             orbit_height: 153.6,
             orbit_target: [0.; 3],
             orbit_yaw: 0.,
+            navigation: None,
         });
     }
     if !terrain {
@@ -482,6 +483,7 @@ fn main() {
                     orbit_height: 2.8,
                     orbit_target: [0., 1.8, 0.],
                     orbit_yaw: 0.,
+                    navigation: None,
                 });
             }
         }

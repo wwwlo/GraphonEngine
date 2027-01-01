@@ -62,6 +62,15 @@ fn alpha_ign(p: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
 }
 
+// Shared by depth, material and shadow passes. Screen-space ranks are identical
+// for both meshes even when their vertices, UVs and world positions differ.
+fn skin_lod_keep(code: f32, pixel: vec2f) -> bool {
+    if (code >= 0.0) { return true; }
+    let rank = alpha_ign(floor(pixel));
+    if (code < -1.0) { return rank >= -code - 1.0; }
+    return rank < -code;
+}
+
 fn hashed_alpha_hash(c: vec3f) -> f32 {
     // Целочисленные координаты ячейки → [0,1024): деление/умножение на
     // степень двойки и fract точны в f32 для любых целых c. БЕЗ wrap'а IGN

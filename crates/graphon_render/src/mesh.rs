@@ -21,6 +21,9 @@ use wgpu::{
 use crate::anim::{Clip, Skeleton};
 use crate::tri_bvh::TriBvh;
 
+mod skin_lod;
+pub use skin_lod::{SkinLodHistory, SKIN_LOD_COUNT};
+
 /// Хэндл меша — индекс в [`MeshLibrary`]. Процедурные слоты стабильны:
 /// 0 = plane (земля-шахматка; в прокси GI/PT — OBB-слэб эпсилон-толщины),
 /// 1 = cube (юнит-куб),
@@ -85,6 +88,9 @@ pub const MAX_MESH_LODS: usize = 4;
 /// Уровень 0 — всегда кандидат (порог ∞). Значения — дефолты для авторских
 /// LOD без данных об ошибке упрощения (по сфере ЦЕЛИКОМ, листва грубее).
 pub const LOD_SCREEN_THRESHOLDS: [f32; MAX_MESH_LODS] = [f32::INFINITY, 0.35, 0.15, 0.06];
+
+/// Returning to a finer mesh requires 15% extra projected radius.
+pub(crate) const LOD_HYSTERESIS: f32 = 1.15;
 
 /// Один LOD-уровень меша (49a): полная геометрия в тех же единицах, что
 /// [`CpuMesh`], + поверхности уровня (диапазоны уровня локальны). Уровень 0 —
@@ -455,6 +461,7 @@ impl MeshAsset {
 #[derive(Clone, Default)]
 pub struct MeshLibrary {
     assets: Vec<MeshAsset>,
+    skin_lods: HashMap<MeshId, Vec<MeshId>>,
     vacant: std::collections::BTreeSet<usize>,
     /// Алиасы имён (49b): ссылка `file:путь#base_LODk` → ассет группы
     /// `file:путь#base`. Содержимое одно, ключей много — id_of смотрит
@@ -642,6 +649,7 @@ impl MeshLibrary {
         let tri_count = asset.cpu.indices.len() / 3;
         asset.obb_k = MeshAsset::derive_obb_k(asset.bvh.as_ref(), tri_count);
         asset.generation = crate::next_asset_generation();
+        self.refresh_skin_lods(id);
         self.mark_gpu_dirty(id);
         true
     }
@@ -722,6 +730,7 @@ impl MeshLibrary {
             let tri_count = asset.cpu.indices.len() / 3;
             asset.obb_k = MeshAsset::derive_obb_k(asset.bvh.as_ref(), tri_count);
         }
+        self.refresh_skin_lods(id);
         id
     }
 
@@ -819,9 +828,16 @@ impl MeshLibrary {
             return 0;
         };
         let mut count = 0;
+        let live_lods: HashSet<_> = self
+            .skin_lods
+            .iter()
+            .filter(|(base, _)| live.contains(&base.0) || protected.contains(self.name_of(**base)))
+            .flat_map(|(_, levels)| levels.iter().copied())
+            .collect();
         for i in 7..self.assets.len() {
             if self.vacant.contains(&i)
                 || live.contains(&(i as u32))
+                || live_lods.contains(&MeshId(i as u32))
                 || protected.contains(&self.assets[i].name)
             {
                 continue;
@@ -836,6 +852,8 @@ impl MeshLibrary {
         }
         self.aliases
             .retain(|_, id| !self.vacant.contains(&(id.0 as usize)));
+        self.skin_lods
+            .retain(|id, _| !self.vacant.contains(&(id.0 as usize)));
         while self.assets.len() > 7 && self.vacant.remove(&(self.assets.len() - 1)) {
             self.assets.pop();
         }

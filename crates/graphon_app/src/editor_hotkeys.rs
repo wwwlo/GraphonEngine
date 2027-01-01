@@ -203,6 +203,9 @@ pub enum EditorAction {
     PhotoSeries,
     AnimPause,
     FocusSelection,
+    CameraSpeedPreset(usize),
+    CameraAscend,
+    CameraDescend,
     CameraForward,
     CameraLeft,
     CameraBack,
@@ -519,6 +522,11 @@ pub fn registry() -> &'static [ActionSpec] {
                 ActionContext::Editor,
                 false,
             ),
+            spec(EditorAction::CameraAscend, "camera_ascend", G_CAMERA, "Полёт: вверх (ПКМ)", ActionContext::Editor, true),
+            spec(EditorAction::CameraDescend, "camera_descend", G_CAMERA, "Полёт: вниз (ПКМ)", ActionContext::Editor, true),
+            spec(EditorAction::CameraSpeedPreset(0), "camera_speed_1", G_CAMERA, "Скорость: пресет 1", ActionContext::Editor, false),
+            spec(EditorAction::CameraSpeedPreset(1), "camera_speed_2", G_CAMERA, "Скорость: пресет 2", ActionContext::Editor, false),
+            spec(EditorAction::CameraSpeedPreset(2), "camera_speed_3", G_CAMERA, "Скорость: пресет 3", ActionContext::Editor, false),
             spec(
                 EditorAction::CameraForward,
                 "camera_forward",
@@ -826,6 +834,11 @@ pub fn default_chords() -> &'static BTreeMap<&'static str, Vec<Chord>> {
             "focus_selection",
             vec![k(KeyCode::KeyF, false, false, false)],
         );
+        put(&mut m, "camera_ascend", vec![k(KeyCode::KeyE, false, false, false)]);
+        put(&mut m, "camera_descend", vec![k(KeyCode::KeyQ, false, false, false)]);
+        put(&mut m, "camera_speed_1", vec![k(KeyCode::Digit1, true, false, true)]);
+        put(&mut m, "camera_speed_2", vec![k(KeyCode::Digit2, true, false, true)]);
+        put(&mut m, "camera_speed_3", vec![k(KeyCode::Digit3, true, false, true)]);
         put(
             &mut m,
             "camera_forward",
@@ -917,12 +930,13 @@ pub type Rebinds = BTreeMap<String, Vec<Chord>>;
 /// Эффективные аккорды действия: ребинд из сессии, иначе дефолт.
 /// rebinds = None — режим плеера (редакторской сессии нет): голые дефолты.
 pub fn effective_chords(name: &str, rebinds: Option<&Rebinds>) -> Vec<Chord> {
-    if let Some(r) = rebinds {
-        if let Some(list) = r.get(name) {
-            return list.clone();
-        }
-    }
-    default_chords().get(name).cloned().unwrap_or_default()
+    effective_chord_slice(name, rebinds).to_vec()
+}
+
+/// Frame-time polling must not clone six binding vectors on each mouse-look frame.
+pub(crate) fn effective_chord_slice<'a>(name: &str, rebinds: Option<&'a Rebinds>) -> &'a [Chord] {
+    rebinds.and_then(|m| m.get(name)).or_else(|| default_chords().get(name))
+        .map(Vec::as_slice).unwrap_or_default()
 }
 
 /// Первое edge-действие, привязанное к аккорду (порядок реестра).

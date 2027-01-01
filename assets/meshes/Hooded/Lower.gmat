@@ -1,0 +1,13 @@
+version: 1
+name: Hooded Lower
+roughness: 1.0
+metalness: 1.0
+texture:
+  path: meshes/Hooded/Lower_alb.png
+  uid: 2855974814624540432
+texture_normal:
+  path: meshes/Hooded/Lower_Normal.png
+  uid: 5298200914952783527
+texture_mr:
+  path: meshes/Hooded/Lower_mr.png
+  uid: 17301058758377668698

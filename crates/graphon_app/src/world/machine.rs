@@ -636,11 +636,15 @@ pub(crate) fn machine_transition_requests(
     machines: &std::collections::HashMap<u64, crate::anim_machine::MachineAsset>,
     meshes: &graphon_render::mesh::MeshLibrary,
     animators: &mut [super::Animator],
+    instances: &[super::WorldObject],
     dt: f32,
     sync: &graphon_render::anim::SyncGroups,
 ) -> Vec<MachineTransitionRequest> {
     let mut out = Vec::new();
     for animator in animators {
+        if !instances.get(animator.instance).is_some_and(|o| o.enabled) {
+            continue;
+        }
         let Some(root) = animator.machine.as_mut() else {
             continue;
         };
@@ -2049,6 +2053,7 @@ pub(crate) mod tests {
     #[test]
     fn machine_entry_root_motion_flag_gates_application() {
         let mut world = world_with_machine();
+        world.start_play();
         world
             .machines
             .get_mut(&4242)

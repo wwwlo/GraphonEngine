@@ -521,12 +521,12 @@ impl ContactShadows {
 
     /// Initialize render-attachment masks on graphics before encoding the
     /// compute consumer, including after resize, mode changes and arena growth.
-    pub(crate) fn init_async_targets(&mut self, device: &Device, queue: &Queue) {
+    pub(crate) fn init_async_targets(&mut self, device: &Device, queue: &Queue) -> bool {
         let Some(targets) = self.targets.as_mut() else {
-            return;
+            return false;
         };
         if targets.hybrid.is_none() || targets.async_ready {
-            return;
+            return false;
         }
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("contact async shared init"),
@@ -554,6 +554,7 @@ impl ContactShadows {
         }
         queue.submit([encoder.finish()]);
         targets.async_ready = true;
+        true
     }
 
     pub(crate) fn async_ready(&self) -> bool {

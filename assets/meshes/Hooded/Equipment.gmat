@@ -1,0 +1,13 @@
+version: 1
+name: Hooded Equipment
+roughness: 1.0
+metalness: 1.0
+texture:
+  path: meshes/Hooded/Equipment_alb.png
+  uid: 1850983019198853913
+texture_normal:
+  path: meshes/Hooded/Equipment_Normal.png
+  uid: 11437759251352954946
+texture_mr:
+  path: meshes/Hooded/Equipment_mr.png
+  uid: 9833929974689465241

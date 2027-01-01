@@ -179,6 +179,7 @@ mod tests {
             sectioned: false,
             object_id,
             lod_override: None,
+            lod_fade: 0.,
             morph_weights: Vec::new(),
             refl_probe: 0,
         }

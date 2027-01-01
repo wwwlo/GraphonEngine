@@ -445,7 +445,7 @@ impl RangeEncoder<'_> {
             self.dither_async && range.start > 0 && self.stages[range.start - 1].name == "taa";
         let last = range.end;
         if finish_dither {
-            ctx.report.begin_stage(range.start - 1);
+            ctx.report.begin_execution_stage(range.start - 1, self.stages[range.start - 1].name, snapshot.capture_frame_execution);
             let started = Instant::now();
             let resources = ctx.resources;
             let output = resources.taa_out_view((ctx.frame_index % 2) as u32);
@@ -462,7 +462,7 @@ impl RangeEncoder<'_> {
         for slot in range {
             let stage_idx = self.post_plan.slots.stage(slot);
             let stage = &self.stages[stage_idx];
-            ctx.report.begin_stage(stage_idx);
+            ctx.report.begin_execution_stage(stage_idx, stage.name, snapshot.capture_frame_execution);
             if slot == 0 && self.resources.oit_hdr_mips.repair {
                 // Both previous mip-zero bases survive until this point.
                 // Repair before *any* new-frame writer or GlassDepth reader.
@@ -509,7 +509,7 @@ impl RangeEncoder<'_> {
         }
 
         if prepare_dither {
-            ctx.report.begin_stage(last);
+            ctx.report.begin_execution_stage(last, self.stages[last].name, snapshot.capture_frame_execution);
             let started = Instant::now();
             crate::passes::post::run_before_taa(&mut ctx);
             self.resources
@@ -636,7 +636,7 @@ impl RangeEncoder<'_> {
         for slot in range {
             let stage_idx = self.post_plan.slots.stage(slot);
             let stage = &self.stages[stage_idx];
-            ctx.report.begin_stage(stage_idx);
+            ctx.report.begin_execution_stage(stage_idx, stage.name, snapshot.capture_frame_execution);
             if self.dither_async {
                 debug_assert_eq!(stage.name, "taa");
                 let started = Instant::now();
@@ -3414,6 +3414,15 @@ impl Renderer {
             }
         } else {
             let mut pair_keys = prep_pairs;
+            let split_taa = compute_range.filter(|_| dither_async).map(|i| plan.ranges[i].start);
+            let mut taa_occurrences = std::collections::HashMap::new();
+            let mut append_keys = |keys: &mut crate::render_graph::PassPairKeys, report: &crate::render_graph::FrameReport| {
+                if let Some(stage) = split_taa {
+                    keys.extend(report.pair_keys_continuing_stage(stage, &mut taa_occurrences));
+                } else {
+                    keys.extend(report.pair_keys());
+                }
+            };
             let join_pair =
                 if gpu_active && !dither_async && compute_range.is_some_and(|c| c + 1 < last) {
                     self.gpu_timer.as_ref().and_then(|timer| {
@@ -3453,7 +3462,7 @@ impl Renderer {
                         &format!("graphon frame compute range {i}"),
                     );
                     if gpu_active {
-                        pair_keys.extend(range.report().pair_keys());
+                        append_keys(&mut pair_keys, range.report());
                     }
                     self.last_encode_breakdown.record_encoder_range(i, timing);
                     encoded.push(range);
@@ -3506,7 +3515,7 @@ impl Renderer {
                     }
                 }
                 if gpu_active {
-                    pair_keys.extend(report.pair_keys());
+                    append_keys(&mut pair_keys, &report);
                 }
                 // Хвост таймера — в последнем буфере кадра: последовательный
                 // путь гарантирует, что курсор пар уже финален, а ключи всех
@@ -3630,6 +3639,31 @@ impl Renderer {
                     .extend(source.sub_pass_pairs.iter().copied());
             }
             report.stages[stage] = merged;
+        }
+        // Drain the observations in command-buffer assembly order, not worker
+        // completion order or canonical stage-ID order. For native dither
+        // the three TAA slices now point into the single merged report above.
+        report.execution.scene_serial = snapshot.scene_serial;
+        if snapshot.capture_frame_execution {
+            let mut split_offsets = if dither_async {
+                vec![0; self.stages.len()]
+            } else {
+                Vec::new()
+            };
+            report.execution.segments.reserve(encoded.len());
+            for (index, part) in encoded.iter_mut().enumerate() {
+                use crate::render_graph::ExecutionQueue;
+                let (queue, local) = match part {
+                    EncodedRange::Graphics(_, local, _) => (ExecutionQueue::Graphics, local),
+                    EncodedRange::Compute(_, local, _) => (ExecutionQueue::Compute, local),
+                };
+                let label = schedule
+                    .and_then(|schedule| schedule.segments.get(index))
+                    .map_or("graphics", |segment| segment.label);
+                let segment = local.take_execution_segment(index, queue, label, &mut split_offsets);
+                report.execution.segments.push(segment);
+            }
+            report.execution.separate_timer_resolve = timer_tail.is_some();
         }
         // Эффекты диапазонов — в каноническом порядке (list concat + последний
         // одиночный писатель), применяются после join всех диапазонов.

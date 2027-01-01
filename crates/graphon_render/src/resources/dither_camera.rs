@@ -379,9 +379,9 @@ impl DitherCamera {
         }
     }
 
-    pub(crate) fn init_native(&mut self, device: &Device, queue: &Queue) {
+    pub(crate) fn init_native(&mut self, device: &Device, queue: &Queue) -> bool {
         if self.native_initialized {
-            return;
+            return false;
         }
         let mut encoder = device.create_command_encoder(&Default::default());
         for layer in self.layers.iter().flatten() {
@@ -394,6 +394,7 @@ impl DitherCamera {
         self.spatial.init_native(device, &mut encoder);
         queue.submit([encoder.finish()]);
         self.native_initialized = true;
+        true
     }
 
     fn resolve_raw(&self, ctx: &mut crate::stage::FrameContext, output: Option<&TextureView>) {

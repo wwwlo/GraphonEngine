@@ -42,6 +42,7 @@ const BOOKMARKS: [SceneCameraPrefs; 3] = [
         orbit_height: 153.6,
         orbit_target: [0.0; 3],
         orbit_yaw: 0.0,
+        navigation: None,
     },
     SceneCameraPrefs {
         free_cam: true,
@@ -52,6 +53,7 @@ const BOOKMARKS: [SceneCameraPrefs; 3] = [
         orbit_height: 153.6,
         orbit_target: [0.0; 3],
         orbit_yaw: 0.0,
+        navigation: None,
     },
     SceneCameraPrefs {
         free_cam: true,
@@ -62,6 +64,7 @@ const BOOKMARKS: [SceneCameraPrefs; 3] = [
         orbit_height: 153.6,
         orbit_target: [0.0; 3],
         orbit_yaw: 0.0,
+        navigation: None,
     },
 ];
 

@@ -1,4 +1,6 @@
-//! Панель «Конвейер» (RG): render graph движка как DAG-граф нод.
+//! Панель «Конвейер»: запись выполнения кадра и отдельный DAG возможных ресурсов.
+//! Вкладка кадра использует визиты кодировщиков и GPU readback только того же
+//! исходного кадра; расположение узлов не является временной шкалой устройства.
 //!
 //! Визуальный язык — композиторы на нодах (Natron/Nuke) + FrameGraph-диаграммы
 //! Frostbite: **оранжевые пассы → цветные ресурсы**, стрелки read/write,
@@ -9,6 +11,10 @@
 //! Раскладка считается один раз по статической топологии (кэш в
 //! [`PanelState`]) — кадр не «дышит»; перерисовка только по кнопке или
 //! смене показа внутренних буферов.
+
+mod frame_capture;
+mod frame_gpu;
+mod frame_view;
 
 use egui::{Color32, FontId, Pos2, Rect, Sense, Vec2};
 
@@ -308,6 +314,10 @@ impl View {
 /// Состояние панели «Конвейер» (в `EditorSession`).
 #[derive(Default, Clone)]
 pub struct PanelState {
+    resource_view: bool,
+    was_open: bool,
+    history: frame_capture::CaptureHistory,
+    actual: frame_view::FrameView,
     /// Кэш раскладки; `None` — пересобрать при следующем кадре.
     pub layout: Option<Layout>,
     // Stored in graph space; pan/zoom, profiler updates and selection do not reroute.
@@ -317,18 +327,17 @@ pub struct PanelState {
     pub hover: Option<NodeRef>,
     /// Показ внутренних буферов (ping-pong, цепочки фильтров).
     pub show_internal: bool,
-    /// Последний отчёт кадра (забирается из ячейки рендер-потока).
-    pub report: Option<FrameReport>,
     /// Вписывание в область уже сделано (первый кадр панели).
     pub fitted: bool,
-    /// Миниатюра выбранного ресурса (RG-d) и её ключ (метка+размер).
-    pub preview_tex: Option<egui::TextureHandle>,
-    pub preview_key: String,
-    /// Последний запрос миниатюры (метка, момент) — троттлинг на панели.
-    pub preview_req: Option<(String, std::time::Instant)>,
+    pub preview: crate::rt_preview::LivePreviewTexture,
 }
 
 impl PanelState {
+    pub fn open_resource(&mut self, resource: usize) {
+        self.resource_view = true;
+        self.selected = Some(NodeRef::Res(resource));
+    }
+
     pub fn ensure_layout(&mut self) {
         if self.layout.is_none() {
             self.layout = Some(compute_layout(topology(), self.show_internal));
@@ -382,19 +391,18 @@ pub fn show(
     rt_preview: &crate::rt_preview::RtPreview,
 ) {
     if !session.render_graph_open {
+        if std::mem::take(&mut session.render_graph_panel.was_open) {
+            rt_preview.select(None, world.scene_serial);
+            session.render_graph_panel.history = Default::default();
+        }
         return;
     }
-    // All layout passes and the profiler observe the same published frame.
-    // Do not drain the renderer's shared slot from inside a layout callback.
+    session.render_graph_panel.was_open = true;
+    let history = &mut session.render_graph_panel.history;
+    history.reset(world.scene_serial);
     if let Some(report) = frame_report {
-        let old = session.render_graph_panel.report.as_ref();
-        if !old.is_some_and(|r| {
-            (r.profiler_stream_id, r.frame_index) == (report.profiler_stream_id, report.frame_index)
-        }) {
-            session.render_graph_panel.report = Some(report.clone());
-        }
+        history.observe(report, session.profiler_panel.gpu_timing);
     }
-    session.render_graph_panel.ensure_layout();
 
     let mut open = session.render_graph_open;
     const RG_TITLE: &str = "Конвейер (Ctrl+R)";
@@ -416,6 +424,11 @@ pub fn show(
         session.capture_float_rect(RG_TITLE, rect);
     }
     session.render_graph_open = open;
+    if !open {
+        session.render_graph_panel.was_open = false;
+        rt_preview.select(None, world.scene_serial);
+        session.render_graph_panel.history = Default::default();
+    }
 }
 
 /// Тело окна: тулбар + канвас + карточка деталей. Отдельная функция —
@@ -429,10 +442,20 @@ fn panel_ui(
     let wire_style = session.wire_routing.snarl_style();
     let (typed, arrows) = (session.wire_typed, session.wire_arrows);
     let panel = &mut session.render_graph_panel;
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut panel.resource_view, false, "Исполнение кадра");
+        ui.selectable_value(&mut panel.resource_view, true, "Схема ресурсов");
+    });
+    if !panel.resource_view {
+        rt_preview.select(None, world.scene_serial);
+        panel.actual.ui(ui, &panel.history, world, &mut session.runtime_settings.overrides, &mut session.profiler_panel.gpu_timing);
+        return;
+    }
     let topo = topology();
-
+    panel.ensure_layout();
+    ui.weak("Возможные связи ресурсов, не трасса исполнения.");
     // ── Тулбар ──
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Сброс вида").clicked() {
             if let Some(layout) = &panel.layout {
                 let viewport = ui.available_rect_before_wrap();
@@ -447,7 +470,7 @@ fn panel_ui(
             panel.rebuild_layout();
         }
         ui.separator();
-        if let Some(report) = &panel.report {
+        if let Some(report) = panel.history.current() {
             ui.label(format!(
                 "кадр {} · {:.1} мс CPU",
                 report.frame_index,
@@ -504,7 +527,7 @@ fn panel_ui(
         ui.colored_label(crate::theme::GHOST, "Нет раскладки");
         return;
     };
-    let report = panel.report.clone();
+    let report = panel.history.current().cloned();
     if !panel.fitted {
         panel.view.fit(layout.content, rect);
         panel.fitted = true;
@@ -596,7 +619,7 @@ fn panel_ui(
     for (i, pass) in topo.passes.iter().enumerate() {
         let min = panel.view.graph_to_screen(layout.pass_pos[i], rect);
         let r = Rect::from_min_size(min, PASS_SIZE * panel.view.scale);
-        let stage = report.as_ref().and_then(|rep| rep.stage(i));
+        let stage = report.as_deref().and_then(|rep| stage_by_name(rep, pass.name));
         let ran = stage.map(|s| s.ran).unwrap_or(true);
         let on = highlight.contains(&NodeRef::Pass(i));
         let selected = panel.selected == Some(NodeRef::Pass(i));
@@ -642,7 +665,7 @@ fn panel_ui(
             },
         );
         let subtitle = match stage {
-            Some(s) if s.ran => format!("{:.2} мс · пассов {}", s.cpu_ms, s.sub_passes.len()),
+            Some(s) if s.ran => format!("CPU {:.2} мс · пассов {}", s.cpu_ms, s.sub_passes.len()),
             Some(s) => s.skip.unwrap_or("пропущено").to_string(),
             None => "—".to_string(),
         };
@@ -743,18 +766,11 @@ fn panel_ui(
             .on_hover_text(tip);
     }
 
-    // ── Миниатюра выбранного ресурса (RG-d): запрос с троттлингом ──
-    if let Some(NodeRef::Res(i)) = panel.selected {
-        if let Some(label) = readback_label(topo.resources[i].id) {
-            let due = panel.preview_req.as_ref().map_or(true, |(l, t)| {
-                *l != label || t.elapsed() > crate::rt_preview::THROTTLE
-            });
-            if due {
-                rt_preview.request(label.to_string());
-                panel.preview_req = Some((label.to_string(), std::time::Instant::now()));
-            }
-        }
-    }
+    let label = match panel.selected {
+        Some(NodeRef::Res(i)) => readback_label(topo.resources[i].id),
+        _ => None,
+    };
+    rt_preview.select(label, world.scene_serial);
 
     // ── Карточка деталей ──
     ui.separator();
@@ -767,7 +783,7 @@ fn panel_ui(
                     world,
                     topo,
                     i,
-                    panel.report.as_ref(),
+                    report.as_deref(),
                     &mut session.runtime_settings.overrides,
                 ),
                 Some(NodeRef::Res(i)) => {
@@ -1102,6 +1118,11 @@ fn cubic(p0: Pos2, c0: Pos2, c1: Pos2, p1: Pos2, t: f32) -> Pos2 {
 
 // --- Карточки деталей ------------------------------------------------------
 
+fn stage_by_name<'a>(report: &'a FrameReport, name: &str) -> Option<&'a graphon_render::render_graph::StageReport> {
+    let idx = report.execution.segments.iter().flat_map(|s| &s.visits).find(|v| v.name == name)?.stage;
+    report.stage(idx)
+}
+
 fn pass_details(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -1122,7 +1143,7 @@ fn pass_details(
             node.category.name_ru()
         ));
     });
-    match report.and_then(|r| r.stage(pass)) {
+    match report.and_then(|r| stage_by_name(r,node.name)) {
         Some(stage) if stage.ran => {
             ui.label(format!(
                 "кадр: {:.3} мс CPU, GPU-пассов {}",
@@ -1415,28 +1436,13 @@ fn res_details(
     ));
     // Миниатюра (Nuke-style): свежий кадр из стора — в egui-текстуру.
     if let Some(label) = readback_label(node.id) {
-        if let Some(image) = rt_preview.image(label) {
-            let key = format!("{label}:{}", image.size[0]);
-            let rebuild = panel
-                .preview_tex
-                .as_ref()
-                .map(|_| panel.preview_key != key)
-                .unwrap_or(true);
-            if rebuild {
-                let handle = ctx.load_texture("rt_preview", image, egui::TextureOptions::NEAREST);
-                panel.preview_tex = Some(handle);
-                panel.preview_key = key;
-            }
-            if let Some(tex) = &panel.preview_tex {
-                ui.add(
-                    egui::Image::new(tex)
-                        .max_width(280.0)
-                        .max_height(150.0)
-                        .maintain_aspect_ratio(true),
-                );
+        if let Some(tex) = panel.preview.texture(ctx, rt_preview, label) {
+            ui.add(egui::Image::new(tex).max_width(280.0).max_height(150.0).maintain_aspect_ratio(true));
+            if let Some(frame) = panel.preview.source_frame() {
+                ui.weak(format!("Снимок кадра #{frame} · до 2 обновлений/с"));
             }
         } else {
-            ui.weak("миниатюра запрашивается…");
+            ui.weak(rt_preview.status_text(label));
         }
     }
     let writers = topo
@@ -2068,3 +2074,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod frame_view_tests;

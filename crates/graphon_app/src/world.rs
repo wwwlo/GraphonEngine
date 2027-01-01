@@ -132,6 +132,7 @@ mod vehicle_visual_interpolation_tests {
 
 #[derive(Default)]
 pub(crate) struct PlayRenderCache {
+    skin_lods: graphon_render::mesh::SkinLodHistory,
     serial: u64,
     previous: HashMap<u64, Mat4>,
     current: HashMap<u64, Mat4>,
@@ -146,6 +147,7 @@ mod anim;
 mod assets;
 pub(crate) use advanced_post::{SceneDirt, SceneLut};
 mod camera;
+pub(crate) mod camera_navigation;
 mod curves;
 mod entities;
 mod extract;
@@ -1963,6 +1965,7 @@ pub struct World {
     /// переживает симуляцию, как орбита.
     cam_default: (f32, f32, Vec3),
     /// Свободная камера (фаза 5: WASD + мышь). До захвата — орбитальное демо.
+    pub(crate) navigation: camera_navigation::EditorCameraController,
     pub free_cam: bool,
     free_cam_pos: Vec3,
     free_cam_yaw: f32,
@@ -4814,6 +4817,7 @@ pub struct WorldSnapshot {
     pub planar_material_bindings: BTreeMap<u64, u64>,
     pub(crate) inactive_planar_bindings: HashMap<u64, Arc<BTreeMap<u64, u64>>>,
     pub animators: Vec<Animator>,
+    pub sync_groups: SyncGroups,
     /// Туманные объёмы: Play мутирует их (скриптовые плотности/цвета) —
     /// без этого поля Stop оставлял бы правки сессии в мире.
     pub fog_volume_nodes: Vec<FogVolumeNode>,

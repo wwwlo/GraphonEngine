@@ -553,6 +553,7 @@ fn post_chain_across_parallel_encoder_boundary_gpu() {
     let mut serial = Run::new(&g, SIZE);
     let mut parallel = Run::new(&g, SIZE);
     let mut s = snapshot();
+    s.capture_frame_execution = true;
     s.post_graphs = vec![checker()];
     s.post.dof_max_coc = 1.;
     s.post.dof_focus_dist = 0.;
@@ -579,6 +580,22 @@ fn post_chain_across_parallel_encoder_boundary_gpu() {
         let sr = serial.r.take_frame_report().unwrap();
         let pr = parallel.r.take_frame_report().unwrap();
         assert_eq!(pr.post_effect_order, s.post.order);
+        // The profiler keeps stable stage IDs while the capture must reflect actual
+        // encoded HDR slots, including a reorder across a command-buffer boundary.
+        let post_execution = |report: &crate::render_graph::FrameReport| {
+            report.execution.segments.iter().flat_map(|segment| &segment.visits)
+                .filter(|visit| (first..=last).contains(&visit.stage))
+                .map(|visit| visit.name)
+                .collect::<Vec<_>>()
+        };
+        let observed = [
+            "shader_post", "exposure", "lens_flares", "bloom_down", "bloom_up", "dof",
+        ];
+        assert_eq!(post_execution(&sr), observed);
+        assert_eq!(post_execution(&pr), observed);
+        assert_eq!(sr.execution.segments.len(), 1);
+        assert_eq!(pr.execution.segments.len(), 5);
+
         for id in first..=last {
             let a = &sr.stages[id];
             let b = &pr.stages[id];

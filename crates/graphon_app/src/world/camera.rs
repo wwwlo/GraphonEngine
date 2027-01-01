@@ -28,26 +28,17 @@ impl CameraNode {
     /// X). Единое место сборки — camera()/extract идут сюда, а не делают
     /// свои match по проекции.
     pub(crate) fn proj_mat(&self, aspect_ratio: f32) -> Mat4 {
-        match self.projection {
-            crate::scene::CamProjection::Perspective => {
-                glam::camera::rh::proj::directx::perspective(
-                    self.fov.to_radians(),
-                    aspect_ratio,
-                    self.near,
-                    self.far,
-                )
-            }
-            crate::scene::CamProjection::Orthographic => {
-                let s = self.ortho_size.max(0.01);
-                glam::camera::rh::proj::directx::orthographic(
-                    -s * aspect_ratio,
-                    s * aspect_ratio,
-                    -s,
-                    s,
-                    self.near,
-                    self.far,
-                )
-            }
+        projection_matrix(self.projection, self.fov, self.ortho_size, aspect_ratio, self.near, self.far)
+    }
+}
+
+fn projection_matrix(projection: crate::scene::CamProjection, fov: f32, half: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    use glam::camera::rh::proj::directx;
+    match projection {
+        crate::scene::CamProjection::Perspective => directx::perspective(fov.to_radians(), aspect, near, far),
+        crate::scene::CamProjection::Orthographic => {
+            let half = half.max(0.01);
+            directx::orthographic(-half*aspect, half*aspect, -half, half, near, far)
         }
     }
 }
@@ -165,6 +156,7 @@ impl World {
             orbit_height: self.camera_height,
             orbit_target: self.camera_target.to_array(),
             orbit_yaw: self.orbit_yaw,
+            navigation: self.navigation.snapshot(),
         }
     }
 
@@ -173,6 +165,7 @@ impl World {
     /// Тангаж клампится теми же ±89°, что и у [`World::rotate_camera`].
     /// Play-камеру не трогает — вызов гейтится вызывающим (`!playing`).
     pub fn apply_editor_camera_prefs(&mut self, prefs: &SceneCameraPrefs) {
+        self.navigation.restore(prefs.navigation);
         self.free_cam = prefs.free_cam;
         self.free_cam_pos = Vec3::from_array(prefs.pos);
         self.free_cam_yaw = prefs.yaw;
@@ -183,6 +176,9 @@ impl World {
         self.camera_height = prefs.orbit_height;
         self.camera_target = Vec3::from_array(prefs.orbit_target);
         self.orbit_yaw = prefs.orbit_yaw;
+        if self.navigation.ortho_size > 0.0 {
+            self.free_cam_pitch = prefs.pitch.clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+        }
     }
 
     /// Стресс-тест фазы 5: поле статичных «камней» (кубы/сферы) по земле
@@ -381,6 +377,11 @@ impl World {
     /// Инструментам (screenshot/probe): жёстко задать свободную камеру
     /// позицией и точкой взгляда.
     pub fn set_free_camera(&mut self, pos: Vec3, look_at: Vec3) {
+        // Scripted camera paths call this continuously; a plain pose update is not a cut.
+        let lens_change = self.is_editor_orthographic() || self.navigation.inherited_fov.is_some();
+        let pending_cut = self.navigation.cut.get();
+        self.navigation = Default::default();
+        self.navigation.cut.set(pending_cut || lens_change);
         let dir = (look_at - pos).normalize_or_zero();
         self.free_cam_pos = pos;
         self.free_cam_yaw = dir.z.atan2(dir.x);
@@ -402,18 +403,23 @@ impl World {
         }
         self.enable_free_camera();
         let dir = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
-        self.free_cam_pos += dir * units;
+        let shift = if self.navigation.distance > 0.0 {
+            let new = (self.navigation.distance - units).clamp(0.02, 1e6);
+            let shift = self.navigation.distance - new;
+            self.navigation.distance = new;
+            shift
+        } else { units };
+        self.free_cam_pos += dir * shift;
     }
 
     /// Панорама: сдвиг камеры вбок/вперёд по экрану (ММД-драг, этап 8).
-    /// Горизонтальная плоскость — как у shift_camera: вертикальная
-    /// составляющая драга едет «вперёд по взгляду» без тангажа.
+    /// Сдвиг вдоль экранных осей right/up; не меняет глубину опорной точки.
     pub fn pan_camera(&mut self, right_units: f32, forward_units: f32) {
         if right_units.abs() < 1e-6 && forward_units.abs() < 1e-6 {
             return;
         }
         self.enable_free_camera();
-        self.shift_camera(forward_units, right_units);
+        self.pan_editor_plane(right_units, forward_units);
     }
 
     /// Фокус на объекте (F): направление взгляда сохраняется, дистанция
@@ -421,15 +427,20 @@ impl World {
     /// целиком (как Frame Selected в Blender); запас 20%, минимум 2 м.
     pub fn focus_camera_on(&mut self, center: Vec3, radius: f32) {
         self.enable_free_camera();
+        self.navigation.cut.set(true);
         let fov = self.view_params().0.to_radians();
         let dist = (radius / (fov * 0.5).sin() * 1.2).max(2.0);
         let dir = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
         self.free_cam_pos = center - dir * dist;
+        self.navigation.distance = dist;
+        if self.is_editor_orthographic() { self.navigation.ortho_size = dist * (fov*0.5).tan(); }
+        self.stop_editor_motion();
     }
 
     /// Сброс вида редакторской камеры (ленты ribbon, таб «Вид»): выход из
     /// free-cam в орбитальный ракурс по умолчанию текущей сцены.
     pub fn reset_camera_view(&mut self) {
+        self.navigation.restore(None);
         self.free_cam = false;
         self.orbit_yaw = 0.0;
         self.camera_orbit_radius = self.cam_default.0;
@@ -599,11 +610,11 @@ impl World {
         }
         let (position, view) = if self.free_cam {
             let f = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
-            let v = glam::camera::rh::view::look_at_mat4(
-                self.free_cam_pos,
-                self.free_cam_pos + f,
-                Vec3::Y,
-            );
+            let right = vec3(-self.free_cam_yaw.sin(), 0.0, self.free_cam_yaw.cos());
+            let up = if self.navigation.roll != 0.0 || self.free_cam_pitch.abs() >= 89.9f32.to_radians() {
+                glam::Quat::from_axis_angle(f, self.navigation.roll) * right.cross(f)
+            } else { Vec3::Y };
+            let v = glam::camera::rh::view::look_at_mat4(self.free_cam_pos, self.free_cam_pos + f, up);
             (self.free_cam_pos, v)
         } else {
             let position = vec3(
@@ -614,12 +625,8 @@ impl World {
             let v = glam::camera::rh::view::look_at_mat4(position, self.camera_target, Vec3::Y);
             (position, v)
         };
-        let proj = glam::camera::rh::proj::directx::perspective(
-            fov_deg.to_radians(),
-            aspect_ratio,
-            near,
-            far,
-        );
+        let projection = if self.is_editor_orthographic() { crate::scene::CamProjection::Orthographic } else { crate::scene::CamProjection::Perspective };
+        let proj = projection_matrix(projection, fov_deg, self.navigation.ortho_size, aspect_ratio, near, far);
         (position, view, proj)
     }
 
@@ -638,7 +645,8 @@ impl World {
         }
         // Редакторская камера: клип-плоскости из настроек (лента «Вид»),
         // синкаемых App из сессии; без сессии — дефолты NEAR/FAR.
-        (FOV_DEG, self.editor_cam_near, self.editor_cam_far)
+        let [near, far] = self.navigation.inherited_clip.unwrap_or([self.editor_cam_near,self.editor_cam_far]);
+        (self.navigation.inherited_fov.unwrap_or(FOV_DEG), near, far)
     }
 
     /// Параметры проекции Play: активная камера-сущность или дефолты кадра.
@@ -841,5 +849,17 @@ fn time_of_day_manual_axes() {
         assert!(direction.abs_diff_eq(expected, 1e-5));
         let (az, el) = sun_angles(direction);
         assert!(sun_dir_from_angles(az, el).abs_diff_eq(expected, 1e-5));
+    }
+}
+
+#[cfg(test)]
+mod editor_navigation_regression {
+    use super::*;
+    #[test]
+    fn editor_camera_pan_follows_screen_vertical_not_ground() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        world.set_free_camera(Vec3::ZERO, Vec3::NEG_Z);
+        world.pan_camera(0.0, 1.0);
+        assert!(world.camera_position().abs_diff_eq(Vec3::Y, 1e-6));
     }
 }

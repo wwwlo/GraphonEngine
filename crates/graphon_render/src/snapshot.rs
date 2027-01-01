@@ -218,6 +218,9 @@ pub struct InstanceSnapshot {
     /// Принудительный уровень (49c): Some(k) — всегда уровень k (пин ссылки
     /// `#base_LODk` или ручной оверрайд инспектора); None — авто-выбор.
     pub lod_override: Option<u8>,
+    /// Incoming coverage in (0,1), negative on the complementary outgoing draw.
+    /// Zero is a single opaque draw. Both streams share object_id and skin_base.
+    pub lod_fade: f32,
     /// Морф-веса (51d): слитые аниматором веса по морфам меша [0..1];
     /// пусто — обычный draw без морф-данных. Доставка до draw — будущий
     /// этап (flags/buffer по аналогии с CPU-бейком GRAPHON_MORPH).
@@ -2264,6 +2267,8 @@ pub struct RenderSnapshot {
     /// целиком: рендер сбрасывает prev_view_proj/prev_csm независимо от
     /// источника вида.
     pub scene_serial: u64,
+    /// Per-frame editor diagnostic opt-in, never scene state or a render setting.
+    pub capture_frame_execution: bool,
     /// Выделенные объекты редактора (инверсный хулл поверх кадра; этап 25c
     /// — мультиподсветка). Пусто — выделения нет, стадия editor_outline не
     /// рисует. Индексы инстансов: якорь, затем мультиселект.

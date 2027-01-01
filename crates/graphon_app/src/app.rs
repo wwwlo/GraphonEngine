@@ -9,7 +9,7 @@
 //! после present он заказывает следующий кадр (request_redraw), а главный
 //! цикл спит — очередь заданий не растёт, extract идёт по свежим данным.
 //!
-//! Управление: `ЛКМ` — захват камеры (свободный полёт), `WASD` — полёт,
+//! Управление: `ПКМ` — захват камеры (свободный полёт), `WASD/Q/E` — полёт,
 //! мышь — взгляд, `Esc` — ключ игры (в Play при захвате отпускает курсор,
 //! app не выходит). Короткий клик ЛКМ —
 //! выбор объекта под курсором (этап 3, оранжевый силуэт) / снятие выделения.
@@ -212,8 +212,9 @@ pub(crate) const SHIFT_UNITS: f32 = 0.5;
 const CLICK_MAX_DELTA: f64 = 4.0;
 /// Колесо мыши: юнитов полёта за одно «деление» (этап 8).
 const ZOOM_UNITS_PER_STEP: f32 = 1.0;
-/// Панорама средней кнопкой: юнитов сдвига на пиксель драга (этап 8).
-const PAN_UNITS_PER_PX: f64 = 0.02;
+/// The initiating button owns the gesture until release, even if Alt changes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CameraGesture { Fly, Orbit, Dolly }
 /// Фиксированный dt пошагового исполнения на паузе (F10): шаг кадра
 /// симуляции не зависит от реального времени кадра (как физический шаг).
 const STEP_DT: f32 = 1.0 / 60.0;
@@ -303,6 +304,7 @@ struct App {
     /// CLICK_MAX_DELTA, что различает клик и рамку у ЛКМ.
     rmb_press: Option<(f64, f64)>,
     rmb_dragged: f64,
+    camera_gesture: Option<CameraGesture>,
     /// Панорама камеры (этап 8): позиция курсора при зажатой средней
     /// кнопке — дельты CursorMoved едут в `World::pan_camera`.
     pan_last: Option<(f64, f64)>,
@@ -472,6 +474,7 @@ impl App {
             click_delta: 0.0,
             rmb_press: None,
             rmb_dragged: 0.0,
+            camera_gesture: None,
             pan_last: None,
             log_throttle: 0.0,
             photo_counter: 0,
@@ -779,9 +782,9 @@ impl App {
         if self
             .editor
             .as_ref()
-            .is_some_and(|e| crate::editor::save_prompt::pending(&e.session))
+            .is_some_and(|e| crate::editor::save_prompt::pending(&e.session) || crate::texture_picker::is_open(&e.ctx))
         {
-            if self.grab != Grab::None || self.click_origin.is_some() {
+            if self.grab != Grab::None || self.click_origin.is_some() || self.pan_last.is_some() {
                 Self::release_cursor(&window, self);
             } else {
                 self.held_chords.clear();
@@ -920,28 +923,10 @@ impl App {
             .as_ref()
             .map(|e| e.session.editor_cam)
             .unwrap_or_default();
-        self.world.editor_cam_near = cam_prefs.near.max(0.001);
-        self.world.editor_cam_far = cam_prefs.far.max(cam_prefs.near + 0.1);
+        let near = cam_prefs.near.max(0.001);
+        self.world.sync_editor_clip(near,cam_prefs.far.max(near + 0.1));
         if !self.world.playing && self.grab != Grab::None {
-            if self.world.view_camera.is_some() {
-                self.world.view_camera = None;
-                log::info!("вьюпорт: навигация вернула редакторскую камеру");
-            }
-            let sens = cam_prefs.mouse_sens as f64;
-            let (dx, dy) = self.mouse_delta;
-            self.mouse_delta = (0.0, 0.0);
-            self.world.rotate_camera(
-                (dx * sens) as f32,
-                // Экранный Y растёт вниз, тангаж вверх — знаки противоположные.
-                (-dy * sens) as f32,
-            );
-            let fwd = (self.hotkey_held(crate::editor_hotkeys::EditorAction::CameraForward) as i32
-                - self.hotkey_held(crate::editor_hotkeys::EditorAction::CameraBack) as i32)
-                as f32;
-            let strafe = (self.hotkey_held(crate::editor_hotkeys::EditorAction::CameraRight) as i32
-                - self.hotkey_held(crate::editor_hotkeys::EditorAction::CameraLeft) as i32)
-                as f32;
-            self.world.move_camera(fwd, strafe, dt, cam_prefs.speed);
+            self.update_editor_navigation(dt, cam_prefs);
             self.log_throttle -= dt;
             if self.log_throttle <= 0.0 {
                 self.log_throttle = 0.5;
@@ -1253,6 +1238,7 @@ impl App {
         }
         let extract_start = Instant::now();
         let mut snapshot = self.world.extract(aspect, vfov, vnear, vfar);
+        snapshot.capture_frame_execution = self.editor.as_ref().is_some_and(|e| e.session.render_graph_open);
         let extract_ms = extract_start.elapsed().as_secs_f32() * 1e3;
         // Выделение редактора живёт в EditorSession — в снапшот на кадр.
         // Мультиподсветка (этап 25c): якорь + все выделенные объекты
@@ -1519,8 +1505,42 @@ impl App {
         );
     }
 
+    fn update_editor_navigation(&mut self, dt: f32, prefs: crate::editor_settings::EditorCamPrefs) {
+        use crate::editor_hotkeys::EditorAction::*;
+        let Some(gesture) = self.camera_gesture else { return };
+        let sens = prefs.mouse_sens;
+        let axis = |pos,neg| (self.hotkey_held(pos) as i32 - self.hotkey_held(neg) as i32) as f32;
+        let axes = glam::Vec3::new(axis(CameraRight,CameraLeft), axis(CameraAscend,CameraDescend), axis(CameraForward,CameraBack));
+        if gesture == CameraGesture::Fly && self.rmb_dragged <= CLICK_MAX_DELTA && axes == glam::Vec3::ZERO {
+            // A plain RMB click opens the context menu without changing the current view.
+            return;
+        }
+        let (dx,dy) = std::mem::take(&mut self.mouse_delta);
+        if dx == 0.0 && dy == 0.0 && gesture != CameraGesture::Fly { return; }
+        self.world.begin_editor_navigation();
+        match gesture {
+            CameraGesture::Orbit if dx != 0.0 || dy != 0.0 => self.world.orbit_editor(dx as f32*sens, -dy as f32*sens),
+            CameraGesture::Dolly if dy != 0.0 => self.world.dolly_editor(dy as f32*0.012),
+            CameraGesture::Fly => {
+                if axes != glam::Vec3::ZERO { self.rmb_dragged = self.rmb_dragged.max(CLICK_MAX_DELTA + 1.0); }
+                if dx != 0.0 || dy != 0.0 { self.world.rotate_camera(dx as f32*sens, -dy as f32*sens); }
+                self.world.fly_editor(axes,dt,self.mods.shift_key(),prefs);
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_editor_gesture(&mut self) {
+        let prefs = self.editor.as_ref().map(|e| e.session.editor_cam).unwrap_or_default();
+        self.update_editor_navigation(0.0,prefs);
+        if let Some(window) = self.window.clone() { Self::release_cursor(&window,self); }
+    }
+
     fn release_cursor(window: &Window, app: &mut Self) {
         app.grab = Grab::None;
+        app.camera_gesture = None;
+        app.pan_last = None;
+        app.world.stop_editor_motion();
         app.cursor_last = None;
         // Полёт и взгляд живут только при захвате; залипшие аккорды и
         // недоразобранная дельта мыши не должны сработать после отпускания.
@@ -1983,7 +2003,15 @@ impl ApplicationHandler for App {
         // до захвата камеры и хоткеев (клавиатура гейтится только при
         // фокусе ввода — см. editor.rs, Tab у игры свой).
         if let (Some(window), Some(editor)) = (self.window.as_ref(), self.editor.as_mut()) {
-            let consumed = editor.on_window_event(window, &event);
+            let orbit_owns = !self.world.playing && match &event {
+                WindowEvent::MouseInput { button: MouseButton::Left, state: ElementState::Pressed, .. } =>
+                    self.grab == Grab::None && self.mods.alt_key() && self.click_origin.is_none()
+                        && editor.viewport_allows_orbit_press(),
+                WindowEvent::MouseInput { button: MouseButton::Left, state: ElementState::Released, .. } =>
+                    self.camera_gesture == Some(CameraGesture::Orbit),
+                _ => false,
+            };
+            let consumed = !orbit_owns && editor.on_window_event(window, &event);
             crate::input_trace::window_event(
                 Some(&editor.ctx),
                 &event,
@@ -1991,6 +2019,24 @@ impl ApplicationHandler for App {
                 &format!("{:?}", self.grab),
                 self.world.playing,
             );
+            // The release belongs to the gesture started in the viewport, even over a panel.
+            if consumed && !self.world.playing {
+                match &event {
+                    WindowEvent::MouseInput { state: ElementState::Released, button, .. } => {
+                        let owns = matches!((self.camera_gesture, button),
+                            (Some(CameraGesture::Orbit), MouseButton::Left)
+                            | (Some(CameraGesture::Fly | CameraGesture::Dolly), MouseButton::Right));
+                        if owns { self.finish_editor_gesture(); self.rmb_press = None; }
+                        if *button == MouseButton::Middle { self.pan_last = None; }
+                    }
+                    WindowEvent::KeyboardInput { event, .. } if !event.state.is_pressed() => {
+                        if let PhysicalKey::Code(code) = event.physical_key {
+                            self.held_chords.retain(|c| c.key != crate::input::Binding::Key(code));
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if consumed {
                 self.dispatch_focused_tree_shortcut(&event);
                 return;
@@ -2232,6 +2278,10 @@ impl ApplicationHandler for App {
                             self.viewport_esc();
                             return;
                         }
+                        if self.camera_gesture == Some(CameraGesture::Fly) && self.is_flight_chord(chord) {
+                            self.rmb_dragged = self.rmb_dragged.max(CLICK_MAX_DELTA + 1.0);
+                            return;
+                        }
                         if self.dispatch_editor_chord(chord) {
                             return;
                         }
@@ -2263,11 +2313,27 @@ impl ApplicationHandler for App {
                         return;
                     }
                 }
+                if !self.world.playing && button == MouseButton::Left {
+                    if state.is_pressed() && self.mods.alt_key() && self.grab == Grab::None {
+                        if let Some(window) = self.window.clone() {
+                            Self::capture_cursor(&window,self);
+                            if self.grab != Grab::None { self.camera_gesture = Some(CameraGesture::Orbit); }
+                        }
+                        return;
+                    }
+                    if !state.is_pressed() && self.camera_gesture == Some(CameraGesture::Orbit) {
+                        self.finish_editor_gesture(); return;
+                    }
+                }
+                // During a captured gesture, other buttons must not pick, paint or steal the capture.
+                if !self.world.playing && self.camera_gesture.is_some()
+                    && (button != MouseButton::Right || self.camera_gesture == Some(CameraGesture::Orbit)) { return; }
                 match button {
                 // Средняя кнопка — панорама (этап 8): зажатие запоминает
                 // точку старта, дельты CursorMoved едут в pan_camera.
                 MouseButton::Middle => match state {
                     ElementState::Pressed => {
+                        if self.world.playing { return; }
                         self.pan_last = self.cursor_pos.or_else(|| {
                             self.window.as_ref().map(|w| {
                                 let s = w.inner_size();
@@ -2297,7 +2363,7 @@ impl ApplicationHandler for App {
                             if let Some(window) = self.window.clone() {
                                 Self::capture_cursor(&window, self);
                                 if self.grab != Grab::None {
-                                    self.world.enable_free_camera();
+                                    self.camera_gesture = Some(if self.mods.alt_key() { CameraGesture::Dolly } else { CameraGesture::Fly });
                                 }
                             }
                         }
@@ -2306,7 +2372,7 @@ impl ApplicationHandler for App {
                         if self.grab != Grab::None {
                             // Клик без движения (порог как у ЛКМ-рамки) вне
                             // Play — контекст-меню под точкой нажатия.
-                            if self.rmb_dragged <= CLICK_MAX_DELTA && !self.world.playing {
+                            if self.camera_gesture == Some(CameraGesture::Fly) && self.rmb_dragged <= CLICK_MAX_DELTA && !self.world.playing {
                                 if let (Some(editor), Some(window)) =
                                     (&mut self.editor, self.window.clone())
                                 {
@@ -2325,11 +2391,7 @@ impl ApplicationHandler for App {
                             // В Play захвата по ПКМ нет (кнопка игры), а
                             // захват входа в Play отпусканием ПКМ не трогаем
                             // — release здесь только для hold-жеста редактора.
-                            if !self.world.playing {
-                                if let Some(window) = self.window.clone() {
-                                    Self::release_cursor(&window, self);
-                                }
-                            }
+                            if !self.world.playing { self.finish_editor_gesture(); }
                         }
                         self.rmb_press = None;
                         self.rmb_dragged = 0.0;
@@ -2464,7 +2526,17 @@ impl ApplicationHandler for App {
                         self.input.manager.wheel(false);
                     }
                 } else {
-                    self.world.zoom_camera(units * ZOOM_UNITS_PER_STEP);
+                    if self.camera_gesture == Some(CameraGesture::Fly) && !self.mods.alt_key() {
+                        if let Some(editor) = &mut self.editor {
+                            let cam = &mut editor.session.editor_cam;
+                            cam.speed = (cam.speed * 1.25f32.powf(units.clamp(-32.0,32.0))).clamp(0.05,1000.0);
+                        }
+                        self.rmb_dragged = self.rmb_dragged.max(CLICK_MAX_DELTA + 1.0);
+                    } else if self.camera_gesture.is_none() && units != 0.0 {
+                        self.world.begin_editor_navigation();
+                        if self.world.is_editor_orthographic() { self.world.dolly_editor(-units * 0.18); }
+                        else { self.world.zoom_camera(units * ZOOM_UNITS_PER_STEP); }
+                    }
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -2516,10 +2588,8 @@ impl ApplicationHandler for App {
                 if let Some(last) = self.pan_last.take() {
                     let (dx, dy) = (position.x - last.0, position.y - last.1);
                     self.pan_last = Some((position.x, position.y));
-                    self.world.pan_camera(
-                        (-dx * PAN_UNITS_PER_PX) as f32,
-                        (dy * PAN_UNITS_PER_PX) as f32,
-                    );
+                    let height = self.window.as_ref().map(|w| w.inner_size().height).unwrap_or(1);
+                    self.world.pan_editor_pixels(dx as f32, dy as f32, height as f32);
                 }
                 // Дельты для камеры — только в фолбэке Confined: основной
                 // путь (Locked) берёт дельты из raw input.
@@ -2536,6 +2606,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
+                self.pan_last = None;
                 // Alt-tab при захваченной камере: ОС уже сняла зажим —
                 // синхронизируем состояние, иначе курсор останется скрытым.
                 if self.grab != Grab::None {

@@ -139,6 +139,59 @@ impl AnimationLod {
     }
 }
 
+/// Pinned levels bypass camera hysteresis and branch blending.
+#[derive(Clone, Copy)]
+pub enum AnimationLodSelection {
+    Fixed(AnimationLod),
+    Distance { metres: f32, near: f32, mid: f32 },
+}
+
+impl From<AnimationLod> for AnimationLodSelection {
+    fn from(lod: AnimationLod) -> Self {
+        Self::Fixed(lod)
+    }
+}
+
+impl AnimationLodSelection {
+    // At 95% the cut branches already follow the parent. Keep this pose through
+    // the hysteresis band so switching the palette layout cannot move them.
+    fn resolve(
+        self,
+        previous: impl FnOnce() -> AnimationLod,
+    ) -> (AnimationLod, Option<(AnimationLod, f32)>) {
+        use AnimationLod::*;
+        let (metres, near, mid) = match self {
+            Self::Fixed(lod) => return (lod, None),
+            Self::Distance { metres, near, mid } => (metres, near, mid),
+        };
+        if metres >= mid {
+            return (Quarter, None);
+        }
+        let (level, next, threshold, width) = if metres >= near {
+            (Half, Quarter, mid, (mid * 0.15).min(mid - near))
+        } else {
+            (
+                Full,
+                if near == mid { Quarter } else { Half },
+                near,
+                near * 0.15,
+            )
+        };
+        if metres <= threshold - width {
+            return (level, None);
+        }
+        let t = (metres - (threshold - width)) / (width * (2. / 3.));
+        if t >= 1. {
+            let last = previous();
+            if last == next || last == Quarter {
+                return (next, None);
+            }
+            return (level, Some((next, 1.)));
+        }
+        (level, Some((next, t * t * (3. - 2. * t))))
+    }
+}
+
 /// First visual level at which this branch follows its parent rigidly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BranchLod {
@@ -211,10 +264,19 @@ impl VisualPose {
     }
 }
 
+#[derive(Clone, Debug)]
+struct BranchBlendMask {
+    source: std::sync::Weak<Skeleton>,
+    level: AnimationLod,
+    cut: Arc<[bool]>,
+}
+
 #[derive(Clone, Debug, Default)]
 struct AnimationLodCache {
     frame: u64,
     lod: AnimationLod,
+    // Only used in a distance transition. Never blend into the cached pose.
+    blend_mask: Option<BranchBlendMask>,
     pose: VisualPose,
     skeleton_ptr: usize,
     // Keep an Arc allocation identity alive across hot reload (no pointer ABA).
@@ -676,6 +738,27 @@ impl LayeredAnimator {
             phase: phase.clamp(0.0, 1.0),
             fade,
         });
+    }
+
+    /// Restart the selected clips without carrying editor time or pose history into Play.
+    pub fn restart_playback(&mut self) {
+        self.last_dt = 0.;
+        self.auto_speed = 0.;
+        self.root_delta = Vec3::ZERO;
+        self.root_yaw_delta = 0.;
+        self.pose_preview = None;
+        self.pending.clear();
+        self.frame_events.clear();
+        self.frame_curves.clear();
+        self.morph_frame.get_mut().unwrap().clear();
+        self.pose_cache.get_mut().unwrap().clear();
+        *self.lod_cache.get_mut().unwrap() = AnimationLodCache::default();
+        self.mod_states.get_mut().unwrap().fill(Default::default());
+        self.foot_targets = vec![None; self.foot_placement.len()];
+        for layer in &mut self.layers {
+            layer.inertial = None;
+            layer.controller.restart_playback();
+        }
     }
 
     /// Детерминированная поза (фототесты): время всех активных клипов всех
@@ -1172,10 +1255,51 @@ impl LayeredAnimator {
         clips: &[Clip],
         spaces: &[BlendSpace],
         skeleton: &Arc<Skeleton>,
-        lod: AnimationLod,
+        selection: impl Into<AnimationLodSelection>,
         entity_id: u64,
     ) -> VisualPose {
-        self.visual_pose_for_source(clips, spaces, skeleton, Some(skeleton), lod, entity_id)
+        let (lod, blend) = selection.into().resolve(|| {
+            let cache = self.lod_cache.lock().unwrap();
+            if cache.pose.local.is_empty() || cache.source.as_ptr() != Arc::as_ptr(skeleton) {
+                AnimationLod::Full
+            } else {
+                cache.lod
+            }
+        });
+        let mut pose =
+            self.visual_pose_for_source(clips, spaces, skeleton, Some(skeleton), lod, entity_id);
+        if let Some((next, weight)) = blend.filter(|_| !self.skeleton_lod.is_empty()) {
+            let mut cache = self.lod_cache.lock().unwrap();
+            let mask = match &cache.blend_mask {
+                Some(mask)
+                    if mask.level == next && mask.source.as_ptr() == Arc::as_ptr(skeleton) =>
+                {
+                    mask.cut.clone()
+                }
+                _ => {
+                    let mask: Arc<[bool]> =
+                        skeleton.collapsed_joints(&self.skeleton_lod, next).into();
+                    cache.blend_mask = Some(BranchBlendMask {
+                        source: Arc::downgrade(skeleton),
+                        level: next,
+                        cut: mask.clone(),
+                    });
+                    mask
+                }
+            };
+            drop(cache);
+            for ((local, rest), cut) in pose
+                .local
+                .iter_mut()
+                .zip(&skeleton.rest_local)
+                .zip(mask.iter())
+            {
+                if *cut {
+                    *local = lerp_local(*local, *rest, weight);
+                }
+            }
+        }
+        pose
     }
 
     fn visual_pose_for_source(

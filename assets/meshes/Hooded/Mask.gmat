@@ -1,0 +1,13 @@
+version: 1
+name: Hooded Mask
+roughness: 1.0
+metalness: 1.0
+texture:
+  path: meshes/Hooded/Mask_alb.png
+  uid: 73498684232385167
+texture_normal:
+  path: meshes/Hooded/Mask_Normal.png
+  uid: 13381704747025834122
+texture_mr:
+  path: meshes/Hooded/Mask_mr.png
+  uid: 9854433192397692100

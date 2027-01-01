@@ -1,0 +1,122 @@
+scene:
+  version: 1
+  name: Hooded
+settings:
+  camera:
+    orbit_radius: 2.58
+    height: 1.13
+    target:
+    - 0.0
+    - 0.965
+    - 0.0
+  sun:
+    dir:
+    - 0.53
+    - 0.62
+    - 0.58
+    color:
+    - 1.0
+    - 0.945
+    - 0.84
+    intensity: 4.0
+  ambient:
+    sky:
+    - 0.32
+    - 0.42
+    - 0.55
+    sky_gain: 0.65
+    ground:
+    - 0.2
+    - 0.17
+    - 0.15
+    ground_gain: 0.5
+nodes:
+- id: 14001
+  name: Hooded
+  kind: mesh
+  transform: {}
+  mesh:
+    source:
+      path: meshes/Hooded/Hooded.glb#Hooded_SLOD0
+      uid: 12292163285620495653
+    surfaces:
+    - index: 0
+      name: Coat
+      material:
+        material:
+          path: meshes/Hooded/Coat.gmat
+          uid: 9440542887705954032
+    - index: 1
+      name: Equipment
+      material:
+        material:
+          path: meshes/Hooded/Equipment.gmat
+          uid: 9432804967916645344
+    - index: 2
+      name: Lower
+      material:
+        material:
+          path: meshes/Hooded/Lower.gmat
+          uid: 4336736558088636003
+    - index: 3
+      name: Mask
+      material:
+        material:
+          path: meshes/Hooded/Mask.gmat
+          uid: 14474568211751726582
+    - index: 4
+      name: Skin
+      material:
+        material:
+          path: meshes/Hooded/Skin.gmat
+          uid: 4791332219493804805
+  animation:
+    skeleton_lod:
+      Index1.L: Lod1
+      Middle1.L: Lod1
+      Ring1.L: Lod1
+      Little1.L: Lod1
+      Thumb1.L: Lod1
+      Index1.R: Lod1
+      Middle1.R: Lod1
+      Ring1.R: Lod1
+      Little1.R: Lod1
+      Thumb1.R: Lod1
+      Hose00.L: Lod2
+      Hose01.L: Lod2
+      Hose02.L: Lod2
+      Hose03.L: Lod2
+      Hose04.L: Lod2
+      Hose05.L: Lod2
+      Hose06.L: Lod2
+      Hose07.L: Lod2
+      Hose08.L: Lod2
+      Hose09.L: Lod2
+      Hose00.R: Lod2
+      Hose01.R: Lod2
+      Hose02.R: Lod2
+      Hose03.R: Lod2
+      Hose04.R: Lod2
+      Hose05.R: Lod2
+      Hose06.R: Lod2
+      Hose07.R: Lod2
+      Hose08.R: Lod2
+      Hose09.R: Lod2
+      Coat.00.2: Lod2
+      Coat.01.2: Lod2
+      Coat.02.2: Lod2
+      Coat.03.2: Lod2
+      Coat.04.2: Lod2
+      Coat.05.2: Lod2
+      Coat.06.2: Lod2
+      Coat.07.2: Lod2
+      Coat.08.2: Lod2
+      Coat.09.2: Lod2
+      Coat.10.2: Lod2
+      Coat.11.2: Lod2
+      Coat.12.2: Lod2
+      Coat.13.2: Lod2
+      Coat.14.2: Lod2
+      Coat.15.2: Lod2
+    layers:
+    - clip: FieldMotion

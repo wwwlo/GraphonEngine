@@ -99,6 +99,7 @@ fn shadow_cutout(in: ShadowVsOut) {
     }
     let tex_a = textureSampleLevel(material_tex, material_sampler, in.uv, layer_c, lod_f).a;
     let a = select(1.0, tex_a, cutoff > 0.0 && layer > 0) * in.color.a;
+    if (!skin_lod_keep(object.params4.z, in.pos.xy)) { discard; }
     if (cutoff > 0.0 && (layer > 0 || (shadow_time.w > 0.5 && object.params6.y > 0.5))) {
         if (object.params6.y > 0.5) {
             if (!shadow_hashed_alpha_keep(a, in.world)) {

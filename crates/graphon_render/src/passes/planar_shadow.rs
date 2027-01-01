@@ -276,6 +276,7 @@ mod tests {
             sectioned: section.is_some(),
             object_id: 0,
             lod_override: None,
+            lod_fade: 0.,
             morph_weights: Vec::new(),
             refl_probe: 0,
         }

@@ -336,7 +336,8 @@ impl World {
         let lighting = (self.time_of_day.mode != super::time_of_day::TimeMode::Manual)
             .then_some(self.time_state.discontinuity);
         let source = (self.playing, rendered_camera.map(|c| c.id), lighting);
-        let reset_history = source != self.last_view_source.get();
+        let editor_cut = !self.playing && rendered_camera.is_none() && self.navigation.cut.replace(false);
+        let reset_history = source != self.last_view_source.get() || editor_cut;
         self.last_view_source.set(source);
 
         // Палитра скиннинга кадра (этап 13d): блок joint-матриц на каждый
@@ -385,7 +386,10 @@ impl World {
                         return None;
                     }
                     let object = self.instances.get(a.instance)?;
-                    if !self.simulation_rendering_enabled(object.id) {
+                    if !object.enabled
+                        || object.nav_source
+                        || !self.simulation_rendering_enabled(object.id)
+                    {
                         return None;
                     }
                     let skin = self.meshes.skin_of(object.instance.mesh)?;
@@ -428,7 +432,7 @@ impl World {
         let mut rest_pose = Vec::new();
         let mut dense_materials = std::collections::HashMap::new();
         for (i, o) in self.instances.iter().enumerate() {
-            if !self.simulation_rendering_enabled(o.id) {
+            if !o.enabled || o.nav_source || !self.simulation_rendering_enabled(o.id) {
                 continue;
             }
             let Some(skin) = self.meshes.skin_of(o.instance.mesh) else {
@@ -795,6 +799,7 @@ impl World {
         let scatter_camera_culling = RuntimeKey::ScatterCull.enabled();
         let render_models = self.play_render_models();
         let mut render_cache = self.play_render_cache.borrow_mut();
+        render_cache.skin_lods.begin_frame(reset_history);
         if render_cache.serial != self.play_render_serial {
             render_cache.previous = std::mem::take(&mut render_cache.current);
             render_cache.serial = self.play_render_serial;
@@ -879,17 +884,48 @@ impl World {
                 }
                 let billboard =
                     self.simulation_billboard_snapshot(o, model, position, billboard_up);
+                let mut outgoing = None;
                 let (mesh, model, prev_model, lod_override, skin_base, morph_weights) =
                     if let Some((mesh, proxy_model, _)) = billboard {
                         // Geometry topology changes at the transition. Do not feed
                         // a source-mesh transform to the quad's velocity path.
                         (mesh, proxy_model, proxy_model, Some(0), 0, &[][..])
                     } else {
-                        (
+                        let pinned = self.simulation_render_quality_override(o);
+                        let (mesh, previous) = render_cache.skin_lods.select(
+                            &self.meshes,
+                            o.id,
                             o.instance.mesh,
+                            pinned.or_else(|| (!self.lod_enabled).then_some(0)),
+                            self.time_s,
+                            |asset| {
+                                let center =
+                                    model.transform_point3(Vec3::from(asset.bounds_center));
+                                let scale = model
+                                    .x_axis
+                                    .length_squared()
+                                    .max(model.y_axis.length_squared())
+                                    .max(model.z_axis.length_squared())
+                                    .sqrt();
+                                let distance = if proj.w_axis.w == 0. {
+                                    center.distance(position).max(1e-6)
+                                } else {
+                                    1. // Orthographic projected size is independent of depth.
+                                };
+                                asset.bounds_radius
+                                    * scale
+                                    * proj.y_axis.y.abs()
+                                    * 1.05
+                                    * self.lod_bias.exp2()
+                                    / distance
+                            },
+                        );
+                        outgoing = previous;
+                        (
+                            mesh,
                             model,
                             prev_model,
-                            self.simulation_render_quality_override(o),
+                            pinned,
                             skin_bases[i],
                             o.instance.morph_weights.as_slice(),
                         )
@@ -900,44 +936,56 @@ impl World {
                                 section,
                                 sectioned,
                                 mat_values: &BTreeMap<String, f32>| {
-                    instance_snaps.push(InstanceSnapshot {
-                        mesh,
-                        model,
-                        prev_model,
-                        material,
-                        transparent,
-                        cast_shadows,
-                        skin_base,
-                        section,
-                        sectioned,
-                        object_id: o.id,
-                        lod_override,
-                        morph_weights: morph_weights.to_vec(),
-                        refl_probe,
-                    });
-                    camera_visibility.push(u8::MAX);
-                    let overrides = o.instance.surface_params.get(&section);
-                    for (w, p) in custom_frame.layout.surface.iter().enumerate() {
-                        let value = overrides
-                            .and_then(|m| m.get(&p.name))
-                            .copied()
-                            .unwrap_or(custom_frame.surface_defaults[w]);
-                        surface_values.push(
-                            graphon_render::shader_graph::SgCustomParams::pack_custom_value(
-                                p.kind, value,
-                            ),
-                        );
-                    }
-                    for (w, p) in custom_frame.layout.material.iter().enumerate() {
-                        let value = mat_values
-                            .get(&p.name)
-                            .copied()
-                            .unwrap_or(custom_frame.material_defaults[w]);
-                        material_values.push(
-                            graphon_render::shader_graph::SgCustomParams::pack_custom_value(
-                                p.kind, value,
-                            ),
-                        );
+                    let mut emit = |mesh, lod_fade| {
+                        instance_snaps.push(InstanceSnapshot {
+                            mesh,
+                            model,
+                            prev_model,
+                            material,
+                            transparent,
+                            cast_shadows,
+                            skin_base,
+                            section,
+                            sectioned,
+                            object_id: o.id,
+                            lod_override,
+                            lod_fade,
+                            morph_weights: morph_weights.to_vec(),
+                            refl_probe,
+                        });
+                        camera_visibility.push(u8::MAX);
+                        let overrides = o.instance.surface_params.get(&section);
+                        for (w, p) in custom_frame.layout.surface.iter().enumerate() {
+                            let value = overrides
+                                .and_then(|m| m.get(&p.name))
+                                .copied()
+                                .unwrap_or(custom_frame.surface_defaults[w]);
+                            surface_values.push(
+                                graphon_render::shader_graph::SgCustomParams::pack_custom_value(
+                                    p.kind, value,
+                                ),
+                            );
+                        }
+                        for (w, p) in custom_frame.layout.material.iter().enumerate() {
+                            let value = mat_values
+                                .get(&p.name)
+                                .copied()
+                                .unwrap_or(custom_frame.material_defaults[w]);
+                            material_values.push(
+                                graphon_render::shader_graph::SgCustomParams::pack_custom_value(
+                                    p.kind, value,
+                                ),
+                            );
+                        }
+                    };
+                    // Transparent and custom shaders have their own coverage contract.
+                    if let Some((previous, coverage)) = outgoing
+                        .filter(|_| !transparent && material.shader == 0 && material.base_pass)
+                    {
+                        emit(mesh, coverage);
+                        emit(previous, -coverage);
+                    } else {
+                        emit(mesh, 0.);
                     }
                 };
                 if let Some((_, _, proxy_material)) = billboard {
@@ -1067,6 +1115,7 @@ impl World {
                                 models.map_or(pi as u64, |set| set.identity.serials[pi] as u64) + 1,
                             ),
                             lod_override: None,
+                            lod_fade: 0.,
                             morph_weights: Vec::new(),
                             refl_probe: 0,
                         });
@@ -1200,6 +1249,7 @@ impl World {
                                         }) + 1),
                                 ),
                                 lod_override: None,
+                                lod_fade: 0.,
                                 morph_weights: Vec::new(),
                                 refl_probe: 0,
                             });
@@ -1590,6 +1640,7 @@ impl World {
             // вместе с миром и загрузку сцены не видит.
             scene_version: self.scene_version,
             scene_serial: self.scene_serial,
+            capture_frame_execution: false,
             selected: Vec::new(),
             // Сетка редактора (24a) — инжектирует App, extract всегда None.
             editor_grid: None,
@@ -2048,6 +2099,7 @@ fn instance_snapshot_change(
             }
             if old.model != next.model
                 || old.prev_model != next.prev_model
+                || old.lod_fade != next.lod_fade
                 || old.skin_base != next.skin_base
                 || old.morph_weights != next.morph_weights
             {
@@ -2966,8 +3018,8 @@ impl World {
     }
 
     pub(crate) fn animation_lod_distances() -> (f32, f32) {
-        let (near_sq, mid_sq, _) = animation_lod_config();
-        (near_sq.sqrt(), mid_sq.sqrt())
+        let (near, mid, _) = animation_lod_config();
+        (near, mid)
     }
 }
 
@@ -2978,12 +3030,12 @@ fn animation_lod_for(
     camera: Vec3,
     object: &WorldObject,
     animator: &Animator,
-) -> graphon_render::anim::AnimationLod {
+) -> graphon_render::anim::AnimationLodSelection {
     use graphon_render::anim::AnimationLod;
     if !world.playing || world.animation_lod_blocker(animator).is_some() {
-        return AnimationLod::Full;
+        return AnimationLod::Full.into();
     }
-    let (near_sq, mid_sq, _) = animation_lod_config();
+    let (near, mid, _) = animation_lod_config();
     if let Some(lod) =
         world.simulation_channel_for_entity(object.id, graphon_alife::SimulationChannel::Animation)
     {
@@ -2993,16 +3045,14 @@ fn animation_lod_for(
             graphon_alife::AiLod::Abstract | graphon_alife::AiLod::Strategic => {
                 AnimationLod::Quarter
             }
-        };
+        }
+        .into();
     }
     let delta = object.instance.transform.w_axis.truncate() - camera;
-    let distance_sq = delta.length_squared();
-    if distance_sq < near_sq {
-        AnimationLod::Full
-    } else if distance_sq < mid_sq {
-        AnimationLod::Half
-    } else {
-        AnimationLod::Quarter
+    graphon_render::anim::AnimationLodSelection::Distance {
+        metres: delta.length(),
+        near,
+        mid,
     }
 }
 
@@ -3018,7 +3068,7 @@ fn animation_lod_config() -> (f32, f32, bool) {
             .expect("mid animation LOD")
             .max(near);
         let enabled = RuntimeKey::AnimLod.enabled();
-        (near * near, mid * mid, enabled)
+        (near, mid, enabled)
     })
 }
 

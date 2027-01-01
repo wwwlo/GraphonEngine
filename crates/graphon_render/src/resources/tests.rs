@@ -151,6 +151,7 @@ fn shadow_eligibility_counts_all_grass_and_skips_sg_and_disabled() {
         sectioned: false,
         object_id: 0,
         lod_override: None,
+        lod_fade: 0.,
         morph_weights: Vec::new(),
         refl_probe: 0,
     };
@@ -201,6 +202,7 @@ fn shadow_capacity_cache_tracks_dirty_instances_and_revision_gaps() {
         sectioned: false,
         object_id: 1,
         lod_override: None,
+        lod_fade: 0.,
         morph_weights: Vec::new(),
         refl_probe: 0,
     };
@@ -291,6 +293,7 @@ fn pbr_slot_population_tracks_gpu_lod_capacities_incrementally() {
         sectioned: false,
         object_id: 1,
         lod_override: None,
+        lod_fade: 0.,
         morph_weights: Vec::new(),
         refl_probe: 0,
     };

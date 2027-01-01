@@ -2323,8 +2323,50 @@ impl PlanarFrameStats {
     }
 }
 
+/// A scene-stage command segment, not a GPU timestamp interval. A split
+/// encoded with a single hardware queue remains Graphics here.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExecutionQueue {
+    Graphics,
+    Compute,
+}
+
+/// One invocation inside a physical encoder. A single logical stage (native
+/// TAA) can be visited in multiple encoders; the range addresses its final
+/// StageReport so labels, repeated occurrences and timestamp identities agree.
+#[derive(Clone, Debug)]
+pub struct StageVisit {
+    pub stage: usize,
+    pub name: &'static str,
+    pub sub_passes: std::ops::Range<usize>,
+    pub skipped: Option<&'static str>,
+    pub cpu_ms: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExecutionSegment {
+    pub index: usize,
+    pub queue: ExecutionQueue,
+    pub label: &'static str,
+    pub visits: Vec<StageVisit>,
+}
+
+/// The observed command stream. Segments are in engine command-buffer
+/// assembly order. Independent graphics/compute segments may overlap on GPU;
+/// adjacency across queues is not a GPU dependency or a measured interval.
+#[derive(Clone, Debug, Default)]
+pub struct FrameExecution {
+    pub scene_serial: u64,
+    pub pre_scene: Vec<&'static str>,
+    pub segments: Vec<ExecutionSegment>,
+    pub separate_timer_resolve: bool,
+}
+
 #[derive(Default, Clone)]
 pub struct FrameReport {
+    pub execution: FrameExecution,
+    // Range-local scratch: moved into the published segment after worker join.
+    visit_order: Vec<StageVisit>,
     /// Effective scene order; stage IDs in reports and the resource inventory stay stable.
     pub post_effect_order: crate::snapshot::PostEffectOrder,
     /// A named GPU sample (possibly from an earlier frame); never used to route rendering.
@@ -2396,6 +2438,8 @@ pub struct FrameReport {
 impl FrameReport {
     pub fn new(frame_index: u64, render_scale: f32, stage_count: usize) -> Self {
         FrameReport {
+            execution: Default::default(),
+            visit_order: Vec::new(),
             post_effect_order: Default::default(),
             transparency_status: None,
             planar: None,
@@ -2445,6 +2489,41 @@ impl FrameReport {
         if let Some(stage) = self.stages.get_mut(index) {
             *stage = StageReport::default();
         }
+    }
+
+    /// Called only at an actual entry into an encoder's graphics/compute loop.
+    pub(crate) fn begin_execution_stage(&mut self, stage: usize, name: &'static str, capture: bool) {
+        self.begin_stage(stage);
+        if !capture {
+            return;
+        }
+        self.visit_order.push(StageVisit {
+            stage, name, sub_passes: 0..0, skipped: None, cpu_ms: 0.0,
+        });
+    }
+
+    pub(crate) fn take_execution_segment(
+        &mut self,
+        index: usize,
+        queue: ExecutionQueue,
+        label: &'static str,
+        split_offsets: &mut [usize],
+    ) -> ExecutionSegment {
+        let mut visits = std::mem::take(&mut self.visit_order);
+        for visit in &mut visits {
+            let local = &self.stages[visit.stage];
+            // Empty offsets for the common path: all stage IDs are unique.
+            // If a stage spans queues, offsets address its concatenated report.
+            let offset = split_offsets.get_mut(visit.stage);
+            let start = offset.as_deref().copied().unwrap_or(0);
+            visit.sub_passes = start..start + local.sub_passes.len();
+            visit.skipped = local.skip;
+            visit.cpu_ms = local.cpu_ms;
+            if let Some(offset) = offset {
+                *offset = visit.sub_passes.end;
+            }
+        }
+        ExecutionSegment { index, queue, label, visits }
     }
 
     /// Ранний выход стадии (до любых `note_pass`): причина — в панель.
@@ -2556,6 +2635,31 @@ impl FrameReport {
         out
     }
 
+    /// Native dither records one logical stage in three physical encoders.
+    /// Per-range keys must continue occurrences from previous ranges, including
+    /// untimed labels. Other stages are complete within their owning range.
+    pub(crate) fn pair_keys_continuing_stage(
+        &self,
+        split_stage: usize,
+        prior: &mut HashMap<String, u32>,
+    ) -> PassPairKeys {
+        let mut pairs = self.pair_keys();
+        let Some(stage) = self.stages.get(split_stage) else { return pairs };
+        for (_, key) in &mut pairs {
+            if key.stage == split_stage {
+                key.occurrence += prior.get(&key.label).copied().unwrap_or(0);
+            }
+        }
+        for label in &stage.sub_passes {
+            if let Some(count) = prior.get_mut(label.as_str()) {
+                *count += 1;
+            } else {
+                prior.insert(label.clone(), 1);
+            }
+        }
+        pairs
+    }
+
     /// Заполнение GPU-мс по логическому совпадению с предыдущим кадром:
     /// `last_pass_ms[i]` — время пары `i` прошлого кадра, `last_keys[i]` —
     /// ключ этой пары. Гейты/порядок раздачи пар между кадрами могут
@@ -2648,6 +2752,81 @@ mod tests {
     use super::*;
 
     /// Топология построена ровно из стадий `default_stages`, в том же порядке.
+    #[test]
+    fn split_stage_keys_continue_across_untimed_labels_and_physical_queues() {
+        let mut prior = HashMap::new();
+        let mut prefix = FrameReport::new(1, 1.0, 3);
+        prefix.begin_stage(0);
+        prefix.note_pass_gpu("repeat", Some(7));
+        prefix.note_pass("repeat");
+        let mut middle = FrameReport::new(1, 1.0, 3);
+        middle.begin_stage(0);
+        middle.note_pass_gpu("repeat", Some(2));
+        let mut tail = FrameReport::new(1, 1.0, 3);
+        tail.begin_stage(0);
+        tail.note_pass_gpu("repeat", Some(0));
+        tail.begin_stage(2);
+        tail.note_pass_gpu("repeat", Some(4));
+        let keys: Vec<_> = [&prefix, &middle, &tail]
+            .into_iter()
+            .flat_map(|part| part.pair_keys_continuing_stage(0, &mut prior))
+            .map(|(pair, key)| (pair, key.stage, key.occurrence))
+            .collect();
+        assert_eq!(keys, [(7, 0, 0), (2, 0, 2), (0, 0, 3), (4, 2, 0)]);
+    }
+
+    #[test]
+    fn closed_frame_capture_keeps_profiler_but_allocates_no_visits() {
+        let mut part = FrameReport::new(1, 1.0, 1);
+        part.begin_execution_stage(0, "draw", false);
+        part.note_pass("draw");
+        part.end_stage(1.0);
+        assert!(part.stages[0].ran);
+        assert!(part.visit_order.capacity() == 0 && part.execution.segments.capacity() == 0);
+    }
+
+    #[test]
+    fn execution_keeps_observed_order_slices_and_physical_queue() {
+        let mut offsets = vec![0; 3];
+        let mut graphics = FrameReport::new(1, 1.0, 3);
+        graphics.begin_execution_stage(2, "post", true);
+        graphics.note_pass("working HDR");
+        graphics.end_stage(1.0);
+        graphics.begin_execution_stage(0, "taa", true);
+        graphics.note_pass("repeat");
+        graphics.end_stage(2.0);
+        let mut compute = FrameReport::new(1, 1.0, 3);
+        compute.begin_execution_stage(0, "taa", true);
+        compute.note_pass("repeat");
+        compute.end_stage(3.0);
+        let mut tail = FrameReport::new(1, 1.0, 3);
+        tail.begin_execution_stage(0, "taa", true);
+        tail.note_pass("history");
+        tail.end_stage(4.0);
+        tail.begin_execution_stage(1, "idle", true);
+        tail.note_skip("gate");
+
+        let mut observed = FrameExecution::default();
+        for (mut part, queue) in [
+            (graphics, ExecutionQueue::Graphics),
+            (compute, ExecutionQueue::Compute),
+            (tail, ExecutionQueue::Graphics),
+        ] {
+            observed.segments.push(part.take_execution_segment(
+                observed.segments.len(), queue, "segment", &mut offsets,
+            ));
+        }
+        let visits: Vec<_> = observed.segments.iter().flat_map(|s| &s.visits).collect();
+        assert_eq!(visits.iter().map(|v| v.stage).collect::<Vec<_>>(), [2, 0, 0, 0, 1]);
+        assert_eq!(observed.segments[1].queue, ExecutionQueue::Compute);
+        assert_eq!(visits[1].sub_passes, 0..1);
+        assert_eq!(visits[2].sub_passes, 1..2);
+        assert_eq!(visits[3].sub_passes, 2..3);
+        assert_eq!(visits[2].cpu_ms, 3.0);
+        assert_eq!(visits[4].sub_passes, 0..0);
+        assert_eq!(visits[4].skipped, Some("gate"));
+    }
+
     #[test]
     fn topology_matches_stages() {
         let topo = topology();

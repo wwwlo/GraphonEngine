@@ -1,0 +1,13 @@
+version: 1
+name: Hooded Coat
+roughness: 1.0
+metalness: 1.0
+texture:
+  path: meshes/Hooded/Coat_alb.png
+  uid: 10407216329993650583
+texture_normal:
+  path: meshes/Hooded/Coat_Normal.png
+  uid: 4736836465135889013
+texture_mr:
+  path: meshes/Hooded/Coat_mr.png
+  uid: 11423200394038146686

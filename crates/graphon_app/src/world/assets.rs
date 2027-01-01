@@ -110,6 +110,31 @@ fn merge_anim_clips(mesh_file: &std::path::Path, lm: &mut LoadedMesh) {
     );
 }
 
+/// A _SLOD0 entry opts into separate skinned streams in the same source.
+/// The ordinary _LOD path only stores joint indices for the first stream.
+pub(crate) fn push_file_mesh(meshes: &mut MeshLibrary, name: &str, loaded: LoadedMesh) {
+    let skinned = loaded.skin.is_some() && loaded.morphs.is_none();
+    meshes.push_full(name.to_owned(), loaded);
+    if !skinned || !name.contains('#') {
+        return;
+    }
+    let Some(prefix) = name.strip_suffix("_SLOD0") else {
+        return;
+    };
+    for level in 1..graphon_render::mesh::SKIN_LOD_COUNT {
+        let key = format!("{prefix}_SLOD{level}");
+        if meshes.id_of(&key).is_some() {
+            continue;
+        }
+        match load_file_mesh_full(&key) {
+            Ok((actual, stream)) if actual == key => {
+                meshes.push_full(key, stream);
+            }
+            _ => break,
+        }
+    }
+}
+
 /// Догрузка файлового меша по ссылке перед спавном из браузера (DnD и
 /// двойной клик) и перед запросом 3D-превью тайла: библиотека сцены
 /// содержит только меши самой сцены, и ссылка без загрузки промахивалась
@@ -124,7 +149,7 @@ pub(crate) fn ensure_file_mesh(meshes: &mut MeshLibrary, key: &str) {
     match load_file_mesh_full(key) {
         Ok((name, lm)) => {
             if meshes.id_of(&name).is_none() {
-                meshes.push_full(name.clone(), lm);
+                push_file_mesh(meshes, &name, lm);
             }
             if name != key {
                 if let Some(id) = meshes.id_of(&name) {
@@ -1233,6 +1258,125 @@ mod surface_remap_tests {
 #[cfg(test)]
 mod lod_tests {
     use super::*;
+
+    #[test]
+    fn skinned_lod_preserves_actor_and_animation_across_five_distances() {
+        let assets =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/meshes/Hooded");
+        let temp = std::env::temp_dir().join(format!("ge_skin_lods_{}", std::process::id()));
+        std::fs::create_dir_all(&temp).unwrap();
+        let source = temp.join("Hooded.glb");
+        // Exercise the runtime-only path without decoding the source's external PNGs.
+        let meta = crate::asset_ids::read_meta(&assets.join("Hooded.glb")).unwrap();
+        let runtime = format!(".runtimes/{:02x}", meta.uid >> 56);
+        std::fs::create_dir_all(temp.join(&runtime)).unwrap();
+        std::fs::copy(assets.join("Hooded.glb.meta"), temp.join("Hooded.glb.meta")).unwrap();
+        for file in std::fs::read_dir(assets.join(&runtime)).unwrap() {
+            let file = file.unwrap();
+            std::fs::copy(file.path(), temp.join(&runtime).join(file.file_name())).unwrap();
+        }
+        let registry = AssetRegistry::default();
+        let mut scene =
+            crate::scene::SceneData::load(assets.join("Hooded.gesp").to_str().unwrap(), &registry)
+                .unwrap();
+        let saved = scene.to_ges_string(None).unwrap();
+        let restored = crate::scene::SceneData::from_ges_str(&saved, &registry).unwrap();
+        assert_eq!(restored.objects[0].mesh, scene.objects[0].mesh);
+        assert_eq!(restored.objects[0].surfaces, scene.objects[0].surfaces);
+        assert_eq!(scene.objects[0].surfaces.len(), 5);
+        let actor = &mut scene.objects[0];
+        actor.mesh = format!("file:{}#Hooded_SLOD0", source.display());
+        actor.surfaces.clear();
+        let actor_id = actor.id;
+        let mut world = World::from_scene_in(&scene, &registry);
+        world.update(1. / 60.);
+        world.seek_anim(0.5);
+        let mut pose = None;
+        let mut limits = [66000, 35000, 15000, 5500, 1500].into_iter();
+        for (i, distance) in [3., 10., 23., 56., 124.].into_iter().enumerate() {
+            world.set_free_camera(Vec3::new(0., 1., distance), Vec3::Y);
+            let frame = world.extract(1., 50., 0.1, 200.);
+            let draw = frame
+                .instances
+                .iter()
+                .find(|d| d.object_id == actor_id)
+                .unwrap();
+            let mesh = frame.meshes.asset(draw.mesh);
+            assert!(mesh.name.ends_with(&format!("_SLOD{i}")), "{}", mesh.name);
+            assert!(mesh.cpu.indices.len() / 3 <= limits.next().unwrap());
+            assert_eq!(mesh.surfaces.len(), 5);
+            let skin = mesh.skin.as_ref().unwrap();
+            assert_eq!(skin.weights.len(), mesh.cpu.vertices.len());
+            assert_eq!(skin.skeleton.num_joints(), 157);
+            for clip in ["FieldMotion", "Walk", "Run", "HandGrip"] {
+                assert!(skin.clip_index_by_name(clip).is_some(), "{clip}");
+            }
+            assert_eq!(frame.skin_palette.len(), 157);
+            assert!(pose.get_or_insert_with(|| frame.skin_palette.clone()) == &frame.skin_palette);
+        }
+        world.update(1. / 60.);
+        world.seek_anim(2.5);
+        assert!(pose.unwrap() != world.extract(1., 50., 0.1, 200.).skin_palette);
+
+        // Play uses its own camera. Both meshes must share one animated palette.
+        let inst = &mut world.instances[0].instance;
+        inst.surface_mats.insert(
+            0,
+            crate::world::SurfaceMat {
+                material: inst.material,
+                sg_params: Default::default(),
+                material_asset: 0,
+                material_params: Default::default(),
+                transparent: false,
+            },
+        );
+        world.start_play();
+        let mut last_time = 0.;
+        for (z, active) in [(3., 157), (10., 157), (23., 127), (56., 43), (124., 43)] {
+            world.play_cam.pos = Vec3::new(0., 1., z);
+            world.update(0.09);
+            let frame = world.extract(1., 50., 0.1, 200.);
+            let draws: Vec<_> = frame
+                .instances
+                .iter()
+                .filter(|d| d.object_id == actor_id)
+                .collect();
+            assert_eq!(draws.len(), if z == 3. { 5 } else { 10 });
+            let palette = graphon_render::anim::SkinPaletteView::new(
+                &frame.skin_palette,
+                draws[0].skin_base,
+                157,
+            )
+            .unwrap();
+            assert_eq!(palette.active_matrices().len(), active, "{z} m");
+            assert_eq!(palette.block().len(), frame.skin_palette.len());
+            if z > 3. {
+                for pair in draws.chunks_exact(2) {
+                    assert_ne!(pair[0].mesh, pair[1].mesh);
+                    assert_eq!(pair[0].section, pair[1].section);
+                    assert_eq!(pair[0].skin_base, pair[1].skin_base);
+                    assert_eq!(pair[0].lod_fade, -pair[1].lod_fade);
+                    assert!((pair[0].lod_fade - 0.5).abs() < 1e-4);
+                }
+            }
+            let clip = &world.animators[0].controller.layers()[0]
+                .controller
+                .active_clips()[0];
+            assert!(clip.time > last_time);
+            last_time = clip.time;
+            world.update(0.11);
+            let after = world.extract(1., 50., 0.1, 200.);
+            assert_eq!(
+                after
+                    .instances
+                    .iter()
+                    .filter(|d| d.object_id == actor_id)
+                    .count(),
+                5
+            );
+        }
+        std::fs::remove_dir_all(temp).unwrap();
+    }
 
     /// Суффикс `_LOD<k>` без учёта регистра; без суффикса или без цифр — None.
     #[test]

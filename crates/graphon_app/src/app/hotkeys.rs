@@ -126,9 +126,18 @@ impl App {
         else {
             return false;
         };
-        crate::editor_hotkeys::effective_chords(spec.name, self.hotkey_rebinds())
+        crate::editor_hotkeys::effective_chord_slice(spec.name, self.hotkey_rebinds())
             .iter()
-            .any(|c| self.held_chords.contains(c))
+            .any(|binding| self.held_chords.iter().any(|held| Self::flight_binding_matches(*binding,*held)))
+    }
+
+    fn flight_binding_matches(binding: Chord, held: Chord) -> bool {
+        binding == held || (!binding.shift && held.shift && binding == Chord { shift: false, ..held })
+    }
+    pub(super) fn is_flight_chord(&self, chord: Chord) -> bool {
+        crate::editor_hotkeys::registry().iter().filter(|s| s.held)
+            .any(|s| crate::editor_hotkeys::effective_chord_slice(s.name, self.hotkey_rebinds())
+                .iter().any(|binding| Self::flight_binding_matches(*binding,chord)))
     }
 
     /// Диспатч аккорда по карте хоткеев (контекст редактора, не Play):
@@ -770,7 +779,7 @@ impl App {
                     if let Some((center, radius)) =
                         editor.session.selection_focus_bounds(&self.world)
                     {
-                        self.world.view_camera = None;
+                        self.world.begin_editor_navigation();
                         self.world.focus_camera_on(center, radius);
                     }
                 }
@@ -836,7 +845,14 @@ impl App {
             }
             // Held-действия (полёт камеры) сюда не доходят: их спрос —
             // hotkey_held в frame(). Рука на случай прямого вызова: no-op.
-            EditorAction::CameraForward
+            EditorAction::CameraSpeedPreset(slot) => {
+                if let Some(editor) = &mut self.editor {
+                    if let Some(speed) = editor.session.editor_cam.speed_presets.get(slot) {
+                        editor.session.editor_cam.speed = speed.clamp(0.05, 1000.0);
+                    }
+                }
+            }
+            EditorAction::CameraAscend | EditorAction::CameraDescend | EditorAction::CameraForward
             | EditorAction::CameraLeft
             | EditorAction::CameraBack
             | EditorAction::CameraRight => {}
@@ -883,6 +899,22 @@ impl App {
 mod tree_shortcut_tests {
     use super::*;
 
+    #[test]
+    fn editor_camera_shift_flight_order_and_gizmo_context() {
+        use winit::keyboard::KeyCode;
+        for code in [KeyCode::KeyW,KeyCode::KeyQ,KeyCode::KeyE] {
+            let plain=Chord::key(code,false,false,false); let shifted=Chord {shift:true,..plain};
+            assert!(App::flight_binding_matches(plain,plain)); // Shift pressed after movement
+            assert!(App::flight_binding_matches(plain,shifted)); // Shift already down
+            assert!(!App::flight_binding_matches(plain,Chord{ctrl:true,..plain}));
+            assert!(!App::flight_binding_matches(plain,Chord{alt:true,..plain}));
+        }
+        let edge=|code| crate::editor_hotkeys::match_action(Chord::key(code,false,false,false),None,false);
+        assert!(matches!(edge(KeyCode::KeyQ), Some(EditorAction::GizmoMulti)));
+        assert_eq!(edge(KeyCode::KeyE),Some(EditorAction::GizmoRotate));
+        assert_eq!(edge(KeyCode::KeyG),Some(EditorAction::ToolScatter));
+        assert!(crate::editor_hotkeys::conflicts(None).is_empty());
+    }
     #[test]
     fn focused_tree_only_routes_global_commands_and_hierarchy_clipboard() {
         use EditorAction::*;

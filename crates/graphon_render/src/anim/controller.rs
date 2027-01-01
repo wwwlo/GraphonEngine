@@ -185,6 +185,8 @@ pub struct ActiveClip {
     pub looping: bool,
     /// Текущий вес (неаддитивные клипы нормируются на Σ весов).
     pub weight: f32,
+    /// Entrance duration survives completion of the transient fade.
+    pub fade_in: f32,
     /// Окно секции (51a): [start..end] в клип-локальных секундах.
     /// None — играет целый клип (границы [0..duration]).
     pub window: Option<(f32, f32)>,
@@ -207,6 +209,12 @@ pub struct ActiveClip {
     pub(crate) synced: bool,
 }
 
+impl ActiveClip {
+    pub fn fading_out(&self) -> bool {
+        self.fade.is_some_and(|fade| fade.to <= 0.)
+    }
+}
+
 /// Играющий бленд-спейс (32d): все сэмплы синхронны по нормированной фазе
 /// (0..1 — доля длительности спейса), веса сэмплов решаются параметрами
 /// каждый кадр. В стек бленда входит как один «клип» с весом `weight`.
@@ -219,6 +227,7 @@ pub struct ActiveSpace {
     pub looping: bool,
     /// Вес спейса в стеке (фейд; нормируется вместе с клипами).
     pub weight: f32,
+    fade_in: f32,
     /// Веса сэмплов последнего solve (сумма = 1; панель/дебаг).
     pub sample_weights: Vec<f32>,
     pub(crate) fade: Option<Fade>,
@@ -268,6 +277,29 @@ pub struct AnimationController {
 }
 
 impl AnimationController {
+    pub(super) fn restart_playback(&mut self) {
+        self.frame_events.clear();
+        self.frame_curves.clear();
+        self.active.retain(|a| !a.fading_out());
+        for a in &mut self.active {
+            a.time = a.window.map_or(0.0, |w| w.0);
+            a.synced = false;
+            a.chained = false;
+            a.fresh = a.window.is_some();
+            a.weight = 0.;
+            Self::start_fade(a, 0., 1., a.fade_in, a.ease.clone());
+        }
+        self.active_spaces
+            .retain(|s| !s.fade.is_some_and(|fade| fade.to <= 0.));
+        for space in &mut self.active_spaces {
+            space.phase = 0.;
+            space.synced = false;
+            space.sample_weights.clear();
+            space.weight = 0.;
+            Self::start_fade_space(space, 0., 1., space.fade_in, space.ease.clone());
+        }
+    }
+
     /// Rest-поза скелета — база: без клипов объект стоит в бинд-позе.
     pub fn new(rest: Vec<LocalTransform>) -> Self {
         AnimationController {
@@ -302,6 +334,7 @@ impl AnimationController {
     pub fn play_full(&mut self, clip: usize, fade_in: f32, curve: BlendCurve, looping: bool) {
         if let Some(a) = self.active.iter_mut().find(|a| a.clip == clip) {
             a.looping = looping;
+            a.fade_in = fade_in;
             Self::start_fade(a, a.weight, 1.0, fade_in, curve);
             return;
         }
@@ -312,6 +345,7 @@ impl AnimationController {
             looping,
             weight: if fade_in > 0.0 { 0.0 } else { 1.0 },
             window: None,
+            fade_in,
             fade: None,
             ease: curve.clone(),
             next: None,
@@ -340,6 +374,7 @@ impl AnimationController {
     /// Montage UE).
     pub fn play_window(&mut self, entry: SectionRef, fade_in: f32) {
         if let Some(a) = self.active.iter_mut().find(|a| a.clip == entry.clip) {
+            a.fade_in = fade_in;
             a.window = Some(entry.window);
             a.time = entry.window.0;
             a.next = entry.next;
@@ -355,6 +390,7 @@ impl AnimationController {
             looping: false,
             weight: if fade_in > 0.0 { 0.0 } else { 1.0 },
             window: Some(entry.window),
+            fade_in,
             fade: None,
             ease: self.ease.clone(),
             next: entry.next,
@@ -479,6 +515,7 @@ impl AnimationController {
     /// всегда loop (решение Этапа D: auto-next по спейсам не делаем).
     pub fn play_space_full(&mut self, space: usize, fade_in: f32, curve: BlendCurve) {
         if let Some(s) = self.active_spaces.iter_mut().find(|s| s.space == space) {
+            s.fade_in = fade_in;
             Self::start_fade_space(s, s.weight, 1.0, fade_in, curve);
             return;
         }
@@ -488,6 +525,7 @@ impl AnimationController {
             speed: 1.0,
             looping: true,
             weight: if fade_in > 0.0 { 0.0 } else { 1.0 },
+            fade_in,
             sample_weights: Vec::new(),
             fade: None,
             ease: curve.clone(),

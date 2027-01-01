@@ -2818,6 +2818,12 @@ pub struct GesSurface {
 pub struct GesAnimLayer {
     pub clip: String,
     #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub weight: f32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub additive: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inertialize: bool,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
     pub speed: f32,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub looping: bool,
@@ -2829,9 +2835,6 @@ pub struct GesAnimLayer {
     pub bone: Option<String>,
 }
 
-/// Анимация меш-ноды (этап 31c): стартовые слои (снизу вверх). None —
-/// дефолтный автоплей первого клипа; пустой список слоёв = «ничего не
-/// играть» (бинд-поза).
 /// Rotation limits stored with an object's animation data. Bone names
 /// survive import reorderings; degrees are relative to the rest pose.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -2915,6 +2918,8 @@ pub(crate) fn default_foot_pelvis() -> f32 {
     0.5
 }
 
+/// Анимация меш-ноды (этап 31c): стартовые слои (снизу вверх). None —
+/// дефолтный автоплей первого клипа. Пустой список оставляет автоплей для рига.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct GesAnim {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

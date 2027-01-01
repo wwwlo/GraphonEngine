@@ -376,6 +376,7 @@ fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
     // alpha_hash.wgsl. Mesh blend: покрытие домножается на depth-fade
     // (при fade_distance = 0 множитель ровно 1.0 — бит-паритет).
     let coverage = sg_alpha * mesh_blend_fade(object, in.pos);
+    if (!skin_lod_keep(object.params4.z, in.pos.xy)) { discard; }
     alpha_cut(object, coverage, in.world);
 
     var surface: SgSurfaceVals;
@@ -488,6 +489,7 @@ fn fs_prepass(in: VsOutGBuffer) {
     if (object.params6.z > 0.0) {
         discard;
     }
+    if (!skin_lod_keep(object.params4.z, in.pos.xy)) { discard; }
     alpha_cut(object, alpha, in.world);
 }
 

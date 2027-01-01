@@ -291,6 +291,7 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
         }
     }
 
+    if (!skin_lod_keep(object.params4.z, in.pos.xy)) { discard; }
     // Шейдинг — shading.wgsl (паритет с deferred_light): солнце по
     // накопленному shadow_vis, точечные по кластерам с тенями атласа,
     // ambient APV/hemi, просвет backlight'ом.

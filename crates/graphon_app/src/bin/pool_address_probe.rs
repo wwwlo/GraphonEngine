@@ -138,6 +138,7 @@ fn main() {
             orbit_height: 153.6,
             orbit_target: [0.0; 3],
             orbit_yaw: 0.0,
+            navigation: None,
         });
         world
     } else {

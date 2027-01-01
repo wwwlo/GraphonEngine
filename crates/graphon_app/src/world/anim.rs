@@ -185,7 +185,12 @@ impl World {
         // аниматоры того же MeshId дублируют тот же max, а не добавляют новый.
         let mut scanned_meshes = std::collections::HashSet::new();
         for animator in &self.animators {
-            if !scanned_meshes.insert(animator.mesh) {
+            if !self
+                .instances
+                .get(animator.instance)
+                .is_some_and(|o| o.enabled)
+                || !scanned_meshes.insert(animator.mesh)
+            {
                 continue;
             }
             let Some(skin) = self.meshes.skin_of(animator.mesh) else {
@@ -461,23 +466,26 @@ impl World {
         let skin = self.meshes.skin_of(animator.mesh)?;
         let mut layers = Vec::new();
         for layer in animator.controller.layers() {
-            let Some(top) = layer
+            let top = layer
                 .controller
                 .active_clips()
                 .iter()
-                .filter(|a| a.weight > 1e-4)
-                .max_by(|a, b| a.weight.total_cmp(&b.weight))
-            else {
+                .filter(|a| !a.fading_out() && skin.clips.get(a.clip).is_some())
+                .max_by(|a, b| a.weight.total_cmp(&b.weight));
+            // Preserve empty slots between authored layers (including an empty base).
+            if top.is_none() && animator.controller.layers().len() == 1 {
                 continue;
-            };
-            let Some(clip) = skin.clips.get(top.clip) else {
-                continue;
-            };
+            }
             layers.push(crate::scene::GesAnimLayer {
-                clip: clip.name.clone(),
-                speed: top.speed,
-                looping: top.looping,
-                fade: 0.5,
+                clip: top
+                    .map(|a| skin.clips[a.clip].name.clone())
+                    .unwrap_or_default(),
+                weight: layer.weight,
+                additive: layer.mode == LayerMode::Additive,
+                inertialize: layer.fade_mode == graphon_render::anim::FadeMode::Inertialize,
+                speed: top.map_or(1., |a| a.speed),
+                looping: top.is_none_or(|a| a.looping),
+                fade: top.map_or(0.5, |a| a.fade_in),
                 bone: layer.start_bone.clone(),
             });
         }
@@ -577,13 +585,16 @@ impl World {
 
     /// Стартовые слои из объектов сцены (этап 31c; тело перенесено из
     /// load.rs без изменения логики): перебивают автоплей клипа 0.
-    /// Соответствие инстансу — по имени (авторская привязка; инстансы
+    /// Соответствие инстансу — по стабильному ID (инстансы
     /// префабов не участвуют — их контент шаблонный). GRAPHON_ANIM_CLIP /
     /// GRAPHON_ANIM применяются позже в new() и всё ещё сильнее.
     /// Отдельный метод — точка входа стража round-trip UI GesAnim.
     pub fn apply_start_animation_layers(&mut self, scene: &crate::scene::SceneData) {
         for obj in &scene.objects {
-            let Some(idx) = self.instances.iter().position(|o| o.name == obj.name) else {
+            if obj.animation.is_none() {
+                continue;
+            }
+            let Some(idx) = self.instances.iter().position(|o| o.id == obj.id) else {
                 continue;
             };
             self.apply_object_start_animation(idx, obj);
@@ -728,17 +739,33 @@ impl World {
             animator.controller.stop_all(0.0);
         }
         for (li, entry) in anim.layers.iter().enumerate() {
+            if !animator.controller.ensure_layer(li) {
+                log::warn!("анимация «{}»: превышен лимит слоёв", obj.name);
+                break;
+            }
+            let layer = animator.controller.layer_mut(li).unwrap();
+            layer.start_bone = entry.bone.clone();
+            layer.weight = entry.weight.clamp(0., 1.);
+            layer.mode = if entry.additive {
+                LayerMode::Additive
+            } else {
+                LayerMode::Overwrite
+            };
+            layer.fade_mode = if entry.inertialize {
+                graphon_render::anim::FadeMode::Inertialize
+            } else {
+                graphon_render::anim::FadeMode::Smoothstep
+            };
+            if entry.clip.is_empty() {
+                continue;
+            }
             let Some(ci) = skin.clips.iter().position(|c| c.name == entry.clip) else {
                 log::warn!("анимация «{}»: клип «{}» не найден", obj.name, entry.clip);
                 continue;
             };
-            let layer_i = li.min(graphon_render::anim::MAX_ANIM_LAYERS - 1);
-            animator.controller.play_on(layer_i, ci, entry.fade);
-            if let Some(layer) = animator.controller.layer_mut(layer_i) {
-                layer.controller.set_speed(ci, entry.speed);
-                layer.controller.set_looping(ci, entry.looping);
-                layer.start_bone = entry.bone.clone();
-            }
+            layer.controller.play(ci, entry.fade);
+            layer.controller.set_speed(ci, entry.speed);
+            layer.controller.set_looping(ci, entry.looping);
         }
     }
 
@@ -1622,6 +1649,92 @@ pub(super) mod tests {
         // Имя чувствительно к регистру так же, как GRAPHON_ANIM_CLIP.
         assert!(world.play_by_tag(instance, "Прыжок", 0.0), "имя");
         assert!(!world.play_by_tag(instance, "нет-такого", 0.0));
+    }
+
+    #[test]
+    fn play_rewinds_finished_preview_and_freezes_disabled_actor() {
+        let (mut world, i) = mannequin_world();
+        let c = &mut world.animators[0].controller;
+        c.play_on(0, 2, 0.25);
+        c.layer_mut(0).unwrap().controller.set_looping(2, false);
+        let time = |w: &World| {
+            w.animators[0].controller.layers()[0]
+                .controller
+                .active_clips()[0]
+                .time
+        };
+        world.update(2.0);
+        assert_eq!(time(&world), 1.0);
+        world.sync_groups.set_phase("preview", 0.75);
+        let snapshot = world.snapshot();
+        world.start_play();
+        assert_eq!(world.sync_groups.phase_of("preview"), None);
+        assert_eq!(time(&world), 0.0);
+        world.update(0.1);
+        assert_eq!(time(&world), 0.1);
+        world.instances[i].enabled = false;
+        world.update(0.1);
+        assert_eq!(time(&world), 0.1);
+        assert!(world.extract(1., 50., 0.1, 200.).skin_palette.is_empty());
+        world.instances[i].enabled = true;
+        world.update(0.1);
+        assert_eq!(time(&world), 0.2);
+        assert_eq!(world.extract(1., 50., 0.1, 200.).skin_palette.len(), 2);
+        world.stop_play();
+        world.restore(snapshot);
+        assert_eq!(world.sync_groups.phase_of("preview"), Some(0.75));
+        assert_eq!(time(&world), 1.);
+    }
+
+    #[test]
+    fn auto_speed_is_planar_metres_per_second() {
+        let (mut world, i) = mannequin_world();
+        for fps in [30., 60., 120.] {
+            let inst = &mut world.instances[i].instance;
+            inst.prev_transform = Mat4::IDENTITY;
+            inst.transform = Mat4::from_translation(Vec3::new(0., 1., 3. / fps));
+            world.update(1. / fps);
+            assert!((world.animators[0].controller.auto_speed - 3.).abs() < 1e-5);
+        }
+        world.update(0.);
+        assert_eq!(world.animators[0].controller.auto_speed, 0.);
+    }
+
+    #[test]
+    fn start_layers_bind_by_id_and_roundtrip_before_first_tick() {
+        let (mut world, i) = mannequin_world();
+        let mut scene = SceneData::demo();
+        let mut other = world.instances[i].clone();
+        other.id = 98231;
+        let j = world.instances.len();
+        world.instances.push(other);
+        let mut second = world.animators[0].clone();
+        second.instance = j;
+        world.animators.push(second);
+        let mut obj = scene.objects[0].clone();
+        obj.id = world.instances[i].id;
+        obj.animation = Some(serde_yaml_ng::from_str("layers: [{clip: Run}]").unwrap());
+        let mut twin = obj.clone();
+        twin.id = 98231;
+        twin.animation = Some(serde_yaml_ng::from_str(
+            "layers: [{clip: Idle, fade: 0.75}, {clip: Прыжок, speed: 1.5, looping: false, bone: кончик, weight: 0.4, additive: true, inertialize: true}]"
+        ).unwrap());
+        scene.objects = vec![twin, obj];
+        world.apply_start_animation_layers(&scene);
+        let first = world.animation_snapshot(i).unwrap();
+        assert_eq!(first.layers[0].clip, "Run");
+        let saved = world.animation_snapshot(j).unwrap();
+        assert_eq!(saved.layers.len(), 2);
+        assert_eq!(saved.layers[0].fade, 0.75);
+        let layer = &world.animators[1].controller.layers()[1];
+        assert_eq!(layer.weight, 0.4);
+        assert_eq!(layer.mode, LayerMode::Additive);
+        assert_eq!(layer.fade_mode, graphon_render::anim::FadeMode::Inertialize);
+        let yaml = serde_yaml_ng::to_string(&saved).unwrap();
+        let restored: crate::scene::GesAnim = serde_yaml_ng::from_str(&yaml).unwrap();
+        assert_eq!(Some(restored), scene.objects[0].animation);
+        world.update(1.);
+        assert_eq!(world.animation_snapshot(j), Some(saved));
     }
 
     /// Сквозной round-trip стартовых слоёв (UI GesAnim, этап 5): правки

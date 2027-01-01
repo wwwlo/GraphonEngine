@@ -307,13 +307,11 @@ impl EditorUi {
                 // GRAPHON_PANEL=rendergraph — смоук-хук RG-e: панель открыта
                 // со старта и с выбранным LightBuffer — скриншот показывает
                 // детали + миниатюру (PrintWindow без синтетики).
-                render_graph_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("rendergraph"),
+                render_graph_open: matches!(std::env::var("GRAPHON_PANEL").as_deref(), Ok("rendergraph" | "rendergraph_frame")),
                 render_graph_panel: {
                     let mut panel: crate::render_graph_panel::PanelState = Default::default();
                     if std::env::var("GRAPHON_PANEL").as_deref() == Ok("rendergraph") {
-                        panel.selected = Some(crate::render_graph_panel::NodeRef::Res(
-                            graphon_render::render_graph::topology().resource("light_buffer"),
-                        ));
+                        panel.open_resource(graphon_render::render_graph::topology().resource("light_buffer"));
                     }
                     panel
                 },
@@ -477,6 +475,19 @@ impl EditorUi {
             }
             _ => resp.consumed,
         }
+    }
+
+    /// Alt-left in the free viewport belongs to orbit, even on a gizmo handle.
+    /// Do not feed that press to egui's transform drag trap. Dock panels, modal
+    /// pickers and floating UI still get the normal event, including graph canvases.
+    pub(crate) fn viewport_allows_orbit_press(&self) -> bool {
+        !self.pointer_over_panel()
+            && !save_prompt::pending(&self.session)
+            && !crate::texture_picker::is_open(&self.ctx)
+            && self.session.gizmo_drag.is_none()
+            && self.session.hotkey_capture.is_none() && self.session.input_capture.is_none()
+            && self.ctx.input(|i| i.pointer.latest_pos()).is_some_and(|p|
+                !pointer_over_blocking_egui_area(&self.ctx,p))
     }
 
     /// Курсор над Panel-поверхностью прошлого кадра (лента, доки).

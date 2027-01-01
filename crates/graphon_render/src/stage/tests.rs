@@ -491,6 +491,7 @@ mod pt_scene_tests {
                 sectioned: false,
                 object_id: 0,
                 lod_override: None,
+                lod_fade: 0.,
                 morph_weights: Vec::new(),
                 refl_probe: 0,
             }]
@@ -563,6 +564,7 @@ mod pt_scene_tests {
             sky_env_intensity: 1.0,
             scene_version: 0,
             scene_serial: 0,
+            capture_frame_execution: false,
             selected: Vec::new(),
             editor_grid: None,
             surface_flash: None,
@@ -2172,6 +2174,7 @@ mod tests_41c {
             sectioned: false,
             object_id: 0,
             lod_override: None,
+            lod_fade: 0.,
             morph_weights: Vec::new(),
             refl_probe: 0,
         };
@@ -2255,6 +2258,7 @@ mod tests_41c {
             sectioned,
             object_id: 0,
             lod_override: None,
+            lod_fade: 0.,
             morph_weights: Vec::new(),
             refl_probe: 0,
         };
@@ -2310,6 +2314,7 @@ mod tests_41c {
             sectioned: false,
             object_id: 0,
             lod_override: None,
+            lod_fade: 0.,
             morph_weights: Vec::new(),
             refl_probe: 0,
         };
@@ -2351,6 +2356,7 @@ mod tests_41c {
             sectioned: false,
             object_id: 0,
             lod_override: None,
+            lod_fade: 0.,
             morph_weights: Vec::new(),
             refl_probe: 0,
         };
@@ -2516,6 +2522,7 @@ mod tests_41c {
                     sectioned: i % 2 == 0,
                     object_id: (i * 17 + 3) as u64,
                     lod_override: None,
+                    lod_fade: 0.,
                     morph_weights: Vec::new(),
                     refl_probe: 0,
                 }

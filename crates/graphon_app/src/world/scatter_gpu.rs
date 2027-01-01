@@ -82,6 +82,7 @@ impl World {
                         sectioned: false,
                         object_id: crate::scene::derived_id(seed_id, layer_index as u64 + 1),
                         lod_override: None,
+                        lod_fade: 0.,
                         morph_weights: Vec::new(),
                         refl_probe: 0,
                     };

@@ -254,7 +254,7 @@ impl World {
                                 ""
                             }
                         );
-                        library.push_full(name.clone(), loaded);
+                        push_file_mesh(&mut library, &name, loaded);
                     }
                     if name != mesh_ref {
                         if let Some(id) = library.id_of(&name) {
@@ -779,6 +779,7 @@ impl World {
                     scene.camera.target[2],
                 ),
             ),
+            navigation: Default::default(),
             free_cam: false,
             free_cam_pos: Vec3::ZERO,
             free_cam_yaw: 0.0,
@@ -1363,7 +1364,7 @@ impl World {
             let Some(gref) = &obj.animation_nla else {
                 continue;
             };
-            let Some(idx) = world.instances.iter().position(|o| o.name == obj.name) else {
+            let Some(idx) = world.instances.iter().position(|o| o.id == obj.id) else {
                 continue;
             };
             if let Err(e) = world.play_nla(idx, &gref.path) {
@@ -1376,7 +1377,7 @@ impl World {
             let Some(gref) = &obj.animation_machine else {
                 continue;
             };
-            let Some(idx) = world.instances.iter().position(|o| o.name == obj.name) else {
+            let Some(idx) = world.instances.iter().position(|o| o.id == obj.id) else {
                 continue;
             };
             if let Err(e) = world.set_machine(idx, &gref.path) {
@@ -1388,7 +1389,7 @@ impl World {
         // при несовпадении раскладки; assign_skeleton отказывает с warn).
         for obj in &scene.objects {
             let Some(gref) = &obj.skeleton else { continue };
-            let Some(idx) = world.instances.iter().position(|o| o.name == obj.name) else {
+            let Some(idx) = world.instances.iter().position(|o| o.id == obj.id) else {
                 continue;
             };
             if let Err(e) = world.assign_skeleton(idx, &gref.path) {

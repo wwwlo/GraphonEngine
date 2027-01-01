@@ -1621,7 +1621,7 @@ pub(crate) fn select_frame_lods(
 
 /// Гистерезис выбора LOD (49c): возврат к более детальному уровню требует
 /// выхода за порог на 15% — против мигания уровня на границе перехода.
-pub(crate) const LOD_HYSTERESIS: f32 = 1.15;
+pub(crate) use crate::mesh::LOD_HYSTERESIS;
 
 /// Выбор уровня детализации (49c): экранный радиус сферы границ (радиус /
 /// (дистанция · tan_half_fov) — доля высоты экрана) против порогов
@@ -2009,7 +2009,17 @@ pub(crate) fn write_instance_record(
     push!(&[
         instance.section as f32,
         lod as f32,
-        if forced { 1.0 } else { 0.0 },
+        // Negative codes only occur on skinned draws locked to local LOD0.
+        // [0,1] remains the original automatic/forced flag for static culling.
+        if instance.lod_fade > 0. {
+            -instance.lod_fade
+        } else if instance.lod_fade < 0. {
+            instance.lod_fade - 1.
+        } else if forced {
+            1.
+        } else {
+            0.
+        },
         f32::from_bits(object_id_hash(instance.object_id)),
     ]);
     // params5: x — флаг moved для окклюзионного куллинга (трекинг рендерера
@@ -2231,7 +2241,10 @@ pub(crate) fn gi_proxy_key(snapshot: &RenderSnapshot) -> u64 {
     let count = snapshot.instances.len();
     gi_key_mix(&mut key, count as u64);
     for instance in snapshot.instances.iter().take(count) {
-        if !instance.material.base_pass || (instance.sectioned && instance.section != 0) {
+        if instance.lod_fade < 0.
+            || !instance.material.base_pass
+            || (instance.sectioned && instance.section != 0)
+        {
             continue;
         }
         gi_key_mix(&mut key, instance.mesh.0 as u64);
@@ -2388,7 +2401,7 @@ pub(super) fn pack_proxy_range(
     for instance_index in source_range.clone() {
         let inst = &snapshot.instances[instance_index];
         // Секции (41c): прокси — один на объект, дубли секций пропускаются.
-        if !inst.material.base_pass || (inst.sectioned && inst.section != 0) {
+        if inst.lod_fade < 0. || !inst.material.base_pass || (inst.sectioned && inst.section != 0) {
             continue;
         }
         if inst.mesh != MeshId::SPHERE {
@@ -2416,7 +2429,7 @@ pub(super) fn pack_proxy_range(
     for instance_index in source_range {
         let inst = &snapshot.instances[instance_index];
         // Секции (41c): прокси — один на объект, дубли секций пропускаются.
-        if !inst.material.base_pass || (inst.sectioned && inst.section != 0) {
+        if inst.lod_fade < 0. || !inst.material.base_pass || (inst.sectioned && inst.section != 0) {
             continue;
         }
         // Сферы — в сферный проход. Всё остальное (плоскость-земля, куб,

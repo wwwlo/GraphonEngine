@@ -125,6 +125,7 @@ fn prepare(mode: &str) -> (World, u32, Option<u32>) {
         orbit_height: 153.6,
         orbit_target: [0.; 3],
         orbit_yaw: 0.,
+        navigation: None,
     });
     world.set_demo_time(1.15);
     world.update(1. / 60.);

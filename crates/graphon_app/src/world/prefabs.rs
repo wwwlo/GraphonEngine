@@ -459,7 +459,7 @@ impl World {
                 match load_file_mesh_full(mesh_ref) {
                     Ok((name, loaded)) => {
                         if meshes.id_of(&name).is_none() {
-                            meshes.push_full(name.clone(), loaded);
+                            push_file_mesh(meshes, &name, loaded);
                         }
                         if name != mesh_ref {
                             if let Some(id) = meshes.id_of(&name) {

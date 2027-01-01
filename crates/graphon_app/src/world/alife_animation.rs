@@ -74,6 +74,9 @@ impl SuspendedAnimation {
             skeleton_lod: self.skeleton_lod.clone(),
             layers: vec![crate::scene::GesAnimLayer {
                 clip: self.clip.clone(),
+                weight: 1.,
+                additive: false,
+                inertialize: false,
                 speed: self.speed,
                 looping: self.looping,
                 fade: 0.,

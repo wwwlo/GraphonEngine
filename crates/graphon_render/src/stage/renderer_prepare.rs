@@ -1747,6 +1747,9 @@ impl Renderer {
             match result {
                 Ok(count) if count > 0 => {
                     queue.submit([deform_encoder.finish()]);
+                    if snapshot.capture_frame_execution {
+                        self.execution_pre_scene.push("GPU deformable stream before raster");
+                    }
                 }
                 Ok(_) => {}
                 Err(error) => {

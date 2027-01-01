@@ -6,7 +6,10 @@
 //! [`egui::ColorImage`] и кладёт в стор. Декодеры форматов — чистые функции,
 //! покрыты тестами (f16, выравнивание строк, тонмап-диапазон).
 
-use std::collections::HashMap;
+#[path = "rt_preview/live.rs"]
+mod live;
+pub use live::LivePreviewTexture;
+use live::{Mailbox, Ticket};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,8 +19,10 @@ use egui::{Color32, ColorImage};
 pub const THROTTLE: Duration = Duration::from_millis(500);
 
 struct Inflight {
-    requested_label: String,
-    source_label: String,
+    ticket: Ticket,
+    source_frame: u64,
+    source_label: &'static str,
+    texture: wgpu::Texture,
     format: wgpu::TextureFormat,
     size: (u32, u32),
     bytes_per_row: u32,
@@ -28,52 +33,13 @@ struct Inflight {
 /// Общий стор миниатюр. Живёт в `App`, клоны — у рендер-потока и панели.
 #[derive(Default)]
 pub struct RtPreview {
-    /// Метка ресурса, который просит панель.
-    request: Mutex<Option<String>>,
-    /// Последние картинки по меткам.
-    result: Mutex<HashMap<String, ColorImage>>,
-    /// Последний обслуженный запрос (троттлинг на стороне рендера).
-    last_served: Mutex<Option<Instant>>,
-    /// Копия уже отправлена; map и декод завершатся без остановки кадра.
+    mailbox: Mutex<Mailbox>,
     inflight: Mutex<Option<Inflight>>,
 }
 
 impl RtPreview {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Панель: попросить миниатюру ресурса.
-    pub fn request(&self, label: String) {
-        if let Ok(mut r) = self.request.lock() {
-            *r = Some(label);
-        }
-    }
-
-    /// Рендер: взять запрос, если троттлинг истёк.
-    pub fn take_due_request(&self) -> Option<String> {
-        let mut last = self.last_served.lock().ok()?;
-        if last.map(|t| t.elapsed() >= THROTTLE).unwrap_or(true) {
-            let r = self.request.lock().ok()?.take();
-            if r.is_some() {
-                *last = Some(Instant::now());
-            }
-            r
-        } else {
-            None
-        }
-    }
-
-    /// Рендер: положить картинку.
-    pub fn store(&self, label: String, image: ColorImage) {
-        if let Ok(mut map) = self.result.lock() {
-            map.insert(label, image);
-        }
-    }
-
-    /// Панель: забрать последнюю картинку (клон — мьютекс не держим).
-    pub fn image(&self, label: &str) -> Option<ColorImage> {
-        self.result.lock().ok()?.get(label).cloned()
     }
 }
 
@@ -147,16 +113,35 @@ pub fn decode(
     bytes_per_row: u32,
     data: &[u8],
 ) -> Option<ColorImage> {
+    decode_sampled(format, size, bytes_per_row, data, u32::MAX)
+}
+
+// Sample directly from the mapped rows; never decode an entire 1440p frame
+// into an intermediate image just to display a 256-pixel thumbnail.
+fn decode_sampled(
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+    bytes_per_row: u32,
+    data: &[u8],
+    max_side: u32,
+) -> Option<ColorImage> {
     let bpp = bytes_per_pixel(format)?;
     let (w, h) = (size.0 as usize, size.1 as usize);
-    let needed = bytes_per_row as usize * h.saturating_sub(1) + w * bpp as usize;
+    if w == 0 || h == 0 || max_side == 0 || (bytes_per_row as usize) < w * bpp as usize {
+        return None;
+    }
+    let needed = (bytes_per_row as usize)
+        .checked_mul(h - 1)?
+        .checked_add(w * bpp as usize)?;
     if data.len() < needed {
         return None;
     }
-    let mut pixels = Vec::with_capacity(w * h);
-    for y in 0..h {
+    let step = w.max(h).div_ceil(max_side as usize);
+    let sampled_size = [w.div_ceil(step), h.div_ceil(step)];
+    let mut pixels = Vec::with_capacity(sampled_size[0] * sampled_size[1]);
+    for y in (0..h).step_by(step) {
         let row = &data[y * bytes_per_row as usize..];
-        for x in 0..w {
+        for x in (0..w).step_by(step) {
             let px = &row[x * bpp as usize..(x + 1) * bpp as usize];
             let c = match format {
                 wgpu::TextureFormat::Rgba16Float => {
@@ -225,9 +210,9 @@ pub fn decode(
                         Color32::BLACK
                     } else {
                         Color32::from_rgb(
-                            (bits * 2654435761 >> 24) as u8,
-                            (bits * 40503 >> 16) as u8,
-                            (bits * 2246822519 >> 24) as u8,
+                            (bits.wrapping_mul(2654435761) >> 24) as u8,
+                            (bits.wrapping_mul(40503) >> 16) as u8,
+                            (bits.wrapping_mul(2246822519) >> 24) as u8,
                         )
                     }
                 }
@@ -236,7 +221,7 @@ pub fn decode(
             pixels.push(c);
         }
     }
-    Some(ColorImage::new([w, h], pixels))
+    Some(ColorImage::new(sampled_size, pixels))
 }
 
 /// Прореживание до `max_side` по большей стороне (шаг целых пикселей —
@@ -260,88 +245,146 @@ pub fn decimate(image: ColorImage, max_side: u32) -> ColorImage {
 /// Обслуживание запроса миниатюры на рендер-потоке (RG-d). Copy отправляется
 /// сразу, пока источник относится к нужному кадру; map и декод подбираются на
 /// следующих кадрах через неблокирующий `poll(Poll)`.
-pub fn service(gfx: &graphon_gfx::Gfx, renderer: &graphon_render::Renderer, rt: &RtPreview) {
-    use wgpu::TextureAspect;
+pub fn service(
+    gfx: &graphon_gfx::Gfx,
+    renderer: &graphon_render::Renderer,
+    rt: &RtPreview,
+    rendered_scene: u64,
+) {
+    service_source(
+        &gfx.device,
+        &gfx.queue,
+        rt,
+        rendered_scene,
+        renderer.frame_index().wrapping_sub(1),
+        |label| renderer.readback_source(label),
+    );
+}
 
-    let _ = gfx.device.poll(wgpu::PollType::Poll);
+type ReadbackSource = (wgpu::Texture, wgpu::TextureFormat, (u32, u32));
+
+fn service_source(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    rt: &RtPreview,
+    rendered_scene: u64,
+    rendered_frame: u64,
+    source: impl Fn(&str) -> Option<ReadbackSource>,
+) {
+    // At most one map is in flight. Paused/hidden viewers with no pending map
+    // do not poll the device and never submit a preview command.
     let mut slot = rt.inflight.lock().unwrap();
-    if slot.is_some() {
-        let result = slot.as_ref().expect("inflight checked").rx.try_recv();
-        match result {
-            Ok(Ok(())) => {
-                let flight = slot.take().expect("inflight checked");
-                drop(slot);
-                let image = flight
-                    .buffer
-                    .slice(..)
-                    .get_mapped_range()
-                    .ok()
-                    .and_then(|data| {
-                        let image = decode(flight.format, flight.size, flight.bytes_per_row, &data);
-                        drop(data);
-                        image
-                    })
-                    .map(|image| decimate(image, 256));
-                flight.buffer.unmap();
-                if let Some(image) = image {
-                    if flight.requested_label != flight.source_label {
-                        rt.store(flight.source_label.clone(), image.clone());
-                    }
-                    rt.store(flight.requested_label.clone(), image);
-                }
-            }
-            Ok(Err(error)) => {
-                log::warn!("readback миниатюры ресурса: {error}");
-                slot.take();
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => {
-                log::warn!("readback миниатюры ресурса: callback отключён");
-                slot.take();
-            }
+    if let Some(flight) = slot.as_ref() {
+        let _ = device.poll(wgpu::PollType::Poll);
+        let result = flight.rx.try_recv();
+        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
+            return;
         }
+        let flight = slot.take().expect("map completed");
+        drop(slot);
+        let outcome = match result {
+            Ok(Ok(())) => {
+                // A resize can replace an allocation without changing its logical
+                // label, scene, width or format. Do not publish the retired copy.
+                let current = rendered_scene == flight.ticket.scene
+                    && rt.mailbox.lock().unwrap().accepts(flight.ticket)
+                    && source(flight.source_label)
+                        .is_some_and(|(texture, ..)| texture == flight.texture);
+                let image = if current {
+                    flight
+                        .buffer
+                        .slice(..)
+                        .get_mapped_range()
+                        .ok()
+                        .and_then(|bytes| {
+                            decode_sampled(
+                                flight.format,
+                                flight.size,
+                                flight.bytes_per_row,
+                                &bytes,
+                                256,
+                            )
+                        })
+                        .ok_or("Не удалось декодировать миниатюру")
+                } else {
+                    Err("Ресурс изменился; ожидается новый снимок")
+                };
+                flight.buffer.unmap();
+                image
+            }
+            _ => Err("Не удалось прочитать ресурс с GPU"),
+        };
+        rt.mailbox
+            .lock()
+            .unwrap()
+            .publish(flight.ticket, flight.source_frame, outcome);
         return;
     }
     drop(slot);
 
-    let Some(requested_label) = rt.take_due_request() else {
+    let Some(ticket) = rt
+        .mailbox
+        .lock()
+        .unwrap()
+        .take_due(Instant::now(), rendered_scene)
+    else {
         return;
     };
-    // taa_out — паритет: выход кадра пишется в taa_b на чётных кадрах
-    // (taa_out_view); рендер уже увеличил счётчик, кадр = frame_index - 1.
-    let source_label = if requested_label == "taa_out" {
-        let n = renderer.frame_index().wrapping_sub(1);
-        if n % 2 == 0 {
-            "taa b".into()
-        } else {
-            "taa a".into()
-        }
-    } else {
-        requested_label.clone()
+    let source_label = match ticket.label {
+        "taa_out" if rendered_frame.is_multiple_of(2) => "taa b",
+        "taa_out" => "taa a",
+        label => label,
     };
-    let Some((texture, format, size)) = renderer.readback_source(&source_label) else {
+    let Some((texture, format, size)) = source(source_label) else {
+        rt.mailbox.lock().unwrap().publish(
+            ticket,
+            rendered_frame,
+            Err("Ресурс не выделен в этом кадре"),
+        );
         return;
     };
     let Some(bpp) = bytes_per_pixel(format) else {
+        rt.mailbox.lock().unwrap().publish(
+            ticket,
+            rendered_frame,
+            Err("Формат ресурса не поддерживает предпросмотр"),
+        );
         return;
     };
+    if texture.sample_count() != 1 || !texture.usage().contains(wgpu::TextureUsages::COPY_SRC) {
+        rt.mailbox.lock().unwrap().publish(
+            ticket,
+            rendered_frame,
+            Err("Прямое чтение этого ресурса недоступно"),
+        );
+        return;
+    }
     let bpr = bytes_per_row(size.0, bpp);
-    let buffer = gfx.device.create_buffer(&wgpu::BufferDescriptor {
+    let readback_size = u64::from(bpr) * u64::from(size.1);
+    if size.0 == 0 || size.1 == 0 || readback_size > device.limits().max_buffer_size {
+        rt.mailbox.lock().unwrap().publish(
+            ticket,
+            rendered_frame,
+            Err("Размер ресурса не поддерживает предпросмотр"),
+        );
+        return;
+    }
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rt preview readback"),
-        size: bpr as u64 * size.1.max(1) as u64,
+        size: readback_size,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let mut encoder = gfx.device.create_command_encoder(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture: &texture,
             mip_level: 0,
             origin: wgpu::Origin3d::ZERO,
             aspect: if format == wgpu::TextureFormat::Depth32Float {
-                TextureAspect::DepthOnly
+                wgpu::TextureAspect::DepthOnly
             } else {
-                TextureAspect::All
+                wgpu::TextureAspect::All
             },
         },
         wgpu::TexelCopyBufferInfo {
@@ -358,14 +401,16 @@ pub fn service(gfx: &graphon_gfx::Gfx, renderer: &graphon_render::Renderer, rt: 
             depth_or_array_layers: 1,
         },
     );
-    gfx.queue.submit([encoder.finish()]);
-    let (tx, rx) = mpsc::channel();
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = mpsc::sync_channel(1);
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-        tx.send(r).ok();
+        let _ = tx.try_send(r);
     });
     *rt.inflight.lock().unwrap() = Some(Inflight {
-        requested_label,
+        ticket,
+        source_frame: rendered_frame,
         source_label,
+        texture,
         format,
         size,
         bytes_per_row: bpr,
@@ -485,20 +530,32 @@ mod tests {
         assert_eq!(small.pixels[1].r(), 4);
     }
 
-    /// Стор: запрос/троттлинг/хранение.
     #[test]
-    fn store_request_throttle() {
-        let rt = RtPreview::new();
-        assert_eq!(rt.take_due_request(), None);
-        rt.request("gbuffer0".into());
-        assert_eq!(rt.take_due_request().as_deref(), Some("gbuffer0"));
-        rt.request("depth".into());
-        // Второй сразу — троттлинг съел запрос до окна 0.5 с.
-        assert_eq!(rt.take_due_request(), None);
-        rt.store(
-            "gbuffer0".into(),
-            ColorImage::new([1, 1], vec![Color32::WHITE]),
-        );
-        assert_eq!(rt.image("gbuffer0").unwrap().size, [1, 1]);
+    fn large_material_mask_does_not_overflow_debug() {
+        let img = decode(
+            wgpu::TextureFormat::R32Uint,
+            (1, 1),
+            4,
+            &u32::MAX.to_le_bytes(),
+        )
+        .unwrap();
+        assert_eq!(img.pixels[0], Color32::from_rgb(97, 255, 122));
+    }
+
+    #[test]
+    fn sparse_decode_matches_full_decimation_with_padded_rows() {
+        let (w, h) = (571, 23);
+        let bpr = bytes_per_row(w, 4);
+        let bytes: Vec<_> = (0..bpr * h).map(|p| (p % 193) as u8).collect();
+        let full = decode(wgpu::TextureFormat::Rgba8Unorm, (w, h), bpr, &bytes).unwrap();
+        let expected = decimate(full, 256);
+        let actual =
+            decode_sampled(wgpu::TextureFormat::Rgba8Unorm, (w, h), bpr, &bytes, 256).unwrap();
+        assert_eq!(actual.size, expected.size);
+        assert_eq!(actual.pixels, expected.pixels);
     }
 }
+
+#[cfg(test)]
+#[path = "rt_preview/gpu_tests.rs"]
+mod gpu_tests;
